@@ -7,7 +7,7 @@
 [`@oppiai/native`](https://www.npmjs.com/package/@oppiai/native) bundles the Rust terminal and server for **Windows x64**. Use x64 Node.js 20.6 or newer. In PowerShell, open a project you trust.
 
 ```powershell
-npm i -g @oppiai/native
+npm i -g https://github.com/RemindZ/oppi/releases/download/v1.1.0/oppiai-native-1.1.0.tgz
 oppi-rs --version
 oppi-native doctor --json
 oppi-native --mock "hello"
@@ -16,11 +16,11 @@ oppi-native
 
 The mock uses a local scripted response. The final command opens setup. Use `/settings` to change preferences and `/help` for shortcuts.
 
-`oppi-native` and `oppi-rs` start the same Rust client. Installing the Rust package keeps your existing `oppi` command intact. To install the [Pi client](https://www.npmjs.com/package/@oppiai/cli) on Node.js 22.19 or later, run `npm i -g @oppiai/cli`, then `oppi`. This replaces an existing global Pi launcher. The matching `@oppiai/pi-package` extension comes with it.
+`oppi-native` and `oppi-rs` start the same Rust client. Installing the Rust package keeps your existing `oppi` command intact. For the separate `oppi` command on Node.js 22.19 or later, [install the matching Pi packages](#test-the-packages-without-changing-your-global-installation).
 
 If npm reports an unsupported platform, run `node -p "process.platform + ' ' + process.arch"`. This package expects `win32 x64`. To install locally from GitHub, follow the [PowerShell instructions](../README.md#install-with-npm-from-github).
 
-- **Update** with `npm install --global @oppiai/native@latest`. Pin this build with `npm install --global @oppiai/native@1.1.0`.
+- **Update** with the GitHub URL above to get 1.1.0. If `npm view @oppiai/native version` reports 1.1.0 or later, you can also use `npm i -g @oppiai/native@latest`.
 - **Remove the global launcher** with `npm uninstall --global @oppiai/native`. This leaves your OPPi sessions and preferences in place.
 - **If a command is missing**, open a fresh PowerShell window. Run `npm prefix -g` and check that directory is on your PATH. If PowerShell blocks a script shim, try `oppi-native.cmd --version`.
 
@@ -28,7 +28,7 @@ If npm reports an unsupported platform, run `node -p "process.platform + ' ' + p
 
 `@oppiai/native` 1.1.0 bundles its management commands and has no npm runtime dependencies. The [portable ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.1.0) needs no Node.js installation.
 
-The older 1.0.0 npm package includes the Pi dependency tree. An audit on 22 December 2026 flagged upstream advisories including [Pi credential storage](https://github.com/advisories/GHSA-r95r-rj6r-c39x) and [extract-zip](https://github.com/advisories/GHSA-jmr9-qjv8-65gv). Upgrade with `npm i -g @oppiai/native@latest`.
+The older 1.0.0 npm package includes the Pi dependency tree. An audit on 22 December 2026 flagged upstream advisories including [Pi credential storage](https://github.com/advisories/GHSA-r95r-rj6r-c39x) and [extract-zip](https://github.com/advisories/GHSA-jmr9-qjv8-65gv). [Upgrade to 1.1.0](#install-the-rust-app-with-npm) to run the Rust client without those packages.
 
 The separate Pi client uses `@earendil-works/pi-coding-agent` 1.11 with Node.js 22.19 or later. On 22 December the workspace audit passed with semver 7.8.6. A separate npm install of the Pi packages still reported the [semver advisory](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) through Pi's pinned dependency. The workspace override applies only to builds using this lockfile.
 
@@ -46,7 +46,7 @@ $nodeDir = Split-Path -Parent (Get-Command node.exe).Source
 $previousPath = $env:Path
 try {
     $env:Path = "$nodeDir;$env:SystemRoot\System32;$env:SystemRoot"
-    & $npm i -g @oppiai/native
+    & $npm i -g https://github.com/RemindZ/oppi/releases/download/v1.1.0/oppiai-native-1.1.0.tgz
 } finally {
     $env:Path = $previousPath
 }

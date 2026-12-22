@@ -14,7 +14,7 @@ OPPi follows [Semantic Versioning](https://semver.org/) for its documented comma
 
 ### Changed
 
-- The Windows npm package bundles its management commands and installs without runtime dependencies. Update with `npm i -g @oppiai/native@latest`.
+- The Windows npm package bundles its management commands and installs without runtime dependencies. [Install 1.1.0 directly from GitHub](https://github.com/RemindZ/oppi/releases/tag/v1.1.0).
 - The optional Pi client uses `@earendil-works/pi-coding-agent` and now requires Node.js 22.19 or later. Native credential files on Unix are private from the first write. See [dependency and credential details](docs/cli-reference.md#npm-dependencies).
 - Both Windows executables include product and version metadata. [OPPi 1.1.0 is unsigned](docs/code-signing.md). The optional [SignPath workflow](docs/windows-signing.md) verifies signatures and the contents of both distribution archives for future signed builds.
 

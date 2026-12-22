@@ -8,7 +8,7 @@ Version 1.1.0 is unsigned. See the [Code signing policy](https://github.com/Remi
 
 **Portable ZIP** · [Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.1.0/OPPi-1.1.0-win32-x64.zip) and follow the steps below. [Screenshots](https://github.com/RemindZ/oppi/tree/v1.1.0#a-session-in-pictures) · [SHA-256 checksums](https://github.com/RemindZ/oppi/releases/tag/v1.1.0)
 
-**npm** · With x64 Node.js 20.6 or newer, run `npm i -g @oppiai/native`, then `oppi-rs` in your project. To use the PowerShell examples below, set `$oppi = (Get-Command oppi-rs.cmd).Source` instead of the ZIP’s `Resolve-Path` line. [Installation help](https://github.com/RemindZ/oppi/blob/main/docs/cli-reference.md#install-the-rust-app-with-npm) · [GitHub archives](https://github.com/RemindZ/oppi/blob/main/README.md#install-with-npm-from-github)
+**npm** · With x64 Node.js 20.6 or newer, [install the 1.1.0 package](https://github.com/RemindZ/oppi/blob/main/README.md#install-with-npm) and run `oppi-rs` in your project. To use the PowerShell examples below, set `$oppi = (Get-Command oppi-rs.cmd).Source` instead of the ZIP’s `Resolve-Path` line. [Installation help](https://github.com/RemindZ/oppi/blob/main/docs/cli-reference.md#install-the-rust-app-with-npm) · [GitHub archives](https://github.com/RemindZ/oppi/blob/main/README.md#install-with-npm-from-github)
 
 ## First session
 
