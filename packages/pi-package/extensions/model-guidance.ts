@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { promptVariantAppend, readPromptCatalogPath } from "./prompt-variant";
 
 const SURFACE = "oppi-feature-routing-system-append.md";

@@ -2,11 +2,11 @@
 
 Extract the entire ZIP. Keep `oppi.exe` and `oppi-server.exe` together. You can move the folder anywhere. The two programs run the terminal and the local session server. The portable core needs no Node.js, Rust, npm or administrator install.
 
-Version 1.0.0 is unsigned. See the [Code signing policy](https://github.com/RemindZ/oppi/blob/main/docs/code-signing.md) for the SignPath Foundation review process and signature checks. Read the [Privacy policy](https://github.com/RemindZ/oppi/blob/main/docs/privacy.md) before connecting services. To uninstall the portable app, close it and delete the extracted folder. This leaves your saved sessions and settings in place.
+Version 1.1.0 is unsigned. See the [Code signing policy](https://github.com/RemindZ/oppi/blob/main/docs/code-signing.md) for the SignPath Foundation review process and signature checks. Read the [Privacy policy](https://github.com/RemindZ/oppi/blob/main/docs/privacy.md) before connecting services. To uninstall the portable app, close it and delete the extracted folder. This leaves your saved sessions and settings in place.
 
 ## Choose a launcher
 
-**Portable ZIP** · [Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0/OPPi-1.0.0-win32-x64.zip) and follow the steps below. [Screenshots](https://github.com/RemindZ/oppi/tree/v1.0.0#a-session-in-pictures) · [SHA-256 checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0)
+**Portable ZIP** · [Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.1.0/OPPi-1.1.0-win32-x64.zip) and follow the steps below. [Screenshots](https://github.com/RemindZ/oppi/tree/v1.1.0#a-session-in-pictures) · [SHA-256 checksums](https://github.com/RemindZ/oppi/releases/tag/v1.1.0)
 
 **npm** · With x64 Node.js 20.6 or newer, run `npm i -g @oppiai/native`, then `oppi-rs` in your project. To use the PowerShell examples below, set `$oppi = (Get-Command oppi-rs.cmd).Source` instead of the ZIP’s `Resolve-Path` line. [Installation help](https://github.com/RemindZ/oppi/blob/main/docs/cli-reference.md#install-the-rust-app-with-npm) · [GitHub archives](https://github.com/RemindZ/oppi/blob/main/README.md#install-with-npm-from-github)
 
@@ -53,6 +53,7 @@ Choose **GitHub Copilot** in setup or type `/login github-copilot` at the OPPi p
 | Alt+K | Show or hide the shortcut strip under the prompt. For the full guide use F1. If your terminal intercepts a key, use `/help`. |
 | `/settings` | Use ← and → or Tab to change section. Type to filter across sections. Use ↑ and ↓ to select, Enter or Space to change a value, and Esc to clear a filter or go back. |
 | `/memory` | Enter or Space changes a switch in place. Choose **Hindsight setup**, **Recall & saving** or **Notes & map**. Esc returns to where you came from. |
+| `/mcp help` | Use `/mcp list` to find configured servers, `/mcp trust <id>` to review access and `/mcp connect <id>` to discover tools. Type `/mcp disable <id>` to revoke file-based trust. |
 
 ## Plan, implement and undo
 
@@ -93,6 +94,8 @@ Try `/presets suggest` after several related requests in this project. For examp
 
 The status bar shows the active settings together, for example **OpenAI - Astra 6.3 · Medium · Standard**. Use `/model` to change models. `/effort` lists the choices for that model. `/effort auto` follows its recommendation. For supported ChatGPT models, `/fast on` requests priority and `/fast off` restores standard speed.
 
+After each conversation turn you can see token totals and available costs including tool follow-ups. ↑ means input and ↓ means output. Cache reads are included in input. Copilot shows credits and their dollar equivalent. An estimate is marked `est.`. ChatGPT subscriptions show the plan. Separate memory or background calls can add usage.
+
 **Compare speed before switching.** Standard is the default. Open `/fast` to compare the same work on each speed. On Astra 6.3 or Sol 6.2, Fast normally uses twice as much of a plan limit or twice as many credits. A 1% task becomes about 2%, or a 10-credit task about 20 credits. ChatGPT Business keeps the Standard rate through 31 December 2026. Some other models have different multipliers. `/fast status` shows the rate without changing your preference. [Check current rates](https://learn.chatgpt.com/docs/pricing#speed-multipliers).
 
 **Persistent** is a separate effort setting. It gives a task a longer time budget, capped at 24 hours and 256 model steps. It can finish earlier. Longer turns can use more tokens. Use Ctrl+C to stop the turn. Permissions still apply. The native shell remembers choices made in the menus. Use `--effort medium --no-fast` for a single launch with different settings.
@@ -118,6 +121,8 @@ Hindsight stores and recalls project notes. Hoppi visualizes them. You can use O
 3. When ready, choose **Connect Hindsight** or type `/memory connect`. The profile now uses this service for project recall. With **Related notes** enabled, new queries can reach Hindsight. Matching notes can be included in model requests. **Save turn notes** is initially off.
 4. Save `/memory remember #receipts Use a narrow space before EUR.`. Try `/memory recall currency formatting`. Open `/memory list`, pick a note and press Enter. P pins, E edits and Delete forgets after confirmation.
 5. Type `/memory map` and press ← or → to rotate, ↑ or ↓ to select, and Tab for the list. In `/memory dashboard` drag to orbit, scroll to zoom, or choose **2D**. Press M to expand the map. **Last recall** shows which passages the last lookup used. Keep the read-only dashboard address private and leave OPPi open.
+
+To extract facts, review `/memory model` and then `/memory extraction`. A separate Hindsight provider can receive saved text and use quota. See [model setup and credential lifetime](memory.md#choose-a-model-for-facts).
 
 ### Update Hindsight
 

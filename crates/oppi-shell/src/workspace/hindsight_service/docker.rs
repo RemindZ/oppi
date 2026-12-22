@@ -236,6 +236,7 @@ fn output(docker: &Path, host: Option<&str>, args: &[&str]) -> Result<String, St
         ["container", "stop" | "start", ..] => 150,
         _ => 30,
     };
+    model::configure(&mut command, args);
     command.args(args).env_remove("OPPI_HINDSIGHT_API_KEY");
     let result = bounded_output(&mut command, Duration::from_secs(seconds))?;
     if !result.status.success() {
@@ -258,7 +259,7 @@ fn output(docker: &Path, host: Option<&str>, args: &[&str]) -> Result<String, St
 
 // Format only non-sensitive metadata. Inspect by immutable ID for every
 // mutation after resolving a name.
-const INSPECT: &str = r#"{"id":{{json .Id}},"owner":{{json (index .Config.Labels "ai.oppi.managed")}},"image":{{json .Config.Image}},"version":{{json (index .Config.Labels "ai.oppi.hindsight.version")}},"previous":{{json (index .Config.Labels "ai.oppi.previous")}},"ports":{{json .HostConfig.PortBindings}},"mounts":{{json .Mounts}},"running":{{json .State.Running}},"privileged":{{json .HostConfig.Privileged}},"auto":{{json .HostConfig.AutoRemove}},"network":{{json .HostConfig.NetworkMode}}}"#;
+const INSPECT: &str = r#"{"id":{{json .Id}},"owner":{{json (index .Config.Labels "ai.oppi.managed")}},"image":{{json .Config.Image}},"version":{{json (index .Config.Labels "ai.oppi.hindsight.version")}},"previous":{{json (index .Config.Labels "ai.oppi.previous")}},"model":{{json (index .Config.Labels "ai.oppi.model")}},"ports":{{json .HostConfig.PortBindings}},"mounts":{{json .Mounts}},"running":{{json .State.Running}},"privileged":{{json .HostConfig.Privileged}},"auto":{{json .HostConfig.AutoRemove}},"network":{{json .HostConfig.NetworkMode}}}"#;
 const VOL: &str = r#"{"owner":{{json (index .Labels "ai.oppi.managed")}},"version":{{json (index .Labels "ai.oppi.hindsight.version")}},"driver":{{json .Driver}},"options":{{json .Options}}}"#;
 const META: &str = r#"{"version":{{json (index .Config.Labels "org.opencontainers.image.version")}},"digests":{{json .RepoDigests}}}"#;
 
@@ -320,6 +321,7 @@ pub(super) struct Service {
     pub patch: u16,
     pub image: String,
     pub previous: Option<String>,
+    pub model: Option<Model>,
     pub running: bool,
 }
 impl Service {
@@ -338,9 +340,36 @@ fn valid_volume(name: &str) -> bool {
 }
 pub(super) fn owned_container(shape: &str) -> Result<Service, String> {
     let data: Value = serde_json::from_str(shape).map_err(|_| CONFLICT)?;
-    let Some([volume]) = data["mounts"].as_array().map(Vec::as_slice) else {
-        return Err(CONFLICT.into());
+    let model = match data["model"].as_str() {
+        Some("") | None if data["model"].is_null() || data["model"] == "" => None,
+        Some(value) => {
+            let Some((provider, id)) = value.split_once(' ') else {
+                return Err(CONFLICT.into());
+            };
+            model::parse(&[provider, id]).map_err(|_| CONFLICT)?
+        }
+        None => return Err(CONFLICT.into()),
     };
+    let mounts = data["mounts"].as_array().ok_or(CONFLICT)?;
+    let chatgpt = model.as_ref().is_some_and(|m| m.provider == "chatgpt");
+    if mounts.len() != 1 + usize::from(chatgpt) {
+        return Err(CONFLICT.into());
+    }
+    let volume = mounts
+        .iter()
+        .find(|m| m["Type"] == "volume")
+        .ok_or(CONFLICT)?;
+    if chatgpt {
+        let login = model::login_dir()?;
+        if !mounts.iter().any(|m| {
+            m["Type"] == "bind"
+                && m["Source"].as_str() == login.to_str()
+                && m["Destination"] == model::DEST
+                && m["RW"] == true
+        }) {
+            return Err(CONFLICT.into());
+        }
+    }
     let id = data["id"].as_str().ok_or(CONFLICT)?;
     let image = data["image"].as_str().ok_or(CONFLICT)?;
     let name = volume["Name"].as_str().ok_or(CONFLICT)?;
@@ -374,6 +403,7 @@ pub(super) fn owned_container(shape: &str) -> Result<Service, String> {
         image: image.into(),
         patch,
         previous: previous.map(str::to_owned),
+        model,
         running: data["running"].as_bool().ok_or(CONFLICT)?,
     })
 }
@@ -445,11 +475,13 @@ pub(super) fn create(
     patch: u16,
     image: &str,
     previous: Option<&str>,
+    model: Option<&Model>,
 ) -> Result<String, String> {
     let version = format!("ai.oppi.hindsight.version={}", version(patch));
     let prior = format!("ai.oppi.previous={}", previous.unwrap_or_default());
     let mount = format!("type=volume,source={volume},target=/home/hindsight/.pg0");
-    let id = host.docker(&[
+    let options = model::docker_args(model)?;
+    let mut args: Vec<&str> = vec![
         "container",
         "create",
         "--name",
@@ -469,8 +501,6 @@ pub(super) fn create(
         "--stop-timeout",
         "75",
         "-e",
-        "HINDSIGHT_API_LLM_PROVIDER=none",
-        "-e",
         "HINDSIGHT_API_RETAIN_EXTRACTION_MODE=chunks",
         "-e",
         "HINDSIGHT_API_ENABLE_OBSERVATIONS=false",
@@ -478,8 +508,10 @@ pub(super) fn create(
         "HF_HUB_OFFLINE=1",
         "-e",
         "DO_NOT_TRACK=1",
-        image,
-    ])?;
+    ];
+    args.extend(options.iter().map(String::as_str));
+    args.push(image);
+    let id = host.docker(&args)?;
     if !hex(&id, 64) {
         return Err(CONFLICT.into());
     }

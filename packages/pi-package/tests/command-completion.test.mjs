@@ -1,4 +1,4 @@
-import { CombinedAutocompleteProvider } from "@mariozechner/pi-tui";
+import { CombinedAutocompleteProvider } from "@earendil-works/pi-tui";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -18,7 +18,7 @@ function loadExtension(name, deps = {}) {
 function withRouting(current) {
   const handlers = {};
   const register = loadExtension("enter-routing", {
-    "@mariozechner/pi-tui": {}, "./prompt-variant": {},
+    "@earendil-works/pi-tui": {}, "./prompt-variant": {},
   }).default;
   register({ on(name, fn) { handlers[name] = fn; } });
   let provider = current;

@@ -38,6 +38,8 @@ mod shell_tests;
 #[path = "shell_parts/slash_palette.rs"]
 mod slash_palette;
 mod tui;
+#[path = "shell_parts/turn_usage.rs"]
+mod turn_usage;
 mod workspace;
 
 use auth_settings::*;

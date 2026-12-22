@@ -56,11 +56,14 @@ try {
         if ($LASTEXITCODE -ne 0 -or $packed.name -cne "@oppiai/$package" -or $packed.version -cne $version) {
             throw "Unexpected package or version in $package archive"
         }
-        if ($dependency -and $packed.dependencies.$dependency -cne $version) {
+        if ($package -eq 'cli' -and $packed.dependencies.$dependency -cne $version) {
             throw "$package must depend on $dependency@$version"
         }
         $dependency = $packed.name
         if ($package -eq 'native') {
+            if ($packed.dependencies -or $packed.optionalDependencies -or $packed.peerDependencies) {
+                throw 'The Rust package must install without a JavaScript dependency tree'
+            }
             if (($packed.os -join ',') -ne 'win32' -or ($packed.cpu -join ',') -ne 'x64') {
                 throw 'Expected a Windows x64 native package'
             }

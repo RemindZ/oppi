@@ -1,6 +1,6 @@
 # Code signing policy
 
-**OPPi 1.0.0 is unsigned.** Use the [published release checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0) to compare your download. Anyone can calculate a checksum, so obtain the reference from the official release page. An Authenticode signature also lets Windows check who signed the program.
+**OPPi 1.1.0 and 1.0.0 are unsigned.** Use the [published release checksums](https://github.com/RemindZ/oppi/releases) to compare your download. Anyone can calculate a checksum, so obtain the reference from the official release page. An Authenticode signature also lets Windows check who signed the program.
 
 ## Windows releases
 

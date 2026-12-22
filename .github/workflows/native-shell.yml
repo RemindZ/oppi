@@ -69,7 +69,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
       - name: Enable pnpm
         run: corepack enable
       - name: Install Linux sandbox dependencies
@@ -190,7 +190,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
       - name: Download Plan 50 native shell evidence artifacts
         uses: actions/download-artifact@v4
         with:

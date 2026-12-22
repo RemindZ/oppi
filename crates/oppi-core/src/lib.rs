@@ -13,6 +13,8 @@ pub use checkpoints::RewindParams;
 mod goals;
 mod planning;
 pub use planning::TurnIntent;
+#[path = "core_parts/mcp_wire.rs"]
+mod mcp_wire;
 #[path = "core_parts/memory_helpers.rs"]
 mod memory_helpers;
 #[path = "core_parts/plugins_mcp.rs"]
@@ -200,6 +202,30 @@ pub const GITHUB_COPILOT_MODEL_CATALOG: &[&str] = &[
 ];
 const MERIDIAN_MODEL_CATALOG: &[&str] =
     &["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"];
+
+// Create the replacement privately before writing. chmod after writing leaves
+// a window where another local user can open the file and keep its handle.
+fn replace_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = path.with_extension(format!("{}-{}.tmp", std::process::id(), now_millis()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut iter = text.chars();

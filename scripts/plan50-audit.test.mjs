@@ -1841,7 +1841,7 @@ test("plan50 audit rejects Node version outside setup-node with block", () => {
   const dir = mkdtempSync(join(tmpdir(), "oppi-plan50-workflow-"));
   const workflowPath = join(dir, "native-shell.yml");
   const workflow = readFileSync(realWorkflowPath, "utf8")
-    .replace("        with:\n          node-version: 20", "        env:\n          node-version: 20");
+    .replace("        with:\n          node-version: 24", "        env:\n          node-version: 24");
   writeFileSync(workflowPath, workflow, "utf8");
 
   const result = spawnSync(process.execPath, ["scripts/plan50-audit.mjs", "--workflow-path", workflowPath, "--json"], {
@@ -1861,7 +1861,7 @@ test("plan50 audit rejects Node version outside setup-node with block", () => {
 test("plan50 audit rejects Node setup after dependency install", () => {
   const dir = mkdtempSync(join(tmpdir(), "oppi-plan50-workflow-"));
   const workflowPath = join(dir, "native-shell.yml");
-  const nodeSetupBlock = "      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n";
+  const nodeSetupBlock = "      - uses: actions/setup-node@v4\n        with:\n          node-version: 24\n";
   const workflow = readFileSync(realWorkflowPath, "utf8")
     .replace(nodeSetupBlock, "")
     .replace(
@@ -3220,7 +3220,7 @@ test("plan50 audit rejects verifier job without checkout", () => {
 test("plan50 audit rejects verifier job without Node setup", () => {
   const dir = mkdtempSync(join(tmpdir(), "oppi-plan50-workflow-"));
   const workflowPath = join(dir, "native-shell.yml");
-  const nodeSetupBlock = "      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n";
+  const nodeSetupBlock = "      - uses: actions/setup-node@v4\n        with:\n          node-version: 24\n";
   const workflowWithBothNodeSetups = readFileSync(realWorkflowPath, "utf8");
   const verifierNodeSetupIndex = workflowWithBothNodeSetups.lastIndexOf(nodeSetupBlock);
   assert.ok(verifierNodeSetupIndex > 0, "expected a verifier setup-node block in the workflow fixture");

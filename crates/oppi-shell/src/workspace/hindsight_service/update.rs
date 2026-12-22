@@ -51,9 +51,27 @@ pub(super) fn maintain(
         return Err("The backup container name is in use. Check Docker Desktop.".into());
     }
     let next = match request.action {
-        Action::Update(patch) => {
+        action @ (Action::Update(_) | Action::Model(_)) => {
+            let (patch, model, selecting) = match action {
+                Action::Update(patch) => (patch, old.model.clone(), false),
+                Action::Model(model) => {
+                    if old.patch < CURRENT {
+                        return Err("Use /memory update before setting a Hindsight model.".into());
+                    }
+                    if !request.confirmed {
+                        return Ok(model::preview(model.as_ref()));
+                    }
+                    if model.is_none() && old.model.is_none() {
+                        return Ok(
+                            "Hindsight already uses local embeddings without a model.".into()
+                        );
+                    }
+                    (old.patch, model, true)
+                }
+                _ => unreachable!(),
+            };
             let target = version(patch);
-            if old.patch == patch || old.patch > patch && !request.explicit {
+            if !selecting && (old.patch == patch || old.patch > patch && !request.explicit) {
                 return Ok(format!(
                     "Hindsight {installed} is {}. No changes made.{}",
                     if old.patch == patch {
@@ -93,8 +111,15 @@ pub(super) fn maintain(
                 ));
             }
             // Finish any network activity before taking the old service down.
+            if let Some(model) = &model {
+                model::check(model)?;
+            }
             host.progress("Checking");
-            let image = fetch(host, patch)?;
+            let image = if selecting {
+                old.image.clone()
+            } else {
+                fetch(host, patch)?
+            };
             let baseline = host.banks()?;
             let volume = format!("{VOLUME}-{}", suffix()?);
             if stores(host)?.lines().any(|v| v == volume) {
@@ -106,6 +131,7 @@ pub(super) fn maintain(
                 image,
                 volume,
                 baseline,
+                model,
             }
         }
         Action::Rollback => {
@@ -127,8 +153,13 @@ pub(super) fn maintain(
             }
             if !request.confirmed {
                 return Ok(format!(
-                    "Restore local Hindsight {installed} → {}?\nThis restores the database from before the update. Newer notes stay on a separate volume. They are not merged. Pause other sessions, then use /memory rollback --yes.",
-                    version(saved.patch)
+                    "Restore local Hindsight {installed} → {}?\nThis restores the earlier database and model ({}). Newer notes stay on a separate volume. They are not merged. Pause other sessions, then use /memory rollback --yes.",
+                    version(saved.patch),
+                    saved
+                        .model
+                        .as_ref()
+                        .map(|m| format!("{} {}", m.provider, m.id))
+                        .unwrap_or_else(|| "off".into())
                 ));
             }
             Target::Restore(saved)
@@ -144,6 +175,7 @@ enum Target {
         image: String,
         volume: String,
         baseline: Banks,
+        model: Option<Model>,
     },
     Restore(Service),
 }
@@ -228,16 +260,21 @@ fn switch(host: &mut dyn Host, old: &Service, next: Target) -> Result<String, St
         // or computer is closed part way through a switch.
         rename(host, &old.id, SWAP)?;
         renamed = true;
-        let (id, patch) = match &next {
+        let (id, patch, model) = match &next {
             Target::Upgrade {
                 volume,
                 patch,
                 image,
+                model,
                 ..
-            } => (create(host, volume, *patch, image, Some(&old.id))?, *patch),
+            } => (
+                create(host, volume, *patch, image, Some(&old.id), model.as_ref())?,
+                *patch,
+                model,
+            ),
             Target::Restore(saved) => {
                 rename(host, &saved.id, NAME)?;
-                (saved.id.clone(), saved.patch)
+                (saved.id.clone(), saved.patch, &saved.model)
             }
         };
         candidate = Some(id.clone());
@@ -246,6 +283,7 @@ fn switch(host: &mut dyn Host, old: &Service, next: Target) -> Result<String, St
         if checked.id != id
             || !checked.running
             || checked.patch != patch
+            || &checked.model != model
             || checked.volume == old.volume
         {
             return Err("Could not verify the new Hindsight container.".into());

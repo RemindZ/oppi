@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { cargoTargets, nativeManifestIssue, nativeShellArgs, shellSmokeError } from "@oppiai/cli/native-shell.mjs";
+import { cargoTargets, nativeManifestIssue, nativeShellArgs, shellSmokeError } from "../../cli/native-shell.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const PACKAGE_NAME = "@oppiai/native";
-const FALLBACK_PACKAGE_VERSION = "1.0.0";
+const FALLBACK_PACKAGE_VERSION = "1.1.0";
 const LEGACY_CLI_PACKAGE_NAME = "@oppiai/cli";
 const LEGACY_CLI_BIN = "oppi";
 const NATIVE_BINS = ["oppi-native", "oppi-rs"] as const;
@@ -80,38 +80,13 @@ function packageRootFromDist(): string {
   return resolve(__dirname, "..");
 }
 
-function resolveManagedCliEntrypoint(
-  env: Env = process.env,
-  cwd = process.cwd(),
-  packageRoot = packageRootFromDist(),
-): { path?: string; diagnostic?: string } {
+function resolveManagedCliEntrypoint(env: Env, cwd: string) {
   const override = env.OPPI_CLI_BIN?.trim();
-  if (override) {
-    const candidate = resolvePath(override, cwd);
-    return existsSync(candidate)
-      ? { path: candidate }
-      : {
-        diagnostic:
-          `OPPi native management command requires @oppiai/cli. OPPI_CLI_BIN points to a missing entrypoint: ${candidate}`,
-      };
-  }
-
-  const candidates: string[] = [];
-  try {
-    candidates.push(join(dirname(require.resolve("@oppiai/cli/package.json")), "dist", "main.js"));
-  } catch {
-    // Fall through to monorepo sibling candidates.
-  }
-  candidates.push(resolve(packageRoot, "..", "cli", "dist", "main.js"));
-  candidates.push(resolve(packageRoot, "..", "..", "packages", "cli", "dist", "main.js"));
-
-  const found = candidates.find((candidate) => existsSync(candidate));
-  return found
-    ? { path: found }
-    : {
-      diagnostic:
-        `OPPi native management command requires @oppiai/cli. Build or install @oppiai/cli, or set OPPI_CLI_BIN to packages/cli/dist/main.js. Tried: ${candidates.join(", ")}`,
-    };
+  const path = override ? resolvePath(override, cwd) : join(__dirname, "management.js");
+  if (existsSync(path)) return { path };
+  return { diagnostic: override
+    ? "OPPI_CLI_BIN points to a missing entrypoint. Check the path or unset it."
+    : "Missing OPPi management commands. Reinstall @oppiai/native." };
 }
 
 function readPackageVersion(packageRoot = packageRootFromDist()): string {
@@ -156,6 +131,8 @@ export function expectedNativePackageFiles(options: { platform?: string; arch?: 
     "package.json",
     "README.md",
     "dist/main.js",
+    "dist/management.js",
+    "dist/fast-rates.json",
     "dist/main.d.ts",
     `bin/${key}/manifest.json`,
     `bin/${key}/THIRD-PARTY-NOTICES.txt`,
@@ -420,6 +397,7 @@ Usage:
   oppi-native marketplace list|add|remove [--json]
   oppi-native mem status|setup|dashboard|open [--json]
   oppi-native mem install [--yes] [--json]
+  oppi-native mem model [provider] [id] [--yes] [--json]
   oppi-native mem update [1.3.x] [--yes] [--json]
   oppi-native mem rollback [--yes] [--json]
   oppi-native sandbox status|setup-windows [--yes|--dry-run] [--json]
@@ -432,7 +410,7 @@ Side-by-side install:
   npm install -g @oppiai/native   # Rust/Ratatui native UI; owns \`oppi-native\` and \`oppi-rs\`
 
 Management bridge:
-  Known management commands delegate to @oppiai/cli so they keep the stable OPPi stores and safety checks.
+Management commands run the bundled OPPi CLI helpers. Pi is a separate install.
   Set OPPI_CLI_BIN=/path/to/packages/cli/dist/main.js to override the bridge during development.
 
 Binary overrides:
@@ -486,7 +464,7 @@ async function runServer(command: Extract<ParsedCommand, { type: "server" }>, st
 async function runManagedCli(command: Extract<ParsedCommand, { type: "managed" }>, env: Env, cwd: string): Promise<number> {
   const resolved = resolveManagedCliEntrypoint(env, cwd);
   if (!resolved.path) {
-    console.error(resolved.diagnostic ?? "OPPi native management command requires @oppiai/cli.");
+    console.error(resolved.diagnostic);
     return 1;
   }
   const { shell, server } = resolveNativeBinaries({ env, cwd });

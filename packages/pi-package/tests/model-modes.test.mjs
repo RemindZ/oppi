@@ -20,7 +20,7 @@ const astra = {provider:"openai-codex", api:"openai-codex-responses", id:"gpt-6.
 function session(model = astra) {
   const modes = loadExtension("model-modes");
   const effort = loadExtension("effort", {
-    "./model-modes":modes, "@mariozechner/pi-tui":{},
+    "./model-modes":modes, "@earendil-works/pi-tui":{},
     "./lib/fast-usage.mjs":pricing,
     "./prompt-variant":{readPromptCatalogPath:()=>({text:"Persistent mode test"})}
   });

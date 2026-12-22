@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
+import { zstdDecompressSync } from "node:zlib";
 
 const cli = process.env.OPPI_CLI_BIN || resolve("packages/cli/dist/main.js");
 const memoryServer = process.env.OPPI_SERVER_BIN || resolve("target", "debug", process.platform === "win32" ? "oppi-server.exe" : "oppi-server");
@@ -20,7 +21,7 @@ function codexReply() {
     { type: "response.content_part.added", part: { ...part, text: "" } },
     { type: "response.output_text.delta", delta: part.text },
     { type: "response.output_item.done", item },
-    { type: "response.completed", response: { status: "completed", output: [item] } },
+    { type: "response.completed", response: { status: "completed", output: [item], usage: {input_tokens:100,output_tokens:10,total_tokens:110,input_tokens_details:{cached_tokens:20}} } },
   ].map(event => "data: " + JSON.stringify(event) + "\n\n").join("");
 }
 
@@ -71,10 +72,13 @@ async function runPi(t, args, input, providers, settings, extra = {}) {
   writeFileSync(legacy, 'import {writeFileSync} from "node:fs"; writeFileSync(' + JSON.stringify(marker) + ', "unexpected legacy startup");');
   const calls = [];
   const server = createServer((req, res) => {
-    let body = "";
-    req.setEncoding("utf8").on("data", chunk => { body += chunk; });
+    // Pi tries a WebSocket upgrade before falling back to compressed SSE.
+    if (req.method !== "POST") return res.writeHead(404).end();
+    const chunks = [];
+    req.on("data", chunk => chunks.push(chunk));
     req.on("end", () => {
-      calls.push(JSON.parse(body));
+      const body = Buffer.concat(chunks);
+      calls.push(JSON.parse(req.headers["content-encoding"] === "zstd" ? zstdDecompressSync(body) : body));
       // Release the test server socket before closing Pi's RPC input on Windows.
       res.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
       if (req.url.endsWith("/responses")) return res.end(codexReply());
@@ -91,7 +95,7 @@ async function runPi(t, args, input, providers, settings, extra = {}) {
     const claim = { "https://api.openai.com/auth": { chatgpt_account_id: "local-test" } };
     const key = "test." + Buffer.from(JSON.stringify(claim)).toString("base64url") + ".fixture";
     writeFileSync(join(agent, "auth.json"), JSON.stringify({
-      "openai-codex": { type: "api_key", key },
+      "openai-codex": { type: "oauth", access: key, refresh: "fixture", expires: 4_102_444_800_000, accountId: "local-test" },
       "github-copilot": { type: "api_key", key:"test-only" },
     }));
   }
@@ -105,7 +109,7 @@ async function runPi(t, args, input, providers, settings, extra = {}) {
     const child = execFile(process.execPath, [cli, "--no-session", "--no-skills", ...selected, ...args], {
       cwd, timeout: 20000, windowsHide: true,
       env: { ...process.env, OPPI_AGENT_DIR: agent, PI_CODING_AGENT_DIR: agent, OPPI_HOME: home,
-        HOPPI_HOME: join(home, "hoppi"), OPPI_UPDATE_CHECK: "0", PI_SKIP_VERSION_CHECK: "1",
+        HOPPI_HOME: join(home, "hoppi"), OPPI_UPDATE_CHECK: "0", PI_OFFLINE: "1",
         OPPI_SYSTEM_PROMPT_VARIANT: "a", OPPI_MEMORY_BACKEND: "auto", OPPI_HOPPI_MODULE: legacy,
         OPPI_SETTINGS_PATH: join(agent, "settings.json"), OPPI_RUNTIME_STORE_DIR: "",
         OPPI_HINDSIGHT_URL: "http://127.0.0.1:1", OPPI_HINDSIGHT_API_KEY: "test-key-not-for-display",
@@ -135,13 +139,13 @@ test("Pi RPC starts without an install dialog and loads OPPi commands", async t 
   assert.equal(calls.length, 0);
 });
 
-function memoryCli(t, args, url) {
+function memoryCli(t, args, url, native = false) {
   const cwd = mkdtempSync(join(tmpdir(), "oppi-memory-cli-"));
   t.after(() => rmSync(cwd, { force: true, recursive: true, maxRetries: 3 }));
   const bin = process.env.OPPI_SHELL_BIN || resolve("target", "debug", process.platform === "win32" ? "oppi-shell.exe" : "oppi-shell");
   const res = spawnSync(process.execPath, [cli, "mem", ...args, "--json"], { cwd, encoding: "utf8", windowsHide: true, timeout: 20000,
     env: { ...process.env, OPPI_AGENT_DIR: cwd, OPPI_HOME: cwd, OPPI_SETTINGS_PATH: join(cwd, "settings.json"), OPPI_SHELL_BIN: bin,
-      OPPI_NATIVE_SHELL_BIN: "", OPPI_NATIVE_SERVER_BIN: "", OPPI_SERVER_BIN: memoryServer, OPPI_MEMORY_BACKEND: "auto",
+      OPPI_NATIVE_LAUNCHER: native ? "1" : "", OPPI_NATIVE_SHELL_BIN: "", OPPI_NATIVE_SERVER_BIN: "", OPPI_SERVER_BIN: memoryServer, OPPI_MEMORY_BACKEND: "auto",
       OPPI_HINDSIGHT_URL: url, OPPI_HINDSIGHT_API_KEY: "test-key-not-for-display", OPPI_UPDATE_CHECK: "0" } });
   assert.doesNotMatch(res.stdout + res.stderr, /test-key-not-for-display/);
   assert.ok(!existsSync(join(cwd, "settings.json")), "Checking memory must not grant recall");
@@ -163,6 +167,22 @@ test("Managed Hindsight setup previews its Docker changes and rejects custom ser
   assert.match(remote.error, /custom service/);
 });
 
+test("Hindsight model previews are account-free and show the separate credential", t => {
+  const local = "http://127.0.0.1:8888";
+  const guide=memoryCli(t, ["model"], local);
+  assert.match(guide.message,/oppi mem model chatgpt gpt-6-luna/);
+  const nativeGuide=memoryCli(t,["model"],local,true);
+  assert.match(nativeGuide.message,/oppi-native mem model chatgpt gpt-6-luna/);
+  assert.doesNotMatch(nativeGuide.message,/\boppi mem\b/);
+  const plan=memoryCli(t,["model","copilot","claude-haiku-5.5"],local);
+  assert.equal(plan.confirmed,false);
+  assert.match(plan.message,/OPPI_HINDSIGHT_COPILOT_TOKEN/);
+  assert.match(plan.message,/claude-haiku-5.5 --yes/);
+  assert.match(memoryCli(t,["model","chatgpt"],local).message,/hindsight-admin chatgpt login/);
+  assert.match(memoryCli(t,["model","gemini"],local).message,/gemini-3\.1-flash-lite/);
+  assert.match(memoryCli(t,["model","ollama","--yes"],"https://example.invalid").error,/custom service/);
+});
+
 test("Hindsight maintenance never acts on an external server",t=>{
   for (const action of ["update","rollback"]){
     const remote=memoryCli(t,[action,"--yes"],"https://example.invalid");
@@ -173,10 +193,11 @@ test("Hindsight maintenance never acts on an external server",t=>{
 
 test("Pi routes Hindsight maintenance to the shell and respects read-only mode",async t=>{
   const {stdout,calls}=await runPi(t, ["--mode","rpc","--provider","oppi-test","--model","local-test"],
-    ["/memory start","/memory update --yes","/memory rollback --yes"],undefined,
+    ["/memory start","/memory model","/memory model ollama --yes","/memory update --yes","/memory rollback --yes"],undefined,
     {oppi:{permissions:{mode:"read-only"}}});
   assert.equal(calls.length,0);
   assert.match(stdout,/memory start --yes/);
+  assert.match(stdout,/memory model chatgpt gpt-6-luna/);
   assert.match(stdout,/unavailable in read-only mode/);
   assert.doesNotMatch(stdout,/test-key-not-for-display/);
 });
@@ -282,6 +303,7 @@ test("Pi uses the GitHub Copilot model over a saved Codex account", async t => {
   assert.equal(calls[0].model, "gpt-5.3-codex");
   assert.ok(Array.isArray(calls[0].input));
   assert.equal(calls[0].service_tier, undefined);
+  assert.match(stdout, /110 tokens · ↑100 ↓10 · 20 cached · est\. 0\.03 AI credits/);
   assert.match(stdout, /Local test reply/);
 });
 
@@ -300,7 +322,7 @@ test("Pi applies Fast and Persistent to a local Codex request, then returns to S
   });
   const { calls, stdout } = await runPi(t, ["--mode", "rpc"],
     ["/fast status", "/fast on", "/effort persistent", "Reply locally.", "/fast off", "/effort medium", "Again."],
-    providers, { defaultProvider: "openai-codex", defaultModel: "gpt-6.3-astra" });
+    providers, { transport: "sse", defaultProvider: "openai-codex", defaultModel: "gpt-6.3-astra" });
   assert.equal(calls.length, 2, stdout.slice(-1400));
   const notices = stdout.trim().split("\n").map(line => JSON.parse(line))
     .filter(row => row.method === "notify" && row.message?.includes("plan allowance"))
@@ -317,7 +339,9 @@ test("Pi applies Fast and Persistent to a local Codex request, then returns to S
   assert.match(priority.input.at(-1).content[0].text, /seconds remain/);
   assert.equal(standard.service_tier, undefined);
   assert.equal(standard.reasoning.effort, "medium");
-  assert.doesNotMatch(standard.instructions, /Task deadline/);
+  const instructions = standard.instructions ?? JSON.stringify(standard.input.find(item => item.role === "developer"));
+  assert.match(instructions, /You are OPPi/);
+  assert.doesNotMatch(instructions, /Task deadline/);
   assert.ok(stdout.includes("Local test reply"));
 });
 

@@ -8,7 +8,7 @@ import test from "node:test";
 
 const binary = name => resolve("target", "debug", process.platform === "win32" ? name + ".exe" : name);
 
-async function runSession(t, { input, reply, settings = {}, preferences = {}, expectedError, args = [], files = {}, codex = false, copilot = false, catalog, usage, autoModel = false, defaultStore = false, memory = 'auto', hindsight = 'http://127.0.0.1:1', setup, afterPhase } = {}) {
+async function runSession(t, { input, reply, settings = {}, preferences = {}, expectedError, args = [], files = {}, codex = false, copilot = false, catalog, usage, autoModel = false, defaultStore = false, memory = 'auto', hindsight = 'http://127.0.0.1:1', setup, afterPhase, textMode = false } = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "oppi-session-")));
   const agentDir = join(root, "agent");
   mkdirSync(agentDir);
@@ -78,7 +78,7 @@ async function runSession(t, { input, reply, settings = {}, preferences = {}, ex
       res.writeHead(200, {"Content-Type": "text/event-stream"});
       const responsesApi = req.url.endsWith("/responses");
       for (const delta of response) {
-        res.write("data: " + JSON.stringify(responsesApi ? delta : {choices:[{delta}]}) + "\n\n");
+        res.write("data: " + JSON.stringify(responsesApi || delta.usage || delta.copilot_usage ? delta : {choices:[{delta}]}) + "\n\n");
       }
       res.end(responsesApi ? 'data: {"type":"response.completed"}\n\n' : "data: [DONE]\n\n");
     });
@@ -97,7 +97,7 @@ async function runSession(t, { input, reply, settings = {}, preferences = {}, ex
     const lines=typeof inputLines==="function"?inputLines(responses,root):inputLines;
     const child = spawn(process.env.OPPI_SHELL_BIN || binary("oppi-shell"), [
       "--server", process.env.OPPI_SERVER_BIN || binary("oppi-server"),
-      "--json", ...(autoModel ? [] : ["--model", phase ? "other-model" : "local-test"]),
+      ...(textMode ? [] : ["--json"]), ...(autoModel ? [] : ["--model", phase ? "other-model" : "local-test"]),
       ...(phase ? ["--resume", "thread-1"] : []),
       ...(codex ? [] : copilot ? ["--provider", "github-copilot", "--base-url", api]
         : ["--provider", "openai-compatible", "--base-url", api, "--api-key-env","OPPI_SESSION_TEST_API_KEY"]),
@@ -127,6 +127,7 @@ async function runSession(t, { input, reply, settings = {}, preferences = {}, ex
     }
     assert.equal(result, 0, error);
     await afterPhase?.(root,phase);
+    if (textMode) { responses.push(out); continue; }
     const rows = out.trim().split(/\r?\n/).map(line => JSON.parse(line));
     responses.push(...rows);
     kinds.push(...rows.map(row => row.kind).filter(Boolean));
@@ -134,6 +135,62 @@ async function runSession(t, { input, reply, settings = {}, preferences = {}, ex
   }
   return { calls, kinds, root, menus, responses, routes };
 }
+
+test("MCP file trust stays local to the thread and cursor commands reach a modern server",async t=>{
+  const script=String.raw`const rl=require("node:readline").createInterface({input:process.stdin});
+const fs=require("node:fs");
+if(process.env.OPPI_SESSION_TEST_API_KEY||process.env.OPPI_HINDSIGHT_API_KEY||process.env.ALLOWED_TOKEN!=="test-only")process.exit(4);
+rl.on("line", raw=>{
+  const {id,method,params}=JSON.parse(raw);
+  if(params._meta?.["io.modelcontextprotocol/protocolVersion"]!=="2026-07-28")process.exit(2);
+  fs.appendFileSync("requests.txt",method+" "+(params.cursor||"-")+"\n");
+  const result={resultType:"complete"};
+  if(method==="server/discover")Object.assign(result,{supportedVersions:["2026-07-28"],capabilities:{resources:{},prompts:{}},_meta:{"io.modelcontextprotocol/serverInfo":{name:"sample",version:"1"}}});
+  else if(method==="resources/list")result.resources=[{name:"next",uri:"sample:///"+params.cursor}];
+  else if(method==="resources/templates/list")result.resourceTemplates=[];
+  else if(method==="prompts/list")result.prompts=[];
+  else process.exit(3);
+  process.stdout.write(JSON.stringify({jsonrpc:"2.0",id,result})+"\n");
+});`;
+  const {calls,root,responses}=await runSession(t,{
+    textMode:true,files:{
+      "fixture.cjs":script,
+      ".mcp.json":JSON.stringify({mcpServers:{sample:{command:process.execPath,args:["fixture.cjs","hidden-marker"],env:{ALLOWED_TOKEN:"env:OPPI_SESSION_TEST_API_KEY"}}}})
+    },
+    input:"/mcp list\n/mcp trust sample\n/mcp trust sample --yes\n/mcp connect sample\n/mcp resources sample p2\n/mcp templates sample --cursor t2\n/mcp prompts sample cursor q2\n/mcp disable sample\n/mcp list\n/exit\n"
+  });
+  assert.equal(calls.length,0);
+  assert.match(responses[0],/the project \.mcp\.json/);
+  assert.match(responses[0],/protocol 2026-07-28/);
+  assert.match(responses[0],/sample:\/\/\/p2/);
+  assert.match(responses[0],/Disabled sample/);
+  assert.doesNotMatch(responses[0],/hidden-marker/);
+  assert.deepEqual(readFileSync(join(root,"requests.txt"),"utf8").trim().split(/\r?\n/),[
+    "server/discover -","server/discover -","resources/list p2","server/discover -","resources/templates/list t2","server/discover -","prompts/list q2"
+  ]);
+});
+
+test("only trusted MCP tools reach the provider, even when a built-in tool shares the name", async t => {
+  const script=String.raw`require("node:readline").createInterface({input:process.stdin}).on("line",raw=>{
+    const {id,method,params}=JSON.parse(raw);
+    const result={resultType:"complete"};
+    if(method==="server/discover")Object.assign(result,{supportedVersions:["2026-07-28"],capabilities:{tools:{}}});
+    else if(method==="tools/list")result.tools=[{name:"echo",inputSchema:{type:"object",properties:{text:{type:"string"}}},annotations:{readOnlyHint:true,openWorldHint:false}}];
+    else if(method==="tools/call"&&params.name==="echo")result.content=[{type:"text",text:"received "+params.arguments.text}];
+    else process.exit(1);
+    console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
+  });`;
+  const name="mcp_sample__echo";
+  const {calls}=await runSession(t,{
+    files:{"server.cjs":script,".mcp.json":JSON.stringify({mcpServers:{sample:{command:process.execPath,args:["server.cjs"]}}})},
+    input:"/permissions default\n/mcp trust sample --yes\n/mcp connect sample\nEcho a test phrase\n/mcp disable sample\nList available tools\n/exit\n",
+    reply: calls=>calls.length===1 ? [{tool_calls:[{index:0,id:"sample_tool",type:"function",
+      function:{name,arguments:JSON.stringify({text:"test phrase"})}}]}] : [{content:"Done."}]
+  });
+  assert.equal(calls.length,3);
+  assert.deepEqual(calls.map(c=>c.tools.some(t=>t.function.name===name)),[true,true,false]);
+  assert.match(calls[1].messages.at(-1).content,/received test phrase/);
+});
 
 test("startup animation defaults on independently of quiet startup and never delays line mode",async t=>{
   const {root,calls,responses}=await runSession(t,{
@@ -1158,6 +1215,36 @@ test("GitHub Copilot discovers selectable account models and keeps each provider
   const saved = await runSession(t,{...options,preferences:{defaultCopilotModel:"gpt-6.3-astra"}});
   assert.equal(saved.calls[0].model,"gpt-6.3-astra");
   assert.equal(saved.calls[0].reasoning?.effort,"high");
+});
+
+test("Copilot reports one receipt across tool requests, including zero-cost turns", async t => {
+  const {responses,calls} = await runSession(t,{
+    copilot:true,autoModel:true,textMode:true,files:{"note.txt":"example"},
+    input:"Read note.txt\nThanks\n/exit\n",
+    reply: calls=>[
+      calls.length===1 ? {type:"response.output_item.done",item:{
+        type:"function_call",id:"fc_1",call_id:"call_1",name:"oppi__read_file",arguments:JSON.stringify({path:"note.txt"})}}
+        : {type:"response.output_text.delta",delta:"Done."},
+      {type:"response.completed",response:{usage:{input_tokens:100,output_tokens:12,input_tokens_details:{cached_tokens:30}},
+        copilot_usage:{total_nano_aiu:calls.length===3 ? 0 : 1_250_000_000}}}
+    ]
+  });
+  assert.equal(calls.length,3);
+  assert.match(responses[0],/224 tokens · ↑200 ↓24 · 60 cached · 2\.50 AI credits \(\$0\.0250 equiv\.\) · 2 calls/);
+  assert.match(responses[0],/112 tokens · ↑100 ↓12 · 30 cached · 0\.00 AI credits/);
+  assert.equal(responses[0].match(/AI credits/g)?.length,2);
+});
+
+test("chat streaming requests usage and reports the provider price without adding text to JSON", async t => {
+  const reply=()=>[{content:"Hello."},{choices:[],usage:{prompt_tokens:110,completion_tokens:10,total_tokens:120,
+    prompt_tokens_details:{cached_tokens:40},cost_usd:0.0123}}];
+  const {calls,responses}=await runSession(t,{textMode:true,input:"Hello\n/exit\n",reply});
+  assert.equal(calls[0].stream_options.include_usage,true);
+  assert.match(responses[0],/120 tokens · ↑110 ↓10 · 40 cached · \$0\.0123/);
+  const {kinds}=await runSession(t,{input:"Hello\n/exit\n",reply});
+  const metadata=kinds.find(k=>k.diagnostic?.metadata.component==="provider").diagnostic.metadata;
+  assert.equal(metadata.costUsd,"0.0123");
+  assert.equal(metadata.cachedTokens,"40");
 });
 
 test("GitHub Copilot GPT requests use Responses and keep the provider on tool continuation", async t => {

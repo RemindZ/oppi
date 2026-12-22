@@ -66,6 +66,8 @@ test("package metadata preserves the legacy oppi bin for @oppiai/cli", () => {
   const cliPackage = JSON.parse(readFileSync(resolve(__dirname, "..", "..", "cli", "package.json"), "utf8"));
 
   assert.equal(nativePackage.name, "@oppiai/native");
+  assert.deepEqual(nativePackage.dependencies ?? {}, {});
+  assert.deepEqual(nativePackage.optionalDependencies ?? {}, {});
   assert.deepEqual(Object.keys(nativePackage.bin).sort(), ["oppi-native", "oppi-rs"]);
   assert.equal(Object.prototype.hasOwnProperty.call(nativePackage.bin, "oppi"), false);
   assert.equal(nativePackage.scripts["verify:pack"], "node scripts/verify-pack.mjs");
@@ -130,8 +132,8 @@ test("a stale bundle cannot pass doctor or launch with a new package", () => {
   const root = tempDir("mismatched-release");
   const platformDir = join(root, "bin", `${process.platform}-${process.arch}`);
   for (const name of ["oppi-shell", "oppi-server"]) createFakeBinary(join(platformDir, executableName(name)));
-  writeManifest(platformDir, "0.2.11");
-  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "@oppiai/native", version: "1.0.0" }));
+  writeManifest(platformDir, "1.0.0");
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "@oppiai/native", version: "1.1.0" }));
   const status = getNativePackageStatus({ env: {}, packageRoot: root, includeCargoTarget: false });
   assert.equal(status.ok, false);
   assert.match(status.shell.diagnostic ?? "", /manifest/);
@@ -173,6 +175,8 @@ test("native pack verifier requires platform binaries and manifest", () => {
     "package.json",
     "README.md",
     "dist/main.js",
+    "dist/management.js",
+    "dist/fast-rates.json",
     "dist/main.d.ts",
     "bin/win32-x64/manifest.json",
     "bin/win32-x64/THIRD-PARTY-NOTICES.txt",
@@ -310,6 +314,15 @@ test("oppi-native delegates management commands to the configured CLI bridge", (
   assert.equal(realpathSync(parsed.cwd), realpathSync(root));
 });
 
+test("the bundled management entrypoint works without an installed Pi client", () => {
+  const root = tempDir("bundled-commands");
+  const result = spawnSync(process.execPath, [resolve(__dirname, "main.js"), "plugin", "list", "--json"], {
+    encoding: "utf8", cwd: root, env: { ...process.env, OPPI_HOME: root, OPPI_AGENT_DIR: root, OPPI_CLI_BIN: "" },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotThrow(() => JSON.parse(result.stdout));
+});
+
 test("oppi-native management commands fail closed when the CLI bridge is unavailable", () => {
   const root = tempDir("missing-managed-cli");
   const missing = join(root, process.platform === "win32" ? "missing.cmd" : "missing");
@@ -320,7 +333,7 @@ test("oppi-native management commands fail closed when the CLI bridge is unavail
   });
 
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /OPPi native management command requires @oppiai\/cli/);
+  assert.match(result.stderr, /OPPI_CLI_BIN points to a missing entrypoint/);
   assert.equal(result.stdout.trim(), "");
 });
 

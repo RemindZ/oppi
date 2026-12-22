@@ -1111,7 +1111,7 @@ function workflowDefinesNativeShellNodeSetup(workflow) {
     workflow,
     "native-shell",
     /^actions\/setup-node@v4$/,
-    /^[ \t]*node-version:\s*20\s*$/,
+    /^[ \t]*node-version:\s*24\s*$/,
   );
 }
 
@@ -1155,7 +1155,7 @@ function workflowDefinesPlan50EvidenceNodeSetup(workflow) {
     workflow,
     "plan50-evidence",
     /^actions\/setup-node@v4$/,
-    /^[ \t]*node-version:\s*20\s*$/,
+    /^[ \t]*node-version:\s*24\s*$/,
   );
 }
 

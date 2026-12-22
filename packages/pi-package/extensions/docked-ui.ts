@@ -1,10 +1,8 @@
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join, normalize, sep } from "node:path";
-import { pathToFileURL } from "node:url";
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import {
+  ExtensionEditorComponent, ExtensionInputComponent, ExtensionSelectorComponent,
+  InteractiveMode, type ExtensionAPI, type Theme,
+} from "@earendil-works/pi-coding-agent";
 
-const PATCHED_KEY = Symbol.for("oppi.dockedUi.patched");
 const DOCK_WIDGET_KEY = "oppi.docked-command-panel";
 
 type InteractiveModeLike = {
@@ -19,39 +17,6 @@ type InteractiveModeLike = {
   renderWidgets: () => void;
   showExtensionCustom: (factory: any, options?: any) => Promise<any>;
 };
-
-function resolvePiMainPath(): string {
-  const require = createRequire(import.meta.url);
-  try {
-    return require.resolve("@mariozechner/pi-coding-agent");
-  } catch {
-    // Package extensions live outside Pi's global node_modules during local dogfooding.
-    // Recover Pi's install root from the running CLI path or common npm global paths.
-  }
-
-  const needle = `${sep}node_modules${sep}@mariozechner${sep}pi-coding-agent${sep}`;
-  for (const raw of process.argv) {
-    const value = normalize(raw || "");
-    const index = value.indexOf(needle);
-    if (index >= 0) return join(value.slice(0, index + needle.length), "dist", "index.js");
-  }
-
-  const candidates = [
-    process.env.APPDATA ? join(process.env.APPDATA, "npm", "node_modules", "@mariozechner", "pi-coding-agent", "dist", "index.js") : undefined,
-    process.env.npm_config_prefix ? join(process.env.npm_config_prefix, "node_modules", "@mariozechner", "pi-coding-agent", "dist", "index.js") : undefined,
-  ].filter(Boolean) as string[];
-
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-
-  throw new Error("Cannot resolve @mariozechner/pi-coding-agent internals for OPPi docked UI patch");
-}
-
-async function importPiInternal(relativePath: string): Promise<any> {
-  const mainPath = resolvePiMainPath();
-  return import(pathToFileURL(join(dirname(mainPath), relativePath)).href);
-}
 
 function removeDockedComponent(mode: InteractiveModeLike, dispose = true): void {
   const existing = mode.extensionWidgetsAbove?.get(DOCK_WIDGET_KEY);
@@ -75,25 +40,8 @@ function restoreEditorFocus(mode: InteractiveModeLike): void {
   mode.ui.requestRender();
 }
 
-async function installDockedUiPatch(): Promise<void> {
-  const globalStore = globalThis as Record<symbol, boolean | undefined>;
-  if (globalStore[PATCHED_KEY]) return;
-  globalStore[PATCHED_KEY] = true;
-
-  const [interactive, selectorModule, inputModule, editorModule, themeModule] = await Promise.all([
-    importPiInternal("modes/interactive/interactive-mode.js"),
-    importPiInternal("modes/interactive/components/extension-selector.js"),
-    importPiInternal("modes/interactive/components/extension-input.js"),
-    importPiInternal("modes/interactive/components/extension-editor.js"),
-    importPiInternal("modes/interactive/theme/theme.js"),
-  ]);
-
-  const InteractiveMode = interactive.InteractiveMode;
-  const ExtensionSelectorComponent = selectorModule.ExtensionSelectorComponent;
-  const ExtensionInputComponent = inputModule.ExtensionInputComponent;
-  const ExtensionEditorComponent = editorModule.ExtensionEditorComponent;
-  const theme = themeModule.theme;
-  const proto = InteractiveMode?.prototype;
+function installDockedUiPatch(getTheme: () => Theme): void {
+  const proto = InteractiveMode.prototype as any;
   if (!proto || proto.__oppiDockedUiPatched) return;
 
   const originalShowCustom = proto.showExtensionCustom;
@@ -201,7 +149,7 @@ async function installDockedUiPatch(): Promise<void> {
         try { component?.dispose?.(); } catch { /* ignore */ }
       };
 
-      Promise.resolve(factory(mode.ui, theme, mode.keybindings, close))
+      Promise.resolve(factory(mode.ui, getTheme(), mode.keybindings, close))
         .then((created) => {
           if (closed) return;
           component = created;
@@ -220,6 +168,8 @@ async function installDockedUiPatch(): Promise<void> {
   proto.__oppiDockedUiPatched = true;
 }
 
-export default async function dockedUiExtension(_pi: ExtensionAPI) {
-  await installDockedUiPatch();
+export default function dockedUiExtension(pi: ExtensionAPI) {
+  pi.on("session_start", (_event, ctx) => {
+    if (ctx.mode === "tui") installDockedUiPatch(() => ctx.ui.theme);
+  });
 }

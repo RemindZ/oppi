@@ -2,6 +2,8 @@
 use super::*;
 
 mod docker;
+mod model;
+use model::Model;
 #[cfg(test)]
 mod tests;
 mod update;
@@ -23,13 +25,13 @@ fn release(value: &str) -> Option<u16> {
 pub(crate) fn newer_release_available(installed: &str) -> bool {
     release(installed).is_some_and(|p| p < CURRENT)
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 enum Action {
     Start,
     Update(u16),
+    Model(Option<Model>),
     Rollback,
 }
-#[derive(Clone, Copy)]
 struct Request {
     action: Action,
     confirmed: bool,
@@ -47,6 +49,7 @@ fn parse(verb: &str, args: &[&str]) -> Result<Request, String> {
     };
     let action = match (verb, args) {
         ("start", []) => Action::Start,
+        ("model", _) => Action::Model(model::parse(args)?),
         ("start", _) => {
             return Err("Use /memory start to review Docker setup, then add --yes.".into());
         }
@@ -78,11 +81,11 @@ fn ensure_local() -> Result<(), String> {
 }
 fn preview_start() -> String {
     format!(
-        "Start local Hindsight?\nDocker may download the official {} image (several GB). OPPi binds 127.0.0.1:8888, stores data in a persistent oppi-hindsight-data volume and uses local embeddings without an LLM. Existing installations keep their version. Use /memory start --yes to proceed, then /memory connect once it is ready.",
+        "Start local Hindsight?\nDocker may download the official {} image (several GB). OPPi binds 127.0.0.1:8888, stores data in a persistent oppi-hindsight-data volume and defaults to local embeddings without an LLM. Existing installations keep their version and model. Use /memory start --yes to proceed, then /memory connect once it is ready.",
         version(CURRENT)
     )
 }
-fn launch(host: &mut dyn Host, names: &str) -> Result<String, String> {
+fn launch(host: &mut dyn Host, names: &str, model: Option<&Model>) -> Result<String, String> {
     if names.lines().any(|name| name == SWAP) {
         return Err(update::INTERRUPTED.into());
     }
@@ -106,11 +109,21 @@ fn launch(host: &mut dyn Host, names: &str) -> Result<String, String> {
         } else {
             CURRENT
         };
+        if let Some(model) = model {
+            model::check(model)?;
+        }
+        if model.is_some() && patch < CURRENT {
+            return Err("Use /memory start and /memory update before setting a model.".into());
+        }
         let image = fetch(host, patch)?;
         if !exists {
             make_volume(host, VOLUME, patch)?;
         }
-        (create(host, VOLUME, patch, &image, None)?, patch, false)
+        (
+            create(host, VOLUME, patch, &image, None, model)?,
+            patch,
+            false,
+        )
     };
     if !running {
         host.progress("Starting");
@@ -118,6 +131,9 @@ fn launch(host: &mut dyn Host, names: &str) -> Result<String, String> {
     }
     host.progress("Verifying");
     host.ready()?;
+    if model.is_some() && inspect(host, NAME)?.model.as_ref() != model {
+        return Err("Hindsight model verification failed. Check Docker Desktop.".into());
+    }
     let hint = if patch < CURRENT {
         " Review /memory update for the newer version."
     } else {
@@ -130,8 +146,18 @@ fn launch(host: &mut dyn Host, names: &str) -> Result<String, String> {
 }
 fn manage(host: &mut dyn Host, request: Request) -> Result<String, String> {
     let names = containers(host)?;
-    match request.action {
-        Action::Start => launch(host, &names),
+    let installing = !names.lines().any(|name| name == NAME);
+    match &request.action {
+        Action::Start => launch(host, &names, None),
+        Action::Model(model) if installing => launch(
+            host,
+            &names,
+            Some(
+                model
+                    .as_ref()
+                    .ok_or("No managed Hindsight model to remove.")?,
+            ),
+        ),
         _ => update::maintain(host, request, &names),
     }
 }
@@ -151,6 +177,27 @@ fn lock() -> Result<fs::File, String> {
         .map_err(|_| "Another OPPi process is managing Hindsight. Wait for it to finish.")?;
     Ok(file)
 }
+fn check_fact_model(host: &mut dyn Host) -> Result<(), String> {
+    // External servers can share the default port. Only block a positively
+    // identified, running OPPi container with its model disabled.
+    if let Ok(service) = inspect(host, NAME)
+        && service.running
+        && service.model.is_none()
+    {
+        return Err("Local Hindsight has no extraction model. Use /memory model first or keep /memory extraction chunks.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn require_fact_model() -> Result<(), String> {
+    if hindsight::managed_endpoint()
+        && let Ok(mut local) = Local::open(None)
+    {
+        check_fact_model(&mut local)?;
+    }
+    Ok(())
+}
+
 fn execute(
     request: Request,
     progress: Option<mpsc::Sender<&'static str>>,
@@ -159,19 +206,31 @@ fn execute(
         return Ok(preview_start());
     }
     ensure_local()?;
+    if let Action::Model(model) = &request.action
+        && !request.confirmed
+    {
+        return Ok(model::preview(model.as_ref()));
+    }
     let _guard = request.confirmed.then(lock).transpose()?;
-    manage(&mut Local::open(progress)?, request)
+    let changing_model = matches!(&request.action, Action::Model(Some(_)));
+    let mut result = manage(&mut Local::open(progress)?, request)?;
+    if changing_model {
+        result.push_str("\nThe service model is configured. No test prompt was sent. Review /memory extraction facts for this project.");
+    }
+    Ok(result)
 }
 fn cli_text(message: &str) -> String {
     message
         .replace("/memory start", "oppi --start-hindsight")
         .replace("/memory update", "oppi --update-hindsight")
         .replace("/memory rollback", "oppi --rollback-hindsight")
+        .replace("/memory model", "oppi mem model")
 }
 pub(crate) fn standalone(args: &[String]) -> Option<Result<(), String>> {
     let (verb, rest) = match args {
         [first, action, rest @ ..]
-            if first == "mem" && matches!(action.as_str(), "install" | "update" | "rollback") =>
+            if first == "mem"
+                && matches!(action.as_str(), "install" | "model" | "update" | "rollback") =>
         {
             (
                 if action == "install" {
@@ -185,6 +244,7 @@ pub(crate) fn standalone(args: &[String]) -> Option<Result<(), String>> {
         [flag, rest @ ..] => (
             match flag.as_str() {
                 "--start-hindsight" => "start",
+                "--model-hindsight" => "model",
                 "--update-hindsight" => "update",
                 "--rollback-hindsight" => "rollback",
                 _ => return None,
@@ -199,7 +259,14 @@ pub(crate) fn standalone(args: &[String]) -> Option<Result<(), String>> {
         .filter(|s| *s != "--json")
         .collect();
     let as_json = args.len() != rest.len();
-    let result = parse(verb, &args).and_then(|request| execute(request, None));
+    let result = if verb == "model" && args.is_empty() {
+        Ok(model::guide(
+            &env::var("OPPI_HINDSIGHT_HINT_PROVIDER").unwrap_or_default(),
+            std::iter::empty(),
+        ))
+    } else {
+        parse(verb, &args).and_then(|request| execute(request, None))
+    };
     Some(match result {
         Ok(message) => {
             let message = cli_text(&message);
@@ -234,13 +301,40 @@ pub(crate) struct Job {
 }
 pub(crate) fn command(
     session: &mut ShellSession,
+    provider: &ProviderConfig,
     verb: &str,
     args: &str,
     as_json: bool,
 ) -> Result<(), String> {
-    let request = parse(verb, &args.split_whitespace().collect::<Vec<_>>())?;
-    if request.action == Action::Start && !request.confirmed {
-        return session.print_text(&preview_start(), as_json);
+    if verb == "model" && args.trim().is_empty() {
+        let guide = model::guide(
+            provider_name(provider),
+            session.account_models.iter().map(|m| m.id.as_str()),
+        );
+        return session.print_text(&guide, as_json);
+    }
+    let mut parts = args.split_whitespace().collect::<Vec<_>>();
+    if verb == "model"
+        && matches!(
+            parts.as_slice(),
+            ["copilot" | "github-copilot"] | ["copilot" | "github-copilot", "--yes"]
+        )
+        && matches!(provider_name(provider), "github-copilot" | "copilot")
+        && !session.account_models.is_empty()
+    {
+        let catalog = session
+            .account_models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>();
+        let pick = model::copilot_pick(&catalog).ok_or(
+            "Choose a small model ID from your Copilot catalog with /memory model copilot <id>.",
+        )?;
+        parts.insert(1, pick);
+    }
+    let request = parse(verb, &parts)?;
+    if !request.confirmed && matches!(request.action, Action::Start | Action::Model(_)) {
+        return session.print_text(&execute(request, None)?, as_json);
     }
     ensure_local()?;
     if request.confirmed
@@ -256,7 +350,7 @@ pub(crate) fn command(
     if !session.terminal_ui_active {
         return session.print_text(&execute(request, None)?, as_json);
     }
-    let (label, message) = match (request.action, request.confirmed) {
+    let (label, message) = match (&request.action, request.confirmed) {
         (_, false) => (
             "Checking",
             "Checking the local Hindsight installation. Nothing will change.",
@@ -264,6 +358,10 @@ pub(crate) fn command(
         (Action::Start, _) => (
             "Starting",
             "Starting Hindsight in Docker. The first download may take several minutes.",
+        ),
+        (Action::Model(_), _) => (
+            "Configuring",
+            "Applying the Hindsight model. Recall and saving are paused until verification finishes.",
         ),
         (Action::Update(_), _) => (
             "Updating",
@@ -276,6 +374,7 @@ pub(crate) fn command(
     };
     let (sender, receiver) = mpsc::channel();
     let (progress, phases) = mpsc::channel();
+    let changing = request.confirmed;
     std::thread::Builder::new()
         .name("oppi-hindsight-service".into())
         .spawn(move || {
@@ -284,7 +383,7 @@ pub(crate) fn command(
         .map_err(|e| format!("Start Hindsight management thread: {e}"))?;
     session.hindsight_job = Some(Job {
         label,
-        changing: request.confirmed,
+        changing,
         receiver,
         phases,
     });

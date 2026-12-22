@@ -507,6 +507,11 @@ mod tests {
 
     fn read_http_request(stream: &mut std::net::TcpStream) -> String {
         use std::io::Read;
+        // macOS can inherit nonblocking mode from the listener before the client sends its headers.
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         let mut bytes = Vec::new();
         let mut buffer = [0u8; 1024];
         loop {
@@ -1460,6 +1465,24 @@ mod tests {
 
         assert_eq!(error.code, "provider_tool_calls_invalid_shape");
         assert_eq!(error.category, RuntimeErrorCategory::Provider);
+    }
+
+    #[test]
+    fn provider_usage_keeps_split_credit_and_cache_counters_without_counting_stream_repeats() {
+        let chunks = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":6,\"prompt_tokens_details\":{\"cached_tokens\":30,\"cache_write_tokens\":25}}}\n\n",
+            "data: {\"choices\":[],\"copilot_usage\":{\"total_nano_aiu\":1234567890}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let (_, _, _, usage) =
+            parse_openai_compatible_stream(chunks.as_bytes(), &BTreeMap::new(), None).unwrap();
+        let usage = usage.unwrap();
+        assert_eq!(usage.input_tokens, Some(100));
+        assert_eq!(usage.output_tokens, Some(6));
+        let (_,_,_,nested)=parse_openai_codex_stream(
+            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"done\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":100,\"output_tokens\":6,\"input_tokens_details\":{\"cached_tokens\":30,\"cache_write_tokens\":25}},\"copilot_usage\":{\"total_nano_aiu\":1234567890}}}\n\n".as_slice(), &BTreeMap::new(),None).unwrap();
+        assert_eq!(Some(usage), nested);
     }
 
     #[test]
@@ -2994,6 +3017,31 @@ mod tests {
         );
         let error = codex_account_id_from_access_token("not-a-jwt").unwrap_err();
         assert_eq!(error.code, "provider_auth_invalid");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn credentials_are_private_from_creation_even_when_replacing_an_old_store() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "oppi-private-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let path = dir.join("auth.json");
+        write_auth_store(&path, &json!({})).unwrap();
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o077, 0);
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let mut old = fs::File::open(&path).unwrap();
+        write_auth_store(&path, &json!({"key":"dummy"})).unwrap();
+        let mut prior = String::new();
+        old.read_to_string(&mut prior).unwrap();
+        assert!(!prior.contains("dummy"));
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+        assert!(fs::read_to_string(&path).unwrap().contains("dummy"));
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]
@@ -14340,12 +14388,12 @@ mod tests {
         );
         runtime
             .connect_mcp(McpConnectParams {
-                thread_id: thread.id,
+                thread_id: thread.id.clone(),
                 server_id: "fs".to_string(),
             })
             .unwrap();
 
-        let registry = runtime.turn_tool_registry(Vec::new());
+        let registry = runtime.turn_tool_registry(&thread.id, Vec::new());
         let definition = registry
             .get(Some("mcp_fs"), "read-file")
             .expect("connected MCP tool should be model-visible");
@@ -14460,13 +14508,172 @@ mod tests {
     }
 
     #[test]
+    fn mcp_http_trust_checks_the_parsed_host_and_rejects_embedded_credentials() {
+        for endpoint in [
+            "http://localhost.example.com/mcp",
+            "http://127.0.0.1.example.org",
+            "https://user:pass@example.org",
+            "http://localhost@other.example",
+            "https://example.org/#secret",
+        ] {
+            assert!(
+                streamable_http_requires_diagnostic(endpoint, Some("env:TEST")),
+                "{endpoint}"
+            );
+        }
+        for endpoint in [
+            "http://localhost:55443/mcp",
+            "http://127.0.0.1/mcp",
+            "http://[::1]:8080/mcp",
+            "https://example.org/mcp",
+        ] {
+            assert!(
+                !streamable_http_requires_diagnostic(endpoint, Some("env:TEST")),
+                "{endpoint}"
+            );
+            assert!(streamable_http_requires_diagnostic(endpoint, None));
+        }
+    }
+
+    #[test]
+    fn mcp_file_trust_pins_the_config_and_does_not_follow_other_threads_or_replay() {
+        let root = temp_project_root("mcp-session-trust");
+        let file = root.join(".mcp.json");
+        let write = |program: &str| {
+            fs::write(
+                &file,
+                json!({"mcpServers":{"sample":{"command":program,"args":["private-argument"]}}})
+                    .to_string(),
+            )
+            .unwrap()
+        };
+        write("first");
+        let mut runtime = Runtime::new();
+        let a = thread_with_cwd(&mut runtime, &root);
+        let b = thread_with_cwd(&mut runtime, &root);
+        let params = |thread: &Thread| McpConnectParams {
+            thread_id: thread.id.clone(),
+            server_id: "sample".into(),
+        };
+        assert!(runtime.connect_mcp(params(&a)).is_err());
+        runtime.trust_config_mcp(params(&a), true).unwrap();
+        write("changed");
+        assert!(
+            matches!(&runtime.mcp_servers["sample"].transport,Some(McpTransportConfig::Stdio{command,..}) if command=="first")
+        );
+        assert!(runtime.trust_config_mcp(params(&b), false).is_err());
+        assert!(runtime.connect_mcp(params(&b)).is_err());
+        runtime.mcp_mock_servers.insert("sample".into(),VecDeque::from([
+            json!({"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"modern"}}}),
+            json!({"tools":[{"name":"first"}],"nextCursor":"p2"}),
+            json!({"tools":[{"name":"second"}]})
+        ]));
+        let result = runtime.connect_mcp(params(&a)).unwrap();
+        assert_eq!(runtime.mcp_servers["sample"].tools, vec!["first", "second"]);
+        assert_eq!(runtime.mcp_servers["sample"].name, "modern");
+        assert!(
+            !serde_json::to_string(&result.events)
+                .unwrap()
+                .contains("private-argument")
+        );
+        assert!(
+            runtime
+                .turn_tool_registry(&a.id, Vec::new())
+                .get(Some("mcp_sample"), "first")
+                .is_some()
+        );
+        assert!(
+            runtime
+                .turn_tool_registry(&b.id, Vec::new())
+                .get(Some("mcp_sample"), "first")
+                .is_none()
+        );
+        let events = runtime
+            .events_after(EventsListParams {
+                thread_id: a.id.clone(),
+                after: 0,
+                limit: None,
+            })
+            .unwrap()
+            .events;
+        let restored = Runtime::replay_events(&events).unwrap();
+        assert!(!restored.mcp_servers.contains_key("sample"));
+        runtime.trust_config_mcp(params(&a), false).unwrap();
+        assert!(runtime.connect_mcp(params(&a)).is_err());
+    }
+
+    #[test]
+    fn mcp_modern_http_discovery_sends_per_request_metadata_and_never_replays_calls() {
+        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _token = EnvVarGuard::set("OPPI_MCP_HTTP_TEST_TOKEN", "fixture-token");
+        let (endpoint,server)=start_mock_mcp_http_server(vec![
+            MockMcpHttpResponse::json(json!({"jsonrpc":"2.0","id":1,"result":{
+                "resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}
+            }})).with_header("Mcp-Session-Id","stray"),
+            MockMcpHttpResponse::json(json!({"jsonrpc":"2.0","id":1,"result":{"resultType":"input_required"}}))
+        ]);
+        let build = |state| {
+            StreamableHttpMcpTransport::new(
+                endpoint.clone(),
+                Some("env:OPPI_MCP_HTTP_TEST_TOKEN"),
+                state,
+            )
+            .unwrap()
+        };
+        let mut probe = build(Default::default());
+        prepare_mcp_transport(&mut probe).unwrap();
+        let mut transport = build(probe.session_state().unwrap());
+        prepare_mcp_transport(&mut transport).unwrap();
+        let schema = json!({"properties":{"region":{"type":"string","x-mcp-header":"Region"}}});
+        let err = transport
+            .exchange(
+                "tools/call",
+                json!({"name":"lookup","arguments":{"region":"eu"}}),
+                Some(&schema),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "mcp_input_required");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        for req in &requests {
+            let lower = req.to_ascii_lowercase();
+            assert!(lower.contains("mcp-protocol-version: 2026-07-28"));
+            assert!(!lower.contains("mcp-session-id:"));
+            let body: Value = serde_json::from_str(req.split_once("\r\n\r\n").unwrap().1).unwrap();
+            let meta = &body["params"]["_meta"];
+            assert_eq!(
+                meta["io.modelcontextprotocol/protocolVersion"],
+                "2026-07-28"
+            );
+            assert_eq!(
+                meta["io.modelcontextprotocol/clientInfo"]["name"],
+                "oppi-native"
+            );
+            assert_eq!(
+                meta["io.modelcontextprotocol/clientCapabilities"],
+                json!({})
+            );
+        }
+        let call = requests[1].to_ascii_lowercase();
+        assert!(call.contains("mcp-method: tools/call"));
+        assert!(call.contains("mcp-name: lookup"));
+        assert!(call.contains("mcp-param-region: eu"));
+    }
+
+    #[test]
     fn mcp_streamable_http_connects_and_calls_with_auth_and_session() {
         let _env_lock = TEST_ENV_LOCK.lock().unwrap();
         let _token = EnvVarGuard::set("OPPI_MCP_HTTP_TEST_TOKEN", "test-token");
         let (endpoint, server) = start_mock_mcp_http_server(vec![
+            MockMcpHttpResponse {
+                status: "400 Bad Request",
+                ..MockMcpHttpResponse::json(json!({
+                    "jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"legacy"}
+                }))
+            },
             MockMcpHttpResponse::json(json!({
                 "jsonrpc": "2.0",
-                "id": 1,
+                "id": 2,
                 "result": {
                     "protocolVersion": "2025-06-18",
                     "serverInfo": { "name": "mock-http" },
@@ -14477,7 +14684,7 @@ mod tests {
             MockMcpHttpResponse::accepted(),
             MockMcpHttpResponse::json(json!({
                 "jsonrpc": "2.0",
-                "id": 2,
+                "id": 3,
                 "result": {
                     "tools": [{
                         "name": "read_file",
@@ -14574,7 +14781,7 @@ mod tests {
                     && result.output.as_deref().is_some_and(|output| output.contains("README via HTTP MCP"))
         )));
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 4);
+        assert_eq!(requests.len(), 5);
         let requests = requests
             .iter()
             .map(|request| request.to_ascii_lowercase())
@@ -14584,6 +14791,9 @@ mod tests {
                 && request.contains("authorization: bearer test-token")
                 && request.contains("accept: application/json, text/event-stream")
         }));
+        assert!(requests[0].contains("\"method\":\"server/discover\""));
+        assert!(requests[0].contains("mcp-protocol-version: 2026-07-28"));
+        let requests = &requests[1..];
         assert!(requests[0].contains("\"method\":\"initialize\""));
         assert!(requests[1].contains("\"method\":\"notifications/initialized\""));
         assert!(requests[2].contains("\"method\":\"tools/list\""));

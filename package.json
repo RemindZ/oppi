@@ -1,6 +1,6 @@
 {
   "name": "oppi-monorepo",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "OPPi monorepo: opinionated Pi-powered coding agent.",
@@ -38,6 +38,11 @@
     "rust:test": "cargo test --workspace",
     "setup:references": "node scripts/setup-references.mjs",
     "setup:feedback-github": "node scripts/setup-feedback-github.mjs"
+  },
+  "pnpm": {
+    "overrides": {
+      "semver@>=7.0.0 <7.8.6": "7.8.6"
+    }
   },
   "devDependencies": {
     "typescript": "^5.8.0"

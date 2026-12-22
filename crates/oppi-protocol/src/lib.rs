@@ -3795,6 +3795,22 @@ pub struct MemoryBackendStatusParams {
     pub include_version: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryExtraction {
+    Chunks,
+    Facts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryBackendExtractionParams {
+    pub thread_id: ThreadId,
+    pub mode: Option<MemoryExtraction>,
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryBackendRecallParams {

@@ -1,4 +1,4 @@
-import type { ExtensionCommandContext, ExtensionContext } from "@mariozechner/pi-coding-agent";
+import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readPermissionConfig } from "../permissions";
 import { HindsightSession, connectionId, endpointLabel, manageHindsight, memoryBackend } from "./hindsight.mjs";
 
@@ -11,9 +11,9 @@ type Preferences = {
 };
 
 const unsupported = "Use OPPI_MEMORY_BACKEND=hindsight or open the native app for embedded memory.";
-const help = "Use /memory setup, start, update, rollback, connect, disconnect, on, off, remember [#tag] <note>, recall <query>, list, map, dashboard, pin, unpin, edit, forget or capture on/off.";
+const help = "Use /memory setup, start, model [provider] [id], extraction [facts|chunks], update, rollback, connect, disconnect, on, off, remember [#tag] <note>, recall <query>, list, map, dashboard, pin, unpin, edit, forget or capture on/off.";
 const privacy = "When related recall is on, new prompts are queried against this service. Matching notes can reach your model. Saving turn notes is optional.";
-export const commands = ["setup", "start", "update", "rollback", "status", "connect", "disconnect", "on", "off", "remember ", "recall ", "list", "map", "dashboard", "pin ", "unpin ", "edit ", "forget ", "capture on", "capture off", "help"];
+export const commands = ["setup", "start", "model", "model chatgpt", "model openai", "model anthropic", "model gemini", "model copilot", "model ollama", "model off", "extraction", "extraction facts", "extraction chunks", "update", "rollback", "status", "connect", "disconnect", "on", "off", "remember ", "recall ", "list", "map", "dashboard", "pin ", "unpin ", "edit ", "forget ", "capture on", "capture off", "help"];
 
 export function connected(config: Preferences): boolean {
   return memoryBackend() === "hindsight" && config.hindsightConnection === connectionId();
@@ -129,7 +129,7 @@ export class HindsightControls<T extends Preferences> {
     };
     if (!action || action === "help") return help;
     if (this.maintenance) throw new Error("Wait for local Hindsight maintenance to finish.");
-    if (action === "start" || action === "update" || action === "rollback") {
+    if (action === "start" || action === "model" || action === "update" || action === "rollback") {
       const parts = rest ? rest.split(/\s+/) : [];
       if (parts.includes("--yes")) {
         if (readPermissionConfig(ctx.cwd).mode === "read-only") throw new Error("Local Hindsight changes are unavailable in read-only mode.");
@@ -137,8 +137,11 @@ export class HindsightControls<T extends Preferences> {
         this.publish(ctx, "mem:maintenance");
       }
       try {
-        const result = await manageHindsight(ctx.cwd, action, parts);
-        return result.replace(/oppi --(start|update|rollback)-hindsight/g, "/memory $1");
+        const env = action === "model" && !parts.length
+          ? { ...process.env, OPPI_HINDSIGHT_HINT_PROVIDER: ctx.model?.provider }
+          : process.env;
+        const result = await manageHindsight(ctx.cwd, action, parts, env);
+        return result.replace(/oppi --(start|update|rollback)-hindsight/g, "/memory $1").replaceAll("oppi mem model", "/memory model");
       } finally {
         this.maintenance = false;
       }
@@ -166,6 +169,14 @@ export class HindsightControls<T extends Preferences> {
     if (!cfg.enabled) throw new Error("Memory is off. Use /memory on.");
     if (!connected(cfg)) throw new Error("Check /memory setup and use /memory connect first.");
     const bank = this.bank(ctx);
+    if (action === "extraction") {
+      if (rest && !/^(facts|chunks)( --yes)?$/.test(rest)) throw new Error("Use /memory extraction facts or chunks. Add --yes to apply.");
+      const [mode, flag] = split(rest);
+      const confirmed = flag === "--yes";
+      if (confirmed && readPermissionConfig(ctx.cwd).mode === "read-only") throw new Error("Extraction changes are unavailable in read-only mode.");
+      const result = await bank.run("extraction", { mode: mode || undefined, confirmed });
+      return result.message;
+    }
     if (action === "capture" && rest === "on") return update({ hindsightCapture: true }, "New completed turns will save brief notes to Hindsight.");
     if (action === "remember") {
       let content = rest;

@@ -16,17 +16,23 @@ oppi-native
 
 The mock uses a local scripted response. The final command opens setup. Use `/settings` to change preferences and `/help` for shortcuts.
 
-`oppi-native` and `oppi-rs` start the same Rust client. Installing the Rust package keeps your existing `oppi` command intact. To opt in to the [Pi client](https://www.npmjs.com/package/@oppiai/cli), run `npm i -g @oppiai/cli`, then `oppi`. This replaces an existing global Pi launcher. The matching `@oppiai/pi-package` extension comes with it.
+`oppi-native` and `oppi-rs` start the same Rust client. Installing the Rust package keeps your existing `oppi` command intact. To install the [Pi client](https://www.npmjs.com/package/@oppiai/cli) on Node.js 22.19 or later, run `npm i -g @oppiai/cli`, then `oppi`. This replaces an existing global Pi launcher. The matching `@oppiai/pi-package` extension comes with it.
 
 If npm reports an unsupported platform, run `node -p "process.platform + ' ' + process.arch"`. This package expects `win32 x64`. To install locally from GitHub, follow the [PowerShell instructions](../README.md#install-with-npm-from-github).
 
-- **Update** with `npm install --global @oppiai/native@latest`. Pin this build with `npm install --global @oppiai/native@1.0.0`.
+- **Update** with `npm install --global @oppiai/native@latest`. Pin this build with `npm install --global @oppiai/native@1.1.0`.
 - **Remove the global launcher** with `npm uninstall --global @oppiai/native`. This leaves your OPPi sessions and preferences in place.
 - **If a command is missing**, open a fresh PowerShell window. Run `npm prefix -g` and check that directory is on your PATH. If PowerShell blocks a script shim, try `oppi-native.cmd --version`.
 
 ### npm dependencies
 
-The 1.0.0 npm installation includes the Pi dependency tree. An audit on 22 December 2026 flagged upstream advisories including [Pi credential storage](https://github.com/advisories/GHSA-r95r-rj6r-c39x) and [extract-zip](https://github.com/advisories/GHSA-jmr9-qjv8-65gv). The portable ZIP runs the Rust app without installing these packages.
+`@oppiai/native` 1.1.0 bundles its management commands and has no npm runtime dependencies. The [portable ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.1.0) needs no Node.js installation.
+
+The older 1.0.0 npm package includes the Pi dependency tree. An audit on 22 December 2026 flagged upstream advisories including [Pi credential storage](https://github.com/advisories/GHSA-r95r-rj6r-c39x) and [extract-zip](https://github.com/advisories/GHSA-jmr9-qjv8-65gv). Upgrade with `npm i -g @oppiai/native@latest`.
+
+The separate Pi client uses `@earendil-works/pi-coding-agent` 1.11 with Node.js 22.19 or later. On 22 December the workspace audit passed with semver 7.8.6. A separate npm install of the Pi packages still reported the [semver advisory](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) through Pi's pinned dependency. The workspace override applies only to builds using this lockfile.
+
+Keep `~/.oppi/agent/auth.json` private. On Unix, the native app creates credential files with owner-only access before writing and replacing them. Windows updates the existing file in place to preserve access permissions. New Windows files inherit permissions from the profile folder. Check access on shared computers and revoke exposed keys or logins through the provider. See the [privacy policy](privacy.md).
 
 ### If an npm install script cannot find Node on Windows
 
@@ -50,11 +56,11 @@ Open a fresh PowerShell window and run `oppi-rs --mock "hello"` to verify the la
 
 ## Test the packages without changing your global installation
 
-Download the three `.tgz` files from the [release page](https://github.com/RemindZ/oppi/releases/tag/v1.0.0) into `output/npm`, or build them with `pnpm package:windows` from the repository root. This example installs all three local release packages into a separate directory. npm downloads upstream dependencies.
+With Node.js 22.19 or later, download the three `.tgz` files from the [release page](https://github.com/RemindZ/oppi/releases/tag/v1.1.0) into `output/npm`, or build them with `pnpm package:windows` from the repository root. This example installs all three local release packages into a separate directory. npm downloads upstream dependencies.
 
 ```powershell
-$install = Join-Path $env:TEMP "oppi-1.0.0"
-npm install --prefix $install .\output\npm\oppiai-pi-package-1.0.0.tgz .\output\npm\oppiai-cli-1.0.0.tgz .\output\npm\oppiai-native-1.0.0.tgz
+$install = Join-Path $env:TEMP "oppi-1.1.0"
+npm install --prefix $install .\output\npm\oppiai-pi-package-1.1.0.tgz .\output\npm\oppiai-cli-1.1.0.tgz .\output\npm\oppiai-native-1.1.0.tgz
 $bin = Join-Path $install 'node_modules\.bin'
 & "$bin\oppi.cmd" doctor --json
 & "$bin\oppi-native.cmd" smoke --mock --json
@@ -164,6 +170,38 @@ The Windows app checks GitHub’s account catalog and filters out disabled model
 
 The native client and worker read the `github-copilot` OAuth entry in the OPPi agent’s `auth.json`. Use `OPPI_GITHUB_COPILOT_AUTH_PATH` for a separate store or `OPPI_GITHUB_COPILOT_MODEL` for a model override. An explicit `--model` takes precedence. The worker uses `gpt-5.3-codex` by default. Fast and Persistent are specific to supported ChatGPT models.
 
+## Connect an MCP server
+
+**Native terminal.** OPPi 1.1 speaks [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) over stdio and Streamable HTTP. This is the protocol used by the [TypeScript SDK v2](https://ts.sdk.modelcontextprotocol.io/v2/get-started/first-server). You can keep servers that use the older initialization handshake. OPPi picks the protocol and shows the negotiated date in `/mcp list`.
+
+Put a server in the project's `.mcp.json` or `OPPI_HOME/mcp.json`. Replace the paths or URL in this example. Use an absolute command path for executables you control. Keep credentials out of arguments and URLs.
+
+```json
+{
+  "mcpServers": {
+    "notes": {
+      "command": "node",
+      "args": ["C:/tools/notes/server.mjs"],
+      "env": { "NOTES_TOKEN": "env:MY_NOTES_TOKEN" }
+    },
+    "docs": {
+      "url": "https://mcp.example.org/mcp",
+      "authRef": "env:MY_DOCS_TOKEN"
+    }
+  }
+}
+```
+
+1. Set the referenced variables privately before launching OPPi. Run `/mcp list` to see the imported servers. Listing does not run them.
+2. Run `/mcp trust notes`. Check the source file, executable, arguments, working directory and environment references. A local command can read files or use the network with your permissions. An HTTP server receives the referenced bearer token and request content.
+3. If you trust the entry, run `/mcp trust notes --yes`, then `/mcp connect notes`. The grant covers that configuration in this thread until restart. Repeat with `docs` for HTTP. A plugin uses `/mcp trust-plugin <plugin-id> <server-id>`.
+4. Try `/mcp resources notes`, `/mcp templates notes` or `/mcp prompts notes`. Add the returned cursor to fetch the next page. Use `/mcp read notes <uri>` or `/mcp prompt notes <name> key=value`. Connected tools are available to the model under normal permission checks.
+5. Use `/mcp reload notes` to rediscover tools. To change the command or endpoint, first run `/mcp disable notes`, review the file and grant trust again. Run `/mcp help` for the full list.
+
+HTTP requires HTTPS or loopback HTTP and an `env:VARIABLE` bearer token. OPPi rejects redirects. For stdio imports OPPi passes basic launch variables and the configured environment. An `env:VARIABLE` reference resolves when the process starts. The command still runs as you. Keep project configs under review.
+
+OPPi supports tools, resources, templates and prompts. It can capture notifications during active requests. Persistent subscriptions, browser OAuth for MCP, sampling, interactive input requests and deferred tasks are unsupported in 1.1. A request that needs additional input stops without repeating the action.
+
 ## Native runtime
 
 The native shell runs `oppi-server` over standard input and output. It owns its own threads, tools, approvals and provider requests. Pi can mirror turns to this runtime when a local server is available. Use `oppi doctor` to check availability. The [JSON-RPC reference](runtime-jsonrpc.md) lists the protocol, authentication options and error codes.
@@ -199,6 +237,8 @@ These commands are available in the native Windows build and the native npm laun
 | `/skill-doctor [name]` | Review name conflicts, loads and context usage for skills in this project. Character counts come from recorded loads. Tokens are estimates. Earlier sessions can lack usage events. |
 | `/diff [stage] [path]` | Browse the whole Git worktree. Choose `staged`, `unstaged` or `untracked`. Type to filter and use Enter to inspect a file. Use [ and ] to jump between hunks. Tab and Shift+Tab go to the next and previous files in that list. Return to the list with Esc and use F5 to refresh. |
 | `/status` | Switch tabs with ←, → or Tab. Enter copies the selected value. C copies the report, including the project path and session ID. `/usage` requests updated limits where available. |
+| `/mcp help` | [Connect and review servers](#connect-an-mcp-server), then browse resources and prompts. |
+| `/memory model` | Review a separate [Hindsight model connection](memory.md#choose-a-model-for-facts). Use `/memory extraction` for the current project's setting. |
 | `/context` | Open the context tab directly. Input share compares the last reported input to the model window. It does not predict the size of the next request. |
 | `/tasks` | See the current conversation’s goal, to-dos, approvals, questions, queued work and agents. Background jobs are scoped to this project. F5 refreshes the report. |
 | `/recap` | Inspect the latest saved request and its corresponding answer, goal and open tasks. F5 refreshes it. |
@@ -303,6 +343,18 @@ Run `/setup` to choose the defaults for your native terminal. It opens automatic
 - `/model`, `/effort` and `/fast` show the active options. A saved setup model is used when available. `--model <id>`, `--effort <level>`, `--fast` and `--no-fast` override defaults for one launch.
 - `/effort auto` follows the recommended effort for each model. Max and Persistent are distinct choices on compatible models. The native shell saves the advanced choice in `oppi.reasoningEffort` and a compatible fallback in `defaultThinkingLevel` for Pi.
 - `/fast on` saves `oppi.fastMode` and requests [priority service](https://learn.chatgpt.com/docs/agent-configuration/speed) on eligible ChatGPT models. Use `/fast off` for Standard. Persistent is a separate effort setting. Its longer runs can use more tokens. Native Persistent turns have a maximum budget of 24 hours and 256 model steps, including steps after an approval. A shorter account budget takes precedence.
+
+## Turn usage
+
+Each completed conversation turn shows input ↑, output ↓, total tokens and available cache reads. Tool follow-ups count toward the same turn. Cached input is included in the input count. Independent subagents, background processing, memory extraction and separate review calls can consume extra allowance.
+
+| Connection | What the amount means |
+| --- | --- |
+| GitHub Copilot | [Reported AI credits](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing) and their USD equivalent. One credit equals $0.01. Included allowance can cover the charge. If the provider omits it, a known [model rate](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing) yields an estimate. |
+| Direct API | The provider’s reported USD cost, or an estimate from the matching provider, model and token counts. |
+| ChatGPT subscription | The plan label and available token counts. Use `/usage` to check limits. |
+
+`est.` marks a calculation from [published rates](../packages/pi-package/extensions/lib/token-rates.json) or configured prices. Rates can change. OPPi shows partial usage or unavailable cost when data is missing. For a compatible custom endpoint, specify the model's `cost` fields in `models.json`. The fields `input`, `cacheRead`, `cacheWrite` and `output` are USD per million tokens. Match the endpoint and ID exactly. Avoid putting a secret in the URL.
 
 ## Fast mode and usage
 

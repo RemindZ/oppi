@@ -4,7 +4,21 @@ OPPi follows [Semantic Versioning](https://semver.org/) for its documented comma
 
 ## Unreleased
 
-- Added product and version metadata to both Windows executables. The optional [SignPath release process](docs/windows-signing.md) verifies signatures and the contents of the portable and npm archives. [OPPi 1.0.0 remains unsigned](docs/code-signing.md).
+## 1.1.0 - 2026-12-22
+
+### Added
+
+- The native terminal connects to [MCP 2026-07-28 and earlier servers](docs/cli-reference.md#connect-an-mcp-server). Review a configured server with `/mcp trust <id>`. File-based grants are limited to the current thread until restart.
+- [Turn usage](docs/cli-reference.md#turn-usage) now combines model requests, tokens and available costs. Copilot shows AI credits. Estimates are labeled.
+- [Hindsight can extract facts](docs/memory.md#choose-a-model-for-facts) using a separately configured provider. Review `/memory model` for the shared service and `/memory extraction` for the current project. New installations still work without an LLM.
+
+### Changed
+
+- The Windows npm package bundles its management commands and installs without runtime dependencies. Update with `npm i -g @oppiai/native@latest`.
+- The optional Pi client uses `@earendil-works/pi-coding-agent` and now requires Node.js 22.19 or later. Native credential files on Unix are private from the first write. See [dependency and credential details](docs/cli-reference.md#npm-dependencies).
+- Both Windows executables include product and version metadata. [OPPi 1.1.0 is unsigned](docs/code-signing.md). The optional [SignPath workflow](docs/windows-signing.md) verifies signatures and the contents of both distribution archives for future signed builds.
+
+[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.1.0/OPPi-1.1.0-win32-x64.zip) · [Release files and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.1.0)
 
 ## 1.0.0 - 2026-12-22
 

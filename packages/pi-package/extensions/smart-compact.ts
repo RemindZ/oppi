@@ -1,8 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { complete } from "@mariozechner/pi-ai";
-import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { convertToLlm, getAgentDir, serializeConversation } from "@mariozechner/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, getAgentDir, serializeConversation } from "@earendil-works/pi-coding-agent";
 import { promptVariantAppend } from "./prompt-variant";
 
 const SMART_COMPACT_VERSION = 1;
@@ -307,8 +306,7 @@ ${files.modifiedFiles.length ? files.modifiedFiles.map((file) => `- ${file}`).jo
 async function buildScopedSummary(event: any, ctx: ExtensionContext, snapshot: TodoSnapshot, prior: { outcomes: TodoOutcome[]; compactionNumber: number }) {
   if (!ctx.model) return undefined;
 
-  const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
-  if (!auth.ok || !auth.apiKey) return undefined;
+  if (!ctx.modelRegistry.hasConfiguredAuth(ctx.model)) return undefined;
 
   const { preparation, customInstructions, signal } = event;
   const allMessages = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
@@ -366,7 +364,7 @@ ${files.modifiedFiles.join("\n")}
 ${conversationText}
 </conversation-being-compacted>`;
 
-  const response = await complete(
+  const response = await ctx.modelRegistry.complete(
     ctx.model,
     {
       messages: [
@@ -378,8 +376,6 @@ ${conversationText}
       ],
     },
     {
-      apiKey: auth.apiKey,
-      headers: auth.headers,
       maxTokens: 8192,
       signal,
     },

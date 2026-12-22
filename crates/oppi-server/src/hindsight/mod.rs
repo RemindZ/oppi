@@ -128,6 +128,73 @@ impl Bank {
         Ok(())
     }
 
+    fn extraction(&self, params: &MemoryBackendExtractionParams) -> Result<Value> {
+        let config = self.read("config", &[])?;
+        let current = config.as_ref().map(|c| &c["config"]);
+        let named = current.is_some_and(|c| {
+            c["retain_default_strategy"]
+                .as_str()
+                .is_some_and(|v| !v.is_empty())
+        });
+        let mode = match current.and_then(|c| c["retain_extraction_mode"].as_str()) {
+            _ if named => "server strategy",
+            Some("chunks") => "chunks",
+            Some("concise") => "facts",
+            Some("verbose" | "verbatim" | "custom") => "server extraction",
+            None if config.is_none() && !self.client.server_defaults => "chunks",
+            None if config.is_none() => "server defaults",
+            _ => {
+                return Err(failure(
+                    "Hindsight did not return a recognized extraction setting.",
+                ));
+            }
+        };
+        let Some(choice) = params.mode else {
+            return Ok(
+                json!({"mode":mode,"message":format!("This project uses {mode}. Use /memory model to choose a service model, then /memory extraction facts or /memory extraction chunks.")}),
+            );
+        };
+        let (target, value, effect) = match choice {
+            MemoryExtraction::Facts => (
+                "facts",
+                "concise",
+                "Hindsight will send new and edited notes, including any enabled turn capture, to its configured model. This may use plan allowance or incur API charges. Set up /memory model first.",
+            ),
+            MemoryExtraction::Chunks => (
+                "chunks",
+                "chunks",
+                "Hindsight will embed new and edited notes without a fact extraction model.",
+            ),
+        };
+        if named {
+            return Err(rejected(
+                "A server-defined strategy controls extraction for this bank. Change that strategy in Hindsight.",
+            ));
+        }
+        if !params.confirmed {
+            return Ok(
+                json!({"mode":mode,"message":format!("This project  ·  {mode} → {target}\n{effect}\nAutomatic observations will be off. Existing notes will not be reprocessed.\nUse /memory extraction {target} --yes to apply.")}),
+            );
+        }
+        let settings = json!({"retain_extraction_mode":value,"enable_observations":false});
+        if config.is_none() {
+            let mut options = settings;
+            options["name"] = json!(self.id);
+            self.write("PUT", "", options)?;
+        } else {
+            self.write("PATCH", "config", json!({"updates":settings}))?;
+        }
+        let saved = self.read("config", &[])?.unwrap_or_default();
+        if saved["config"]["retain_extraction_mode"] != value
+            || saved["config"]["enable_observations"] != false
+        {
+            return Err(failure(
+                "Hindsight could not verify the new setting. Check /memory extraction.",
+            ));
+        }
+        Ok(json!({"mode":target,"message":format!("Project extraction  ·  {target}. {effect}")}))
+    }
+
     fn status(&self) -> Result<Value> {
         let count = |tag: &str| -> Result<Option<u64>> {
             let Some(result) = self.read("documents", &[("tags", tag), ("limit", "1")])? else {
@@ -202,6 +269,9 @@ impl MemoryBackendRunner for Hindsight {
     }
     fn list(&self, thread: &Thread, p: &MemoryBackendListParams) -> Response {
         self.bank(thread)?.list(p)
+    }
+    fn extraction(&self, thread: &Thread, params: &MemoryBackendExtractionParams) -> Result<Value> {
+        self.bank(thread)?.extraction(params)
     }
     fn map(&self, thread: &Thread) -> Result<Value> {
         self.bank(thread)?.snapshot()

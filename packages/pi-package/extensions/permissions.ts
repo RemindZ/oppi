@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { join, normalize, sep, resolve, relative } from "node:path";
-import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext, ToolCallEvent, Theme } from "@mariozechner/pi-coding-agent";
-import type { Model } from "@mariozechner/pi-ai";
-import { createAgentSession, DefaultResourceLoader, getAgentDir, SessionManager } from "@mariozechner/pi-coding-agent";
-import { Text } from "@mariozechner/pi-tui";
+import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext, ToolCallEvent, Theme } from "@earendil-works/pi-coding-agent";
+import type { Model } from "@earendil-works/pi-ai";
+import { createAgentSession, DefaultResourceLoader, getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 import { promptVariantAppend, readPromptVariantSurface } from "./prompt-variant";
 
@@ -677,7 +677,6 @@ async function runAutoReview(ctx: ExtensionContext, event: ToolCallEvent, risk: 
     cwd: ctx.cwd,
     agentDir: getAgentDir(),
     model: reviewerModel as any,
-    modelRegistry: ctx.modelRegistry,
     thinkingLevel: "low",
     resourceLoader,
     sessionManager: SessionManager.inMemory(),

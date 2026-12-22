@@ -72,7 +72,7 @@ export type OppiCommand =
   | { type: "version" }
   | { type: "doctor"; json: boolean; agentDir?: string }
   | { type: "update"; check: boolean; json: boolean }
-  | { type: "mem"; subcommand: "status" | "setup" | "install" | "update" | "rollback" | "dashboard" | "open"; json: boolean; yes?: boolean; version?: string }
+  | { type: "mem"; subcommand: "status" | "setup" | "install" | "model" | "update" | "rollback" | "dashboard" | "open"; json: boolean; yes?: boolean; version?: string; modelArgs?: string[] }
   | { type: "natives"; subcommand: "status" | "benchmark"; json: boolean }
   | { type: "sandbox"; subcommand: "status" | "setup-windows"; json: boolean; yes: boolean; account?: string; persistEnv: boolean; dryRun: boolean }
   | { type: "server"; stdio: boolean; experimental: boolean; json: boolean }
@@ -218,7 +218,7 @@ function packageDirFromNodeModules(packageName: string): string | undefined {
 function packageDirFromResolvedMain(packageName: string): string | undefined {
   try {
     const mainPath = require.resolve(packageName);
-    // @mariozechner/pi-coding-agent resolves to dist/index.js when CommonJS resolution can use the package export.
+    // @earendil-works/pi-coding-agent resolves to dist/index.js when CommonJS resolution can use the package export.
     let dir = dirname(mainPath);
     for (let i = 0; i < 5; i += 1) {
       if (existsSync(join(dir, "package.json"))) return dir;
@@ -232,9 +232,9 @@ function packageDirFromResolvedMain(packageName: string): string | undefined {
 
 export function resolvePiCliPath(env: Env = process.env): string | undefined {
   if (env.OPPI_PI_CLI?.trim()) return resolve(expandHome(env.OPPI_PI_CLI.trim()));
-  const packageDir = packageDirFromResolvedMain("@mariozechner/pi-coding-agent");
+  const packageDir = packageDirFromResolvedMain("@earendil-works/pi-coding-agent");
   if (packageDir) {
-    const candidate = join(packageDir, "dist", "cli.js");
+    const candidate = join(packageDir, "dist", "bundle", "cli.js");
     if (existsSync(candidate)) return candidate;
   }
   return undefined;
@@ -763,12 +763,16 @@ export function parseOppiArgs(argv: string[]): OppiCommand {
     const args = rest.filter(item => item !== "--json" && item !== "--yes");
     const [sub = "status", version] = args;
     const yes = rest.includes("--yes");
-    if (args.some(item => item.startsWith("-")) || args.length > (sub === "update" ? 2 : 1)
+    if (args.some(item => item.startsWith("-")) || args.length > (sub === "model" ? 3 : sub === "update" ? 2 : 1)
       || rest.filter(item => item === "--yes").length > 1) throw new Error("Unknown oppi mem arguments");
+    if (sub === "model") {
+      if (yes && !version) throw new Error("Choose a Hindsight provider before confirming.");
+      return { type: "mem", subcommand: sub, json, modelArgs: args.slice(1), ...(yes ? { yes } : {}) };
+    }
     if (version !== undefined && !/^1\.3\.[1-9]\d{0,4}$/.test(version)) {
       throw new Error("Use oppi mem update with one exact 1.3.x release or omit the version.");
     }
-    if (yes && !["install", "update", "rollback"].includes(sub)) throw new Error("Use --yes only with oppi mem install, update or rollback.");
+    if (yes && !["install", "update", "rollback"].includes(sub)) throw new Error("Use --yes only with oppi mem install, model, update or rollback.");
     if (sub === "status" || sub === "setup" || sub === "install" || sub === "update" || sub === "rollback" || sub === "dashboard" || sub === "open") {
       return { type: "mem", subcommand: sub, json, ...(yes ? { yes } : {}), ...(version ? { version } : {}) };
     }
@@ -1437,13 +1441,13 @@ export function collectDoctorDiagnostics(options: { agentDir?: string; env?: Env
   const nativesPackage = packageDirFromResolvedMain("@oppiai/natives");
   const feedbackConfig = join(homedir(), ".oppi", "feedback.json");
 
-  diagnostics.push(nodeVersionAtLeast(20, 6)
+  diagnostics.push(nodeVersionAtLeast(22, 19)
     ? { status: "pass", name: "Node.js", message: `Node ${process.versions.node}` }
-    : { status: "fail", name: "Node.js", message: `Node ${process.versions.node}; Pi requires >=20.6.0` });
+    : { status: "fail", name: "Node.js", message: `Node ${process.versions.node}; Pi requires >=22.19.0` });
 
   diagnostics.push(piCli
     ? { status: "pass", name: "Pi CLI", message: piCli }
-    : { status: "fail", name: "Pi CLI", message: "Could not resolve @mariozechner/pi-coding-agent/dist/cli.js" });
+    : { status: "fail", name: "Pi CLI", message: "Could not resolve @earendil-works/pi-coding-agent/dist/bundle/cli.js" });
 
   diagnostics.push(piPackage
     ? { status: "pass", name: "OPPi Pi package", message: piPackage }
@@ -3883,16 +3887,18 @@ async function runNativesCommand(command: Extract<OppiCommand, { type: "natives"
 }
 
 async function runHindsightCommand(command: Extract<OppiCommand, { type: "mem" }>): Promise<number> {
+  const mem = process.env.OPPI_NATIVE_LAUNCHER === "1" ? "oppi-native mem" : "oppi mem";
   const session = new HindsightSession(process.cwd(), { ...process.env, OPPI_SERVER_BIN: resolveOppiServerBin() });
   try {
     if (memoryBackend() !== "hindsight") throw new Error("Use OPPI_MEMORY_BACKEND=hindsight or open native OPPi for embedded memory.");
     const op = command.subcommand;
-    if (op === "install" || op === "update" || op === "rollback") {
-      const args = [...(command.version ? [command.version] : []), ...(command.yes ? ["--yes"] : [])];
+    if (op === "install" || op === "model" || op === "update" || op === "rollback") {
+      const args = [...(command.modelArgs ?? (command.version ? [command.version] : [])), ...(command.yes ? ["--yes"] : [])];
       const result = await manageHindsight(process.cwd(), op === "install" ? "start" : op, args,
         { ...process.env, OPPI_SHELL_BIN: resolveOppiShellBin() });
       const message = result.replaceAll("oppi --start-hindsight", "oppi mem install")
-        .replaceAll("oppi --update-hindsight", "oppi mem update").replaceAll("oppi --rollback-hindsight", "oppi mem rollback");
+        .replaceAll("oppi --update-hindsight", "oppi mem update").replaceAll("oppi --rollback-hindsight", "oppi mem rollback")
+        .replaceAll("oppi mem ", mem + " ");
       if (command.json) console.log(JSON.stringify({
         ok: true, backend: "hindsight", action: op, ...(op === "install" ? { started: !!command.yes } : { confirmed: !!command.yes }), message
       }, null, 2));
@@ -3928,8 +3934,8 @@ async function runHindsightCommand(command: Extract<OppiCommand, { type: "mem" }
     ].join("\n"));
     return 0;
   } catch (error) {
-    const message = redactText(error instanceof Error ? error.message : String(error));
-    const next = "Check OPPI_HINDSIGHT_URL or review local Docker setup with oppi mem install.";
+    const message = redactText(error instanceof Error ? error.message : String(error)).replaceAll("oppi mem ", mem + " ");
+    const next = `Check OPPI_HINDSIGHT_URL or review local Docker setup with ${mem} install.`;
     if (command.json) console.log(JSON.stringify({ ok: false, backend: "hindsight", error: message, next }));
     else console.error(message + "\n" + next);
     return 1;
@@ -3939,7 +3945,7 @@ async function runHindsightCommand(command: Extract<OppiCommand, { type: "mem" }
 }
 
 async function runMemCommand(command: Extract<OppiCommand, { type: "mem" }>): Promise<number> {
-  if (memoryBackend() !== "node" || command.subcommand === "update" || command.subcommand === "rollback") return runHindsightCommand(command);
+  if (memoryBackend() !== "node" || command.subcommand === "model" || command.subcommand === "update" || command.subcommand === "rollback") return runHindsightCommand(command);
   try {
     if (command.subcommand === "install") {
       const result = await installHoppiPackage();
@@ -4006,6 +4012,7 @@ Usage:
   oppi update [--check] [--json]
   oppi mem status|setup|dashboard [--json]
   oppi mem install [--yes] [--json]    Preview or start local Hindsight in Docker
+  oppi mem model [provider] [id] [--yes] [--json]  Set up a separate Hindsight model
   oppi mem update [1.3.x] [--yes] [--json]  Preview or update on a separate volume
   oppi mem rollback [--yes] [--json]   Restore the previous Hindsight version and its notes
   oppi natives status|benchmark [--json]

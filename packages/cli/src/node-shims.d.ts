@@ -29,7 +29,7 @@ declare module "node:fs" {
   export function mkdtempSync(prefix: string): string;
   export function readFileSync(path: string, encoding?: BufferEncoding): string;
   export function rmSync(path: string, options?: any): void;
-  export function statSync(path: string): { isDirectory(): boolean };
+  export function statSync(path: string): { isDirectory(): boolean; mode: number };
   export function writeFileSync(path: string, data: string, encoding?: BufferEncoding): void;
 }
 

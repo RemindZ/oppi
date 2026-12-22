@@ -2,7 +2,7 @@
 
 This package supplies extensions, skills, prompts and themes for Pi. To use the **Rust terminal on Windows x64**, install [@oppiai/native](https://www.npmjs.com/package/@oppiai/native) with `npm install --global @oppiai/native` and run `oppi-native`.
 
-Installing the Pi client includes the matching OPPi extensions.
+Installing the Pi client includes the matching OPPi extensions. OPPi 1.1 uses Node.js 22.19 or later and the `@earendil-works` Pi packages.
 
 ```bash
 npm install -g @oppiai/cli
@@ -27,6 +27,8 @@ The Rust-loop bridge now defaults to `default-with-fallback`: normal Pi turns ke
 ## Optional project memory
 
 Use a matching `@oppiai/native` package with the CLI. If loading this extension directly in Pi, set `OPPI_SERVER_BIN` to the absolute path of a trusted OPPi server. `/memory setup` checks Hindsight, `/memory connect` enables recall, and `/memory dashboard` opens the read-only 3D Hoppi view. `/memory off` pauses memory use. Review what is sent before enabling `/memory capture on`. An older Node store requires an explicit `OPPI_MEMORY_BACKEND=node`. For an OPPi-managed Docker service, use `/memory update` or `/memory rollback` to review local maintenance. Confirm with `--yes`. Stock Pi also needs a trusted, absolute `OPPI_SHELL_BIN` for these operations.
+
+`/memory model` previews a separate model connection for Hindsight. Review `/memory extraction facts` before enabling provider processing for this project. New installations retain chunks locally by default. Completed turns show available token counts and labeled costs.
 
 `/independent @plan.md` starts a reusable plan-runner workflow: it loads the `independent` skill, reads the referenced plan document, maintains todos, asks only blocking clarification questions, and continues through implementation plus validation instead of stopping at a proposal.
 

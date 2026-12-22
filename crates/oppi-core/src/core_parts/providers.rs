@@ -1,4 +1,6 @@
 use super::*;
+#[path = "token_cost.rs"]
+mod token_cost;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ProviderMessageRole {
@@ -191,6 +193,18 @@ pub trait MemoryBackendRunner: std::fmt::Debug + Send + Sync {
         params: &MemoryBackendDashboardParams,
     ) -> Result<MemoryBackendRawResult, RuntimeError>;
 
+    fn extraction(
+        &self,
+        _thread: &Thread,
+        _params: &oppi_protocol::MemoryBackendExtractionParams,
+    ) -> Result<Value, RuntimeError> {
+        Err(RuntimeError::new(
+            "memory_extraction_unavailable",
+            RuntimeErrorCategory::Unavailable,
+            "Memory extraction settings require Hindsight.",
+        ))
+    }
+
     fn map(&self, _thread: &Thread) -> Result<Value, RuntimeError> {
         Err(RuntimeError::new(
             "memory_map_unavailable",
@@ -251,11 +265,15 @@ pub(super) struct ModelProviderStep {
     pub(super) known_token_delta: i64,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct ProviderTokenUsage {
     pub(super) input_tokens: Option<i64>,
     pub(super) output_tokens: Option<i64>,
     pub(super) total_tokens: Option<i64>,
+    cached: Option<i64>,
+    written: Option<i64>,
+    nano_aiu: Option<u64>,
+    cost_usd: Option<f64>,
 }
 
 impl ProviderTokenUsage {
@@ -330,6 +348,7 @@ pub struct Runtime {
     pub(super) goal_continuations: BTreeMap<ThreadId, u32>,
     pub(super) suggested_next: Option<SuggestedNextMessage>,
     pub(super) mcp_servers: BTreeMap<McpServerId, McpServerRef>,
+    pub(super) mcp_session_threads: BTreeMap<McpServerId, ThreadId>,
     pub(super) mcp_http_sessions: BTreeMap<McpServerId, McpHttpSessionState>,
     #[cfg(test)]
     pub(super) mcp_mock_servers: BTreeMap<McpServerId, VecDeque<Value>>,
@@ -666,6 +685,7 @@ impl Default for Runtime {
             goal_continuations: BTreeMap::new(),
             suggested_next: None,
             mcp_servers: BTreeMap::new(),
+            mcp_session_threads: BTreeMap::new(),
             mcp_http_sessions: BTreeMap::new(),
             #[cfg(test)]
             mcp_mock_servers: BTreeMap::new(),
@@ -1314,6 +1334,9 @@ impl OpenAiCompatibleModelProvider {
             "messages": self.messages,
             "stream": stream,
         });
+        if stream {
+            body["stream_options"] = json!({"include_usage":true});
+        }
         if !self.tools.is_empty() {
             body["tools"] = Value::Array(
                 self.tools
@@ -1384,7 +1407,7 @@ impl ModelProvider for OpenAiCompatibleModelProvider {
                     format!("direct provider returned invalid JSON: {error}"),
                 )
             })?;
-            let known_token_usage = provider_usage(&value);
+            let known_token_usage = provider_usage(&value, None);
             let message = openai_response_message(&value)?.clone();
             let step = parse_openai_compatible_message(&message, &self.tools)?;
             let chunk_count = step.assistant_deltas.len();
@@ -1645,7 +1668,7 @@ fn read_or_refresh_github_copilot_auth(
         credential["enterpriseUrl"] = json!(domain);
     }
     data[GITHUB_COPILOT_PROVIDER_ID] = credential;
-    write_codex_auth_json(&path, &data)?;
+    write_auth_store(&path, &data)?;
     parse_github_copilot_auth(&data).ok_or_else(|| {
         RuntimeError::new(
             "provider_auth_invalid",
@@ -2308,39 +2331,37 @@ pub(super) fn read_codex_auth_json(path: &Path) -> Result<Value, RuntimeError> {
     })
 }
 
-fn write_codex_auth_json(path: &Path, data: &Value) -> Result<(), RuntimeError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            RuntimeError::new(
-                "provider_auth_write_failed",
-                RuntimeErrorCategory::Provider,
-                format!("Could not create auth dir {}: {error}", parent.display()),
-            )
-        })?;
-    }
-    let rendered = serde_json::to_string_pretty(data).map_err(|error| {
+pub fn write_auth_store(path: &Path, data: &Value) -> Result<(), RuntimeError> {
+    let save = || -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            let mut dir = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                dir.mode(0o700);
+            }
+            dir.recursive(true).create(parent)?;
+        }
+        if path.is_symlink() {
+            return Err(std::io::Error::other(
+                "Refusing to overwrite a linked auth store",
+            ));
+        }
+        let mut bytes = serde_json::to_vec_pretty(data)?;
+        bytes.push(b'\n');
+        #[cfg(unix)]
+        return replace_private(path, &bytes);
+        // Keep the existing Windows file's ACL when updating it.
+        #[cfg(not(unix))]
+        fs::write(path, bytes)
+    };
+    save().map_err(|error| {
         RuntimeError::new(
             "provider_auth_write_failed",
             RuntimeErrorCategory::Provider,
-            format!("Could not serialize Codex auth store: {error}"),
+            format!("Could not write auth store {}: {error}", path.display()),
         )
-    })?;
-    fs::write(path, format!("{rendered}\n")).map_err(|error| {
-        RuntimeError::new(
-            "provider_auth_write_failed",
-            RuntimeErrorCategory::Provider,
-            format!(
-                "Could not write Codex auth store {}: {error}",
-                path.display()
-            ),
-        )
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    })
 }
 
 fn form_url_encode(input: &str) -> String {
@@ -2541,7 +2562,7 @@ pub(super) fn codex_request_auth(
         "expires": refreshed.expires,
         "accountId": refreshed.account_id,
     });
-    write_codex_auth_json(&path, &data)?;
+    write_auth_store(&path, &data)?;
     parse_codex_auth(&data).ok_or_else(|| {
         RuntimeError::new(
             "provider_auth_invalid",
@@ -2752,6 +2773,9 @@ pub(super) fn parse_openai_codex_stream<R: BufRead>(
                         )
                     })?;
                     chunk_count += 1;
+                    if event.get("copilot_usage").is_some() {
+                        known_token_usage = provider_usage(&event, known_token_usage);
+                    }
                     let event_type = event
                         .get("type")
                         .and_then(Value::as_str)
@@ -2818,9 +2842,7 @@ pub(super) fn parse_openai_codex_stream<R: BufRead>(
                         }
                         "response.incomplete" => return Err(incomplete_stream()),
                         "response.completed" | "response.done" => {
-                            if let Some(usage) = provider_usage(&event) {
-                                known_token_usage = Some(usage);
-                            }
+                            known_token_usage = provider_usage(&event, known_token_usage);
                             if let Some(items) = event
                                 .get("response")
                                 .and_then(|response| response.get("output"))
@@ -3031,7 +3053,7 @@ fn base_url_host(base_url: &str) -> Option<String> {
     )
 }
 
-fn is_loopback_host(host: &str) -> bool {
+pub(super) fn is_loopback_host(host: &str) -> bool {
     let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
     host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
@@ -3104,9 +3126,7 @@ pub(super) fn parse_openai_compatible_stream<R: BufRead>(
             }
             finished = true;
         }
-        if let Some(usage) = provider_usage(&value) {
-            known_token_usage = Some(usage);
-        }
+        known_token_usage = provider_usage(&value, known_token_usage);
         let Some(delta) = value
             .get("choices")
             .and_then(Value::as_array)
@@ -3198,34 +3218,45 @@ pub(super) fn parse_openai_compatible_stream<R: BufRead>(
     Ok((step, message, chunk_count, known_token_usage))
 }
 
-fn provider_usage(value: &Value) -> Option<ProviderTokenUsage> {
-    let usage = value.get("usage").or_else(|| {
-        value
-            .get("response")
-            .and_then(|response| response.get("usage"))
-    })?;
-    let input_tokens = usage
-        .get("input_tokens")
-        .or_else(|| usage.get("prompt_tokens"))
-        .or_else(|| usage.get("inputTokens"))
-        .and_then(Value::as_i64);
-    let output_tokens = usage
-        .get("output_tokens")
-        .or_else(|| usage.get("completion_tokens"))
-        .or_else(|| usage.get("outputTokens"))
-        .and_then(Value::as_i64);
-    let total_tokens = usage
-        .get("total_tokens")
-        .or_else(|| usage.get("totalTokens"))
-        .and_then(Value::as_i64)
-        .or_else(|| Some(input_tokens?.saturating_add(output_tokens?)));
-    (input_tokens.is_some() || output_tokens.is_some() || total_tokens.is_some()).then_some(
-        ProviderTokenUsage {
-            input_tokens,
-            output_tokens,
-            total_tokens,
-        },
-    )
+// A stream can split counters and the Copilot charge across frames. Each is
+// the request's latest snapshot, never a delta to add to previous frames.
+fn provider_usage(
+    value: &Value,
+    previous: Option<ProviderTokenUsage>,
+) -> Option<ProviderTokenUsage> {
+    let response = value.get("response").unwrap_or(value);
+    let usage = response
+        .get("usage")
+        .or_else(|| value.get("usage"))
+        .unwrap_or(&Value::Null);
+    let charge = [response, value, usage]
+        .iter()
+        .find_map(|v| v["copilot_usage"]["total_nano_aiu"].as_u64());
+    if !usage.is_object() && charge.is_none() {
+        return previous;
+    }
+    let mut result = previous.unwrap_or_default();
+    let count = |n: &Value| n.as_i64().filter(|n| *n >= 0);
+    let field = |names: &[&str]| names.iter().find_map(|k| count(&usage[*k]));
+    result.input_tokens =
+        field(&["input_tokens", "prompt_tokens", "inputTokens"]).or(result.input_tokens);
+    result.output_tokens =
+        field(&["output_tokens", "completion_tokens", "outputTokens"]).or(result.output_tokens);
+    result.total_tokens = field(&["total_tokens", "totalTokens"]).or(result.total_tokens);
+    for details in [
+        &usage["input_tokens_details"],
+        &usage["prompt_tokens_details"],
+    ] {
+        result.cached = count(&details["cached_tokens"]).or(result.cached);
+        result.written = count(&details["cache_write_tokens"]).or(result.written);
+    }
+    result.nano_aiu = charge.or(result.nano_aiu);
+    // A provider's unqualified "cost" may be credits in a custom unit.
+    result.cost_usd = ["cost_usd", "costUsd"]
+        .iter()
+        .find_map(|key| usage[*key].as_f64().filter(|n| n.is_finite() && *n >= 0.))
+        .or(result.cost_usd);
+    (result != ProviderTokenUsage::default()).then_some(result)
 }
 
 pub(super) fn provider_diagnostic(
@@ -3269,6 +3300,13 @@ pub(super) fn provider_diagnostic(
         if let Some(total) = usage.total() {
             metadata.insert("totalTokens".to_string(), total.to_string());
         }
+        if let Some(read) = usage.cached {
+            metadata.insert("cachedTokens".into(), read.to_string());
+        }
+        if let Some(written) = usage.written {
+            metadata.insert("cacheWriteTokens".into(), written.to_string());
+        }
+        token_cost::record(&mut metadata, config, endpoint, usage);
     }
     Diagnostic {
         level: DiagnosticLevel::Info,

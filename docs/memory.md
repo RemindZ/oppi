@@ -29,6 +29,30 @@ It can download several GB. A new OPPi-managed installation uses the official [H
 
 The container stays up when OPPi closes. Use `docker stop oppi-hindsight` to stop it. Repeat the start command to reuse it. OPPi refuses remote Docker contexts or conflicting resources it cannot verify. Keep the volume private and back it up before changing your Docker installation. Programs running locally can access an unauthenticated local service.
 
+### Choose a model for facts
+
+A new managed installation saves chunks with local embeddings. This works without an LLM. If you want Hindsight to extract short facts from new and edited notes, give it its own [provider connection](https://hindsight.ai/oss/1.3/developer/models). OPPi keeps your coding login separate.
+
+1. Open `/memory model`. The guide marks a choice for the active provider. Review the matching command below. You can append an exact model ID allowed on your account.
+2. Follow the preview to set up the separate login or key. Set environment variables privately before launching OPPi. Keep secrets out of commands, screenshots and project files.
+3. Add `--yes` to apply the model. For example, `/memory model chatgpt gpt-6-luna --yes`. This installs or switches the **shared** local service. Pause other sessions. Existing projects using facts will use the new model. OPPi checks the container and data without sending a test prompt, so the first save can still reveal an account or model error.
+4. Use `/memory connect`, then `/memory extraction` to check this project. Preview `/memory extraction facts` and apply with `/memory extraction facts --yes`. Future saves, edits and any enabled turn capture can send text to this provider and use allowance or incur charges. Automatic observations stay off. Earlier notes are left alone.
+
+| Preview | Starting model | Hindsight connection |
+| --- | --- | --- |
+| `/memory model chatgpt` | `gpt-6-luna` | Run `uvx --from hindsight-api-slim==1.3.2 hindsight-admin chatgpt login` separately. Docker needs write access to `~/.hindsight/chatgpt` for refresh. |
+| `/memory model openai` | `gpt-6-luna` | `OPPI_HINDSIGHT_OPENAI_KEY` |
+| `/memory model anthropic` | `claude-haiku-5-5` | `OPPI_HINDSIGHT_ANTHROPIC_KEY` |
+| `/memory model gemini` | `gemini-3.1-flash-lite` | `OPPI_HINDSIGHT_GEMINI_KEY` |
+| `/memory model copilot` | Luna or an available small model in the native Copilot catalog | `OPPI_HINDSIGHT_COPILOT_TOKEN` for Hindsight’s GitHub Copilot connection |
+| `/memory model ollama` | `gemma3:12b` | Make the model available to the container at `host.docker.internal:11434`. Verify that the selected model runs locally if you require offline processing. |
+
+To stop fact extraction, run `/memory extraction chunks --yes` **in each affected project**. You can then remove the shared service model with `/memory model off --yes`. A bank with a named Hindsight strategy must be changed on that service.
+
+**Credential lifetime.** Docker administrators can inspect credentials in active and saved containers. Keep the chosen environment variable available for upgrades. A rollback restores the earlier database and model together. Revoke any key you no longer want a saved container to use. The provider login belongs to Hindsight and stays separate from `OPPI_HINDSIGHT_API_KEY`, which protects the connection to Hindsight itself.
+
+For a service you manage elsewhere, configure its provider on that host. The per-project extraction commands work against a connected bank with permission to change its settings.
+
 ### Update a local installation
 
 **Starting OPPi never updates your database.** `/memory start --yes` reuses a managed installation, including an older one. To update it, open **Memory → Hindsight setup → Update Hindsight** or use these steps.

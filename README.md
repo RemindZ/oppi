@@ -2,15 +2,15 @@
 
 **A Rust coding assistant for your terminal.** Plan a change, inspect a patch and pick up the same conversation tomorrow. Connect ChatGPT, GitHub Copilot or a [local model](docs/windows-portable.md#configuration-and-troubleshooting).
 
-[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0/OPPi-1.0.0-win32-x64.zip) · [Install with npm](#install-with-npm) · [Screenshots](#a-session-in-pictures) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0)
+[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.1.0/OPPi-1.1.0-win32-x64.zip) · [Install with npm](#install-with-npm) · [Screenshots](#a-session-in-pictures) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.1.0)
 
 ![OPPi in a Windows terminal, with project shortcuts and the GitHub Copilot status bar](docs/images/oppi-home.png)
 
 ## Install the Rust app
 
-**OPPi 1.0.0 for Windows x64** includes the Rust terminal and local server. [What’s new in 1.0.0](CHANGELOG.md#100---2026-12-22)
+**OPPi 1.1.0 for Windows x64** includes the Rust terminal and local server. [What’s new in 1.1.0](CHANGELOG.md#110---2026-12-22)
 
-**OPPi 1.0.0 is unsigned.** We’re preparing for free Windows signing through SignPath Foundation. See our [Code signing policy](docs/code-signing.md) and [Privacy policy](docs/privacy.md).
+**OPPi 1.1.0 is unsigned.** We’re preparing for free Windows signing through SignPath Foundation. See our [Code signing policy](docs/code-signing.md) and [Privacy policy](docs/privacy.md).
 
 ### Install with npm
 
@@ -25,11 +25,11 @@ oppi-rs
 
 [View on npm](https://www.npmjs.com/package/@oppiai/native) · [Windows installation help](docs/cli-reference.md#if-an-npm-install-script-cannot-find-node-on-windows) · [Install from GitHub](#install-with-npm-from-github)
 
-The npm install includes Pi dependencies with [open advisories](docs/cli-reference.md#npm-dependencies). Choose the portable ZIP to run the Rust terminal without those packages.
+The 1.1.0 npm package includes the Rust terminal, local server and management commands. It installs without additional npm dependencies. [Dependency and credential details](docs/cli-reference.md#npm-dependencies)
 
 ### Portable ZIP
 
-[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0/OPPi-1.0.0-win32-x64.zip). Extract **all** files together. Open PowerShell in the extracted folder.
+[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.1.0/OPPi-1.1.0-win32-x64.zip). Extract **all** files together. Open PowerShell in the extracted folder.
 
 ```powershell
 $oppi = (Resolve-Path .\oppi.exe).Path
@@ -42,15 +42,14 @@ In that PowerShell window, change to your project folder and run `& $oppi`. Keep
 ### Install with npm from GitHub
 
 <details>
-<summary>Install the exact 1.0.0 archives without changing global commands</summary>
+<summary>Install the exact 1.1.0 Rust package without changing global commands</summary>
 
-With x64 Node.js 20.6 or newer, run this in PowerShell. It installs the three matching packages in your user folder and leaves your global commands unchanged.
+With x64 Node.js 20.6 or newer, run this in PowerShell. It installs just the native package in your user folder.
 
 ```powershell
-$release = "https://github.com/RemindZ/oppi/releases/download/v1.0.0"
-$dir = Join-Path $env:LOCALAPPDATA "Programs\OPPi\1.0.0"
-$packages = "pi-package", "cli", "native" | ForEach-Object { "$release/oppiai-$_-1.0.0.tgz" }
-npm.cmd install --prefix "$dir" --ignore-scripts $packages
+$release = "https://github.com/RemindZ/oppi/releases/download/v1.1.0"
+$dir = Join-Path $env:LOCALAPPDATA "Programs\OPPi\1.1.0"
+npm.cmd install --prefix "$dir" --ignore-scripts "$release/oppiai-native-1.1.0.tgz"
 if ($LASTEXITCODE) { throw "OPPi installation failed" }
 $oppi = Join-Path $dir "node_modules\.bin\oppi-native.cmd"
 & $oppi --version
@@ -60,7 +59,7 @@ $oppi = Join-Path $dir "node_modules\.bin\oppi-native.cmd"
 Open a project you trust and run `& $oppi`. You can start OPPi again in a new PowerShell window with the same installed launcher.
 
 ```powershell
-$oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.0.0\node_modules\.bin\oppi-native.cmd"
+$oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.1.0\node_modules\.bin\oppi-native.cmd"
 & $oppi
 ```
 
@@ -92,11 +91,11 @@ These screenshots show a sample project using local model fixtures. Select any i
 
 | Distribution | Launcher | What opens |
 | --- | --- | --- |
-| [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.0.0) | `oppi.exe` | Portable Rust terminal |
+| [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.1.0) | `oppi.exe` | Portable Rust terminal |
 | `npm i -g @oppiai/native` | `oppi-rs` or `oppi-native` | Rust terminal with package management |
-| `npm i -g @oppiai/cli` | `oppi` | Pi client with the matching OPPi extension package |
+| `npm i -g @oppiai/cli` | `oppi` | Pi client and extensions, Node.js 22.19 or later |
 
-With the [GitHub archives](#install-with-npm-from-github), all three launchers live in `$dir\node_modules\.bin`. Native and Pi can share account settings. Each has its own conversation history. Use `--line` for plain text or `--no-ratatui` for the alternate native renderer.
+The [GitHub npm archive](#install-with-npm-from-github) puts both native launchers in `$dir\node_modules\.bin`. Native and Pi can share account settings. Each has its own conversation history. Use `--line` for plain text or `--no-ratatui` for the alternate native renderer.
 
 ## Inside the native shell
 
@@ -138,9 +137,15 @@ The status bar shows provider, model, effort and speed. Standard is the default.
 
 The normal permission mode is `auto-review`. It can authorize actions automatically. Use `default` for interactive approval of ordinary project writes. Check the actual host sandbox status before relying on isolation. Provider calls may cost money. A cancelled request can continue at the provider while OPPi discards late results.
 
+## New in 1.1
+
+- [Connect MCP servers](docs/cli-reference.md#connect-an-mcp-server) over stdio or Streamable HTTP. Run `/mcp list` and review a server with `/mcp trust <id>` before allowing it to run.
+- Review [turn usage](docs/cli-reference.md#turn-usage) below each reply. OPPi labels estimates and distinguishes Copilot credits from ChatGPT plan usage.
+- Use `/memory model` and `/memory extraction` to opt into [Hindsight fact extraction](docs/memory.md#choose-a-model-for-facts). This can send saved text to a separate provider.
+
 ## Run from source
 
-Use a current stable Rust toolchain, Node.js 22 or 24 and the pnpm version pinned in `package.json`.
+Use a current stable Rust toolchain, Node.js 22.19 or later and the pnpm version pinned in `package.json`.
 
 ```sh
 pnpm install --frozen-lockfile

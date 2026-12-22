@@ -513,7 +513,7 @@ const SLASH_COMMAND_SPECS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         command: "/memory",
-        usage: "/memory [setup|connect|remember|recall|list|map|dashboard|capture|status|start|update|rollback]",
+        usage: "/memory [setup|model|extraction|connect|remember|recall|list|map|dashboard|capture|status|start|update|rollback]",
         description: "Hindsight notes and the Hoppi map",
         aliases: &["/mem", "/memory-maintenance", "/idle-compact"],
     },
@@ -555,8 +555,8 @@ const SLASH_COMMAND_SPECS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         command: "/mcp",
-        usage: "/mcp [list|connect|test|reload|auth|trust-plugin|disable-plugin]",
-        description: "Manage MCP servers and tools",
+        usage: "/mcp [list|trust|disable|connect|test|reload|auth|resources|templates|read|prompts|prompt|subscribe|unsubscribe|trust-plugin|disable-plugin|help]",
+        description: "Manage MCP servers, tools, resources and prompts",
         aliases: &[],
     },
     SlashCommandSpec {
@@ -1453,6 +1453,13 @@ const SETTINGS_COMMAND_ENTRIES: &[SettingsCommandEntry] = &[
     },
     SettingsCommandEntry {
         section: "memory",
+        label: "Memory model",
+        command: "/memory model · /memory extraction facts|chunks",
+        description: "Choose a small Hindsight model and review project extraction.",
+        keywords: "hindsight facts model cost luna haiku flash ollama",
+    },
+    SettingsCommandEntry {
+        section: "memory",
         label: "Update Hindsight",
         command: "/memory update [1.3.x] · /memory rollback",
         description: "Review an engine update or restore the pre-update database.",
@@ -1608,16 +1615,16 @@ const SETTINGS_COMMAND_ENTRIES: &[SettingsCommandEntry] = &[
     SettingsCommandEntry {
         section: "mcp",
         label: "MCP connection",
-        command: "/mcp connect|test|reload|auth <server-id>",
-        description: "Connect, test, reload, or start auth for an MCP server.",
-        keywords: "mcp server connection auth reload test",
+        command: "/mcp trust|disable|connect|test|reload|auth <server-id>",
+        description: "Review trust, connect, check diagnostics or see login guidance.",
+        keywords: "mcp server connection trust disable auth reload test",
     },
     SettingsCommandEntry {
         section: "mcp",
         label: "MCP resources",
-        command: "/mcp resources|read|subscribe|unsubscribe",
-        description: "List, read, and manage MCP resource subscriptions.",
-        keywords: "mcp resources resource subscriptions updates",
+        command: "/mcp resources|templates|read|prompts|prompt",
+        description: "Browse resources, templates and prompts. Use /mcp help for syntax.",
+        keywords: "mcp resources templates prompts subscriptions updates",
     },
 ];
 
@@ -2478,9 +2485,19 @@ pub(super) fn slash_arg_suggestions(command: &str, args: &str) -> Vec<SlashPalet
         "/mcp" => vec![
             arg_item("list", "/mcp list", "Show servers, tools, and diagnostics"),
             arg_item(
+                "trust",
+                "/mcp trust ",
+                "Review a file configuration for this thread",
+            ),
+            arg_item(
+                "disable",
+                "/mcp disable ",
+                "Revoke trust for a file configuration",
+            ),
+            arg_item(
                 "connect",
                 "/mcp connect ",
-                "Initialize a trusted local server",
+                "Discover tools on a trusted stdio or HTTP server",
             ),
             arg_item("test", "/mcp test ", "Record/check server diagnostics"),
             arg_item("reload", "/mcp reload ", "Reload server metadata"),
@@ -2533,6 +2550,11 @@ pub(super) fn slash_arg_suggestions(command: &str, args: &str) -> Vec<SlashPalet
                 "disable-plugin",
                 "/mcp disable-plugin ",
                 "Disable a plugin MCP server trust record",
+            ),
+            arg_item(
+                "help",
+                "/mcp help",
+                "Show all MCP commands and supported protocols",
             ),
         ],
         "/theme" => vec![
@@ -2678,6 +2700,57 @@ pub(super) fn slash_arg_suggestions(command: &str, args: &str) -> Vec<SlashPalet
                 "Skip automatic lookup for tasks",
             ),
             arg_item("start", "/memory start", "Review local Docker setup"),
+            arg_item("model", "/memory model", "Choose a model for Hindsight"),
+            arg_item(
+                "model chatgpt",
+                "/memory model chatgpt",
+                "Luna through Hindsight’s own ChatGPT login",
+            ),
+            arg_item(
+                "model openai",
+                "/memory model openai",
+                "Luna through the OpenAI API",
+            ),
+            arg_item(
+                "model anthropic",
+                "/memory model anthropic",
+                "Haiku through the Anthropic API",
+            ),
+            arg_item(
+                "model gemini",
+                "/memory model gemini",
+                "Gemini Flash-Lite through Google",
+            ),
+            arg_item(
+                "model copilot",
+                "/memory model copilot",
+                "Choose a small Copilot model",
+            ),
+            arg_item(
+                "model ollama",
+                "/memory model ollama",
+                "Connect a model on your Docker host",
+            ),
+            arg_item(
+                "model off",
+                "/memory model off",
+                "Review removing the service model",
+            ),
+            arg_item(
+                "extraction",
+                "/memory extraction",
+                "Check this project's extraction mode",
+            ),
+            arg_item(
+                "extraction facts",
+                "/memory extraction facts",
+                "Preview model-based fact extraction",
+            ),
+            arg_item(
+                "extraction chunks",
+                "/memory extraction chunks",
+                "Preview storage without model calls",
+            ),
             arg_item(
                 "update",
                 "/memory update",

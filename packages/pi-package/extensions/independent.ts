@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import { basename, join, relative } from "node:path";
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import type { AutocompleteItem } from "@mariozechner/pi-tui";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { promptVariantAppend } from "./prompt-variant";
 
 const USAGE = "Usage: /independent @plan.md [additional scope]. Runs the referenced plan independently with todos, validation, and minimal clarification questions.";

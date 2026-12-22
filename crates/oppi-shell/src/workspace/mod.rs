@@ -155,7 +155,7 @@ pub(crate) fn handle(
 ) -> Result<bool, String> {
     let (cmd, args) = split(line);
     match cmd {
-        "/memory" | "/mem" => return hindsight::command(session, args, as_json),
+        "/memory" | "/mem" => return hindsight::command(session, provider, args, as_json),
         "/skill-doctor" => {
             let report = skill_doctor(session, args)?;
             show(session, "skillDoctor", report, as_json)?;

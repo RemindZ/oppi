@@ -1,6 +1,6 @@
 {
   "name": "@oppiai/native",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "OPPi terminal launcher with bundled oppi-shell and oppi-server binaries.",
   "license": "MIT",
@@ -47,18 +47,16 @@
     "oppi-native": "./dist/main.js",
     "oppi-rs": "./dist/main.js"
   },
-  "dependencies": {
-    "@oppiai/cli": "workspace:1.0.0"
-  },
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "tsc && node -e \"try{require('fs').chmodSync('dist/main.js',0o755)}catch{}\"",
+    "build": "tsc && node scripts/bundle.mjs",
     "build:binaries": "node scripts/build-binaries.mjs",
     "verify:pack": "node scripts/verify-pack.mjs",
     "test": "pnpm run build && node --test dist/main.test.js",
     "prepack": "pnpm run build && pnpm run build:binaries"
   },
   "devDependencies": {
+    "esbuild": "0.28.2",
     "typescript": "^5.8.0"
   }
 }

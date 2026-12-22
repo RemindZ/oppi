@@ -2308,6 +2308,14 @@ fn handle_request_with_auth_inner(
         "memory/recall" => decode::<MemoryRecallParams>(request.params)
             .and_then(|params| runtime.memory_recall(params).map_err(runtime_error))
             .map(|result| json!(result)),
+        "memory/backend/extraction" => decode::<oppi_protocol::MemoryBackendExtractionParams>(
+            request.params,
+        )
+        .and_then(|params| {
+            runtime
+                .memory_backend_extraction(params)
+                .map_err(runtime_error)
+        }),
         "memory/backend/map" => decode::<MemoryBackendStatusParams>(request.params)
             .and_then(|params| runtime.memory_backend_map(params).map_err(runtime_error)),
         "memory/backend/document" => decode::<oppi_protocol::MemoryBackendDocumentParams>(
@@ -2480,6 +2488,13 @@ fn handle_request_with_auth_inner(
                 .and_then(|params| runtime.list_mcp(params).map_err(runtime_error))
                 .map(|result| json!(result))
         }
+        "mcp/trust" | "mcp/disable" => decode::<McpConnectParams>(request.params)
+            .and_then(|params| {
+                runtime
+                    .trust_config_mcp(params, request.method == "mcp/trust")
+                    .map_err(runtime_error)
+            })
+            .map(|result| json!(result)),
         "plugin/mcp/trust" => decode::<PluginMcpTrustParams>(request.params)
             .and_then(|params| runtime.trust_plugin_mcp(params).map_err(runtime_error))
             .map(|result| json!(result)),
@@ -6706,6 +6721,8 @@ export function createHoppiBackend() {
             "memory/control",
             "memory/compact",
             "mcp/register",
+            "mcp/trust",
+            "mcp/disable",
             "mcp/action",
             "model/register",
             "model/registry",

@@ -36,7 +36,7 @@ export function manageHindsight(cwd, action, args, env = process.env) {
   if (!bin || !isAbsolute(bin)) {
     throw new Error("Local Hindsight maintenance needs @oppiai/native or an absolute OPPI_SHELL_BIN path.");
   }
-  if (!["start", "update", "rollback"].includes(action)) throw new Error("Unknown Hindsight operation.");
+  if (!["start", "model", "update", "rollback"].includes(action)) throw new Error("Unknown Hindsight operation.");
   return new Promise((resolve, reject) => {
     execFile(bin, ["--" + action + "-hindsight", ...args], { cwd, env, windowsHide: true, encoding: "utf8" },
       (error, stdout, stderr) => {
@@ -108,7 +108,7 @@ export class HindsightSession {
     const threadId = await thread;
     if (this.#thread !== thread || !threadId) throw new Error("Memory session closed.");
     const result = await this.#rpc("memory/backend/" + operation, { ...params, threadId });
-    if (operation === "map") return result;
+    if (operation === "map" || operation === "extraction") return result;
     if (result?.backend !== "hindsight" || !result.normalized) {
       throw new Error("This oppi-server cannot use Hindsight. Update @oppiai/native.");
     }

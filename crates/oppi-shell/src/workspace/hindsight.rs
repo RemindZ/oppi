@@ -163,6 +163,7 @@ fn settings(session: &mut ShellSession, setup: bool, as_json: bool) -> Result<()
         text.push_str(&format!("\n{update}"));
     }
     if setup {
+        text.push_str("\n/memory model recommends a small model. /memory extraction controls how this project stores new notes.");
         text.push_str("\nA connection lets OPPi query this endpoint with new prompts. Matching notes can reach your model. Capture is optional. Existing histories stay where they are.");
     }
     session.print_text(&text, false)
@@ -194,7 +195,7 @@ fn change(session: &mut ShellSession, setting: &str, as_json: bool) -> Result<()
             }
             next.hindsight_capture = setting == "on";
             if next.hindsight_capture {
-                "New completed turns will save brief notes to Hindsight. No extra model requests."
+                "New completed turns will save brief notes. Hindsight may bill for fact extraction. Check /memory extraction."
                     .into()
             } else {
                 "Only explicit /memory remember notes will be saved.".into()
@@ -302,14 +303,17 @@ fn outcome(
 
 pub(crate) fn command(
     session: &mut ShellSession,
+    provider: &ProviderConfig,
     line: &str,
     as_json: bool,
 ) -> Result<bool, String> {
     let (verb, rest) = split(line);
     if selected() {
         // Preserve the note editing alias /memory update oppi-<id> ...
-        if matches!(verb, "start" | "rollback") || verb == "update" && !rest.starts_with("oppi-") {
-            service::command(session, verb, rest, as_json)?;
+        if matches!(verb, "start" | "model" | "rollback")
+            || verb == "update" && !rest.starts_with("oppi-")
+        {
+            service::command(session, provider, verb, rest, as_json)?;
             return Ok(true);
         }
         if !matches!(verb, "off" | "disconnect") {
@@ -330,6 +334,47 @@ pub(crate) fn command(
             }
             ("capture" | "turn-summaries", setting) => {
                 change(session, setting, as_json)?;
+                return Ok(true);
+            }
+            ("extraction", value) => {
+                let args: Vec<_> = value.split_whitespace().collect();
+                let (mode, confirmed) = match args.as_slice() {
+                    [] => (None, false),
+                    [m @ ("chunks" | "facts")] => (Some(*m), false),
+                    [m @ ("chunks" | "facts"), "--yes"] => (Some(*m), true),
+                    _ => {
+                        return Err(
+                            "Use /memory extraction facts or chunks. Add --yes to apply.".into(),
+                        );
+                    }
+                };
+                ready(session)?;
+                if confirmed
+                    && (session.plan.active()
+                        || session.permission_mode == PermissionMode::ReadOnly)
+                {
+                    return Err(
+                        "Extraction changes are unavailable in read-only mode or while planning."
+                            .into(),
+                    );
+                }
+                if confirmed && mode == Some("facts") {
+                    service::require_fact_model()?;
+                }
+                let result = session.rpc.request(
+                    "memory/backend/extraction",
+                    json!({"threadId":session.thread_id,"mode":mode,"confirmed":confirmed}),
+                )?;
+                if as_json {
+                    session.print_value("memoryExtraction", result, true)?;
+                } else {
+                    session.print_text(
+                        result["message"]
+                            .as_str()
+                            .ok_or("Missing Hindsight extraction result.")?,
+                        false,
+                    )?;
+                }
                 return Ok(true);
             }
             ("map", "") => {

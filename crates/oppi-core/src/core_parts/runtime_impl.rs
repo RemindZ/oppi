@@ -975,7 +975,7 @@ impl Runtime {
             ));
         }
         let tool_registry = restricted_tool_registry
-            .unwrap_or_else(|| self.turn_tool_registry(params.tool_definitions));
+            .unwrap_or_else(|| self.turn_tool_registry(&turn.thread_id, params.tool_definitions));
         let mut model_provider_config =
             append_follow_up_to_model_provider(params.model_provider, follow_up.as_ref(), &input);
         if plan_action != Some("draft")
@@ -1210,7 +1210,7 @@ impl Runtime {
             ));
         }
         let tool_registry = restricted_tool_registry
-            .unwrap_or_else(|| self.turn_tool_registry(params.tool_definitions));
+            .unwrap_or_else(|| self.turn_tool_registry(&turn.thread_id, params.tool_definitions));
         let mut resume_state = self.direct_provider_turns.remove(&params.turn_id);
         let completed_model_steps = resume_state
             .as_ref()
@@ -1601,6 +1601,14 @@ impl Runtime {
         let cwd = self.thread(thread_id)?.project.cwd.clone();
         self.last_memory_project = Some(cwd.clone());
         Ok(self.project_memories.entry(cwd).or_default())
+    }
+
+    pub fn memory_backend_extraction(
+        &self,
+        params: oppi_protocol::MemoryBackendExtractionParams,
+    ) -> Result<Value, RuntimeError> {
+        self.memory_backend_runner()?
+            .extraction(self.thread(&params.thread_id)?, &params)
     }
 
     pub fn memory_backend_map(
@@ -4898,6 +4906,8 @@ impl Runtime {
         if server.source.is_none() {
             server.source = Some(McpServerSource::Runtime);
         }
+        self.mcp_session_threads.remove(&server.id);
+        self.mcp_http_sessions.remove(&server.id);
         self.mcp_servers.insert(server.id.clone(), server.clone());
         let event = self.event(thread_id, None, EventKind::McpServerRegistered { server });
         Ok(EventsListResult {
@@ -4967,7 +4977,7 @@ impl Runtime {
             env: BTreeMap::new(),
             cwd: Some(runner.root.to_string_lossy().to_string()),
         };
-        StdioMcpTransport::spawn(&transport).map(|transport| Box::new(transport) as _)
+        StdioMcpTransport::spawn(&transport, false).map(|transport| Box::new(transport) as _)
     }
 
     fn discover_plugin_runner_tools(
@@ -5024,6 +5034,83 @@ impl Runtime {
         Ok(definitions)
     }
 
+    // Trust a snapshot only for this thread. Config edits need a new grant.
+    pub fn trust_config_mcp(
+        &mut self,
+        params: McpConnectParams,
+        trusted: bool,
+    ) -> Result<RuntimeListResult<McpServerRef>, RuntimeError> {
+        let cwd = &self.thread(&params.thread_id)?.project.cwd;
+        let id = &params.server_id;
+        if !self.mcp_visible(id, Some(&params.thread_id)) {
+            return Err(mcp_error(
+                "mcp_session_busy",
+                "Another thread has this MCP server ID in use. Disable it in that thread first.",
+            ));
+        }
+        if trusted {
+            if self
+                .mcp_servers
+                .get(id)
+                .is_some_and(|s| s.trusted || !file_mcp(s))
+            {
+                return Err(mcp_error(
+                    "mcp_already_registered",
+                    "This MCP server ID is already registered. Disable the previous registration before trusting a different configuration.",
+                ));
+            }
+            let mut server = configured_mcp_refs(Some(cwd))
+                .into_iter()
+                .find(|s| s.id == *id)
+                .ok_or_else(|| not_found("mcp server", id))?;
+            if !file_mcp(&server) {
+                return Err(mcp_error(
+                    "mcp_source_invalid",
+                    "Use /mcp trust-plugin for a plugin server.",
+                ));
+            }
+            if server.transport.is_none()
+                || server.diagnostics.iter().any(|d| {
+                    matches!(
+                        d.code.as_str(),
+                        "mcp_transport_untrusted" | "mcp_env_secret_redacted"
+                    )
+                })
+            {
+                return Err(mcp_error(
+                    "mcp_config_invalid",
+                    "Review /mcp list and correct the transport or credential settings first.",
+                ));
+            }
+            server.trusted = true;
+            server.status = McpServerStatus::Disconnected;
+            server
+                .diagnostics
+                .retain(|d| d.code != "mcp_requires_trust");
+            self.mcp_session_threads
+                .insert(id.clone(), params.thread_id.clone());
+            self.mcp_servers.insert(id.clone(), server);
+        } else {
+            if self.mcp_session_threads.remove(id).is_none() {
+                return Err(mcp_error(
+                    "mcp_not_trusted",
+                    "No matching session trust grant. For plugins use /mcp disable-plugin.",
+                ));
+            }
+            self.mcp_servers.remove(id);
+        }
+        self.mcp_http_sessions.remove(id);
+        self.list_mcp(McpListParams {
+            thread_id: Some(params.thread_id),
+        })
+    }
+
+    fn mcp_visible(&self, id: &str, thread: Option<&str>) -> bool {
+        self.mcp_session_threads
+            .get(id)
+            .is_none_or(|owner| Some(owner.as_str()) == thread)
+    }
+
     pub fn list_mcp(
         &self,
         params: McpListParams,
@@ -5036,7 +5123,12 @@ impl Runtime {
                     .map(|thread| thread.project.cwd.clone())
             })
             .transpose()?;
-        let mut items = self.mcp_servers.clone();
+        let mut items = self
+            .mcp_servers
+            .iter()
+            .filter(|(id, _)| self.mcp_visible(id, params.thread_id.as_deref()))
+            .map(|(id, server)| (id.clone(), server.clone()))
+            .collect::<BTreeMap<_, _>>();
         if let Some(cwd) = cwd.as_deref() {
             for server in configured_mcp_refs(Some(cwd)) {
                 items.entry(server.id.clone()).or_insert(server);
@@ -5096,6 +5188,12 @@ impl Runtime {
         server_id: &str,
     ) -> Result<McpServerRef, RuntimeError> {
         let thread = self.thread(thread_id)?;
+        if !self.mcp_visible(server_id, Some(thread_id)) {
+            return Err(mcp_error(
+                "mcp_thread_untrusted",
+                "This server is trusted only in another thread.",
+            ));
+        }
         if let Some(server) = self.mcp_servers.get(server_id) {
             return Ok(server.clone());
         }
@@ -5130,7 +5228,10 @@ impl Runtime {
             ));
         };
         match transport {
-            McpTransportConfig::Stdio { .. } => Ok(Box::new(StdioMcpTransport::spawn(transport)?)),
+            McpTransportConfig::Stdio { .. } => Ok(Box::new(StdioMcpTransport::spawn(
+                transport,
+                self.mcp_session_threads.contains_key(&server.id),
+            )?)),
             McpTransportConfig::StreamableHttp { endpoint, auth_ref } => {
                 Ok(Box::new(StreamableHttpMcpTransport::new(
                     endpoint.clone(),
@@ -5248,6 +5349,7 @@ impl Runtime {
     ) -> Result<EventsListResult, RuntimeError> {
         self.thread(&params.thread_id)?;
         let mut server = self.mcp_server_for_thread(&params.thread_id, &params.server_id)?;
+        self.mcp_http_sessions.remove(&server.id);
         let mut transport = match self.mcp_transport_for_server(&server) {
             Ok(transport) => transport,
             Err(error)
@@ -5268,22 +5370,34 @@ impl Runtime {
             Err(error) => return Err(error),
         };
         let connect_result = (|| -> Result<(Value, Vec<McpToolRef>), RuntimeError> {
-            let initialize = transport.request(
-                "initialize",
-                json!({
-                    "protocolVersion": "2025-11-25",
-                    "clientInfo": {
-                        "name": "oppi-native",
-                        "version": env!("CARGO_PKG_VERSION")
-                    },
-                    "capabilities": {
-                        "tools": {}
+            let initialize = mcp_wire::negotiate(&mut *transport)?;
+            let mut tool_refs = Vec::new();
+            if initialize["protocolVersion"] != mcp_wire::VERSION
+                || initialize["capabilities"]["tools"].is_object()
+            {
+                let mut params = json!({});
+                let mut cursors = BTreeSet::new();
+                loop {
+                    let page = transport.request("tools/list", params)?;
+                    tool_refs.extend(mcp_tool_refs_from_tools_list(&server.id, &page)?);
+                    if tool_refs.len() > 10000 {
+                        return Err(mcp_error(
+                            "mcp_tools_limit",
+                            "The MCP server advertised over 10,000 tools.",
+                        ));
                     }
-                }),
-            )?;
-            transport.notify("notifications/initialized", json!({}))?;
-            let tools_result = transport.request("tools/list", json!({}))?;
-            let tool_refs = mcp_tool_refs_from_tools_list(&server.id, &tools_result)?;
+                    let Some(cursor) = page["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
+                        break;
+                    };
+                    if !cursors.insert(cursor.to_owned()) || cursors.len() >= 128 {
+                        return Err(mcp_error(
+                            "mcp_tools_pagination",
+                            "The MCP server repeated a cursor or exceeded 128 tool pages.",
+                        ));
+                    }
+                    params = json!({"cursor":cursor});
+                }
+            }
             Ok((initialize, tool_refs))
         })();
         let session_state = transport.session_state();
@@ -5307,6 +5421,35 @@ impl Runtime {
                 ));
             }
         };
+        server
+            .diagnostics
+            .retain(|d| !matches!(d.code.as_str(), "mcp_connected" | "mcp_header_invalid"));
+        let mut tool_refs = tool_refs;
+        if initialize["protocolVersion"] == mcp_wire::VERSION
+            && matches!(
+                server.transport,
+                Some(McpTransportConfig::StreamableHttp { .. })
+            )
+        {
+            let mut rejected = Vec::new();
+            tool_refs.retain(|tool| {
+                if mcp_wire::headers(&tool.input_schema, &Value::Null).is_ok() {
+                    return true;
+                }
+                rejected.push(tool.name.clone());
+                false
+            });
+            if !rejected.is_empty() {
+                server.diagnostics.push(mcp_diagnostic(
+                    "mcp_header_invalid",
+                    format!(
+                        "Skipped tools with invalid x-mcp-header annotations: {}",
+                        rejected.join(", ")
+                    ),
+                    Some("warning".to_string()),
+                ));
+            }
+        }
         let tools = tool_refs
             .iter()
             .map(|tool| tool.name.clone())
@@ -5503,17 +5646,15 @@ impl Runtime {
                 });
             }
         };
-        let should_initialize = mcp_transport_should_initialize(&server, &self.mcp_http_sessions);
         let result = (|| -> Result<Value, RuntimeError> {
-            if should_initialize {
-                initialize_mcp_transport(&mut *transport, "tools")?;
-            }
-            transport.request(
+            prepare_mcp_transport(&mut *transport)?;
+            transport.exchange(
                 "tools/call",
                 json!({
                     "name": tool.name,
                     "arguments": params.arguments,
                 }),
+                Some(&tool.input_schema),
             )
         })();
         let session_state = transport.session_state();
@@ -5568,29 +5709,8 @@ impl Runtime {
                 });
             }
         };
-        let should_initialize = match server.transport.as_ref() {
-            Some(McpTransportConfig::StreamableHttp { .. }) => {
-                !self.mcp_http_sessions.contains_key(&server.id)
-            }
-            _ => true,
-        };
         let result = (|| -> Result<Value, RuntimeError> {
-            if should_initialize {
-                transport.request(
-                    "initialize",
-                    json!({
-                        "protocolVersion": "2025-11-25",
-                        "clientInfo": {
-                            "name": "oppi-native",
-                            "version": env!("CARGO_PKG_VERSION")
-                        },
-                        "capabilities": {
-                            "resources": {}
-                        }
-                    }),
-                )?;
-                transport.notify("notifications/initialized", json!({}))?;
-            }
+            prepare_mcp_transport(&mut *transport)?;
             let params = params
                 .cursor
                 .as_ref()
@@ -5656,29 +5776,8 @@ impl Runtime {
                 });
             }
         };
-        let should_initialize = match server.transport.as_ref() {
-            Some(McpTransportConfig::StreamableHttp { .. }) => {
-                !self.mcp_http_sessions.contains_key(&server.id)
-            }
-            _ => true,
-        };
         let result = (|| -> Result<Value, RuntimeError> {
-            if should_initialize {
-                transport.request(
-                    "initialize",
-                    json!({
-                        "protocolVersion": "2025-11-25",
-                        "clientInfo": {
-                            "name": "oppi-native",
-                            "version": env!("CARGO_PKG_VERSION")
-                        },
-                        "capabilities": {
-                            "resources": {}
-                        }
-                    }),
-                )?;
-                transport.notify("notifications/initialized", json!({}))?;
-            }
+            prepare_mcp_transport(&mut *transport)?;
             let params = params
                 .cursor
                 .as_ref()
@@ -5741,29 +5840,8 @@ impl Runtime {
                 });
             }
         };
-        let should_initialize = match server.transport.as_ref() {
-            Some(McpTransportConfig::StreamableHttp { .. }) => {
-                !self.mcp_http_sessions.contains_key(&server.id)
-            }
-            _ => true,
-        };
         let result = (|| -> Result<Value, RuntimeError> {
-            if should_initialize {
-                transport.request(
-                    "initialize",
-                    json!({
-                        "protocolVersion": "2025-11-25",
-                        "clientInfo": {
-                            "name": "oppi-native",
-                            "version": env!("CARGO_PKG_VERSION")
-                        },
-                        "capabilities": {
-                            "prompts": {}
-                        }
-                    }),
-                )?;
-                transport.notify("notifications/initialized", json!({}))?;
-            }
+            prepare_mcp_transport(&mut *transport)?;
             let params = params
                 .cursor
                 .as_ref()
@@ -5830,31 +5908,10 @@ impl Runtime {
                 });
             }
         };
-        let should_initialize = match server.transport.as_ref() {
-            Some(McpTransportConfig::StreamableHttp { .. }) => {
-                !self.mcp_http_sessions.contains_key(&server.id)
-            }
-            _ => true,
-        };
         let request_name = params.name.clone();
         let request_arguments = params.arguments.clone();
         let result = (|| -> Result<Value, RuntimeError> {
-            if should_initialize {
-                transport.request(
-                    "initialize",
-                    json!({
-                        "protocolVersion": "2025-11-25",
-                        "clientInfo": {
-                            "name": "oppi-native",
-                            "version": env!("CARGO_PKG_VERSION")
-                        },
-                        "capabilities": {
-                            "prompts": {}
-                        }
-                    }),
-                )?;
-                transport.notify("notifications/initialized", json!({}))?;
-            }
+            prepare_mcp_transport(&mut *transport)?;
             let mut payload = json!({ "name": request_name });
             if !request_arguments.is_empty() {
                 payload["arguments"] = json!(request_arguments);
@@ -5916,29 +5973,8 @@ impl Runtime {
                 });
             }
         };
-        let should_initialize = match server.transport.as_ref() {
-            Some(McpTransportConfig::StreamableHttp { .. }) => {
-                !self.mcp_http_sessions.contains_key(&server.id)
-            }
-            _ => true,
-        };
         let result = (|| -> Result<Value, RuntimeError> {
-            if should_initialize {
-                transport.request(
-                    "initialize",
-                    json!({
-                        "protocolVersion": "2025-11-25",
-                        "clientInfo": {
-                            "name": "oppi-native",
-                            "version": env!("CARGO_PKG_VERSION")
-                        },
-                        "capabilities": {
-                            "resources": {}
-                        }
-                    }),
-                )?;
-                transport.notify("notifications/initialized", json!({}))?;
-            }
+            prepare_mcp_transport(&mut *transport)?;
             transport.request("resources/read", json!({ "uri": params.uri }))
         })();
         let session_state = transport.session_state();
@@ -6016,11 +6052,8 @@ impl Runtime {
         } else {
             "resources/unsubscribe"
         };
-        let should_initialize = mcp_transport_should_initialize(&server, &self.mcp_http_sessions);
         let result = (|| -> Result<Value, RuntimeError> {
-            if should_initialize {
-                initialize_mcp_transport(&mut *transport, "resources")?;
-            }
+            prepare_mcp_transport(&mut *transport)?;
             transport.request(method, json!({ "uri": request_uri }))
         })();
         let session_state = transport.session_state();
@@ -7596,7 +7629,9 @@ impl Runtime {
                 self.todos = state.clone();
             }
             EventKind::McpServerRegistered { server } => {
-                self.mcp_servers.insert(server.id.clone(), server.clone());
+                if server.transport.is_some() || !file_mcp(server) {
+                    self.mcp_servers.insert(server.id.clone(), server.clone());
+                }
             }
             EventKind::ModelRegistered { model } => {
                 self.models.insert(model.id.clone(), model.clone());
@@ -8385,10 +8420,17 @@ impl Runtime {
         }
     }
 
-    pub(super) fn turn_tool_registry(&self, definitions: Vec<ToolDefinition>) -> ToolRegistry {
+    pub(super) fn turn_tool_registry(
+        &self,
+        thread_id: &str,
+        definitions: Vec<ToolDefinition>,
+    ) -> ToolRegistry {
         let mut registry = self.tool_registry.clone();
         for server in self.mcp_servers.values() {
-            if server.status != McpServerStatus::Enabled || !server.trusted {
+            if !self.mcp_visible(&server.id, Some(thread_id))
+                || server.status != McpServerStatus::Enabled
+                || !server.trusted
+            {
                 continue;
             }
             for tool in &server.tool_refs {
@@ -9114,7 +9156,10 @@ impl Runtime {
                 error: Some(format!("MCP server {} is not registered", target.server_id)),
             };
         };
-        if server.status != McpServerStatus::Enabled || !server.trusted {
+        if !self.mcp_visible(&server.id, Some(&turn.thread_id))
+            || server.status != McpServerStatus::Enabled
+            || !server.trusted
+        {
             return ToolResult {
                 call_id: call.id.clone(),
                 status: ToolResultStatus::Denied,
@@ -9171,17 +9216,15 @@ impl Runtime {
                 };
             }
         };
-        let should_initialize = mcp_transport_should_initialize(&server, &self.mcp_http_sessions);
         let result = (|| -> Result<Value, RuntimeError> {
-            if should_initialize {
-                initialize_mcp_transport(&mut *transport, "tools")?;
-            }
-            transport.request(
+            prepare_mcp_transport(&mut *transport)?;
+            transport.exchange(
                 "tools/call",
                 json!({
                     "name": target.tool_name,
                     "arguments": arguments,
                 }),
+                schema,
             )
         })();
         let session_state = transport.session_state();
@@ -12372,8 +12415,16 @@ impl Runtime {
         &mut self,
         thread_id: &str,
         turn_id: Option<&str>,
-        kind: EventKind,
+        mut kind: EventKind,
     ) -> Event {
+        // A trusted file can contain secrets in command arguments. Keep its
+        // transport out of the thread history and never restore its grant.
+        if let EventKind::McpServerRegistered { server } = &mut kind
+            && (self.mcp_session_threads.contains_key(&server.id)
+                || !server.trusted && file_mcp(server))
+        {
+            server.transport = None;
+        }
         let id = self.reserve_event_id();
         let event = Event {
             id,

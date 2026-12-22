@@ -99,6 +99,9 @@ impl Host for Fixture {
                     field("type=volume,source=").split(',').next().unwrap(),
                     field("ai.oppi.previous="),
                 );
+                if let Some(model) = a.iter().find_map(|s| s.strip_prefix("ai.oppi.model=")) {
+                    s["model"] = json!(model);
+                }
                 s["running"] = json!(false);
                 assert!(self.services.insert(NAME.into(), s).is_none());
                 key
@@ -173,6 +176,91 @@ fn progress_distinguishes_download_copy_and_recovery() {
     f.fail = "health";
     assert!(action(&mut f, "update", &["--yes"]).is_err());
     assert!(f.phases.contains(&"Recovering"));
+}
+
+#[test]
+fn model_suggestions_respect_the_account_and_keep_secrets_out_of_commands() {
+    let guide = model::guide("github-copilot", ["claude-haiku-5.5"].into_iter());
+    assert!(guide.contains("model copilot claude-haiku-5.5  ← suggested"));
+    assert_eq!(
+        model::copilot_pick(&["claude-haiku-5.5", "gpt-6-luna"]),
+        Some("gpt-6-luna")
+    );
+    assert_eq!(model::copilot_pick(&["unpriced-private"]), None);
+    for (provider, id, credential) in [
+        ("openai", "gpt-6-luna", "HINDSIGHT_API_LLM_API_KEY"),
+        ("copilot", "gpt-6-luna", "COPILOT_GITHUB_TOKEN"),
+        ("anthropic", "claude-haiku-5-5", "HINDSIGHT_API_LLM_API_KEY"),
+        (
+            "gemini",
+            "gemini-3.1-flash-lite",
+            "HINDSIGHT_API_LLM_API_KEY",
+        ),
+    ] {
+        let model = model::parse(&[provider]).unwrap().unwrap();
+        assert_eq!(model.id, id);
+        let args = model::docker_args(Some(&model)).unwrap();
+        assert!(args.contains(&credential.to_string()));
+        assert!(args.contains(&"HINDSIGHT_API_SKIP_LLM_VERIFICATION=true".to_string()));
+        assert!(!args.iter().any(|arg| arg.contains("_KEY=")
+            || arg.contains("_TOKEN=")
+            || arg.contains("type=bind")));
+    }
+    for id in [
+        "--yes",
+        "../other",
+        "https://secret",
+        "sk-hidden",
+        "a b",
+        "ghp_secret",
+        "foo=bar",
+    ] {
+        assert!(model::parse(&["openai", id]).is_err());
+    }
+    assert!(model::parse(&["unknown"]).is_err());
+    assert!(model::parse(&["off", "extra"]).is_err());
+}
+
+#[test]
+fn only_the_hindsight_login_can_be_mounted_for_chatgpt() {
+    let mut shape = instance(&id(1), IMAGE, &bundled_version(), VOLUME, "");
+    shape["model"] = json!("chatgpt gpt-6-luna");
+    assert!(owned_container(&shape.to_string()).is_err());
+    shape["mounts"].as_array_mut().unwrap().push(json!({
+        "Type":"bind","Source":model::login_dir().unwrap(),"Destination":model::DEST,"RW":true
+    }));
+    assert!(owned_container(&shape.to_string()).is_ok());
+    shape["mounts"][1]["Source"] = json!("/other");
+    assert!(owned_container(&shape.to_string()).is_err());
+}
+
+#[test]
+fn changing_models_keeps_the_old_volume_and_updates_preserve_the_model() {
+    let mut f = Fixture::default();
+    action(&mut f, "start", &["--yes"]).unwrap();
+    assert!(
+        check_fact_model(&mut f)
+            .unwrap_err()
+            .contains("/memory model")
+    );
+    action(&mut f, "model", &["ollama", "qwen3:8b", "--yes"]).unwrap();
+    assert_eq!(installed(&f)["model"], "ollama qwen3:8b");
+    assert!(check_fact_model(&mut f).is_ok());
+    assert_ne!(installed(&f)["mounts"][0]["Name"], VOLUME);
+    assert!(
+        f.calls
+            .iter()
+            .any(|s| s.contains("HINDSIGHT_API_LLM_BASE_URL=http://host.docker.internal:11434/v1"))
+    );
+    action(&mut f, "update", &["1.3.12", "--yes"]).unwrap();
+    assert_eq!(installed(&f)["model"], "ollama qwen3:8b");
+    action(&mut f, "model", &["off", "--yes"]).unwrap();
+    assert!(installed(&f)["model"].is_null());
+    action(&mut f, "rollback", &["--yes"]).unwrap();
+    assert_eq!(installed(&f)["model"], "ollama qwen3:8b");
+    let mut new = Fixture::default();
+    action(&mut new, "model", &["ollama", "--yes"]).unwrap();
+    assert_eq!(installed(&new)["model"], "ollama gemma3:12b");
 }
 
 #[test]

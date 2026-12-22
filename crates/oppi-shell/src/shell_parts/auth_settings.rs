@@ -142,20 +142,7 @@ fn read_auth_store_for_update(path: &Path) -> Result<Value, String> {
 }
 
 fn write_private_json(path: &Path, data: &Value) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("create auth dir {}: {error}", parent.display()))?;
-    }
-    let rendered = serde_json::to_string_pretty(data)
-        .map_err(|error| format!("serialize {}: {error}", path.display()))?;
-    fs::write(path, format!("{rendered}\n"))
-        .map_err(|error| format!("write {}: {error}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    oppi_core::write_auth_store(path, data).map_err(|error| error.message)
 }
 
 fn form_url_encode(input: &str) -> String {

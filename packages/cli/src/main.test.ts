@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -294,6 +294,11 @@ test("parseOppiArgs handles OPPi-owned commands", () => {
   assert.deepEqual(parseOppiArgs(["mem", "status", "--json"]), { type: "mem", subcommand: "status", json: true });
   assert.deepEqual(parseOppiArgs(["mem", "install", "--json"]), { type: "mem", subcommand: "install", json: true });
   assert.deepEqual(parseOppiArgs(["mem", "install", "--yes"]), { type: "mem", subcommand: "install", json: false, yes: true });
+  assert.deepEqual(parseOppiArgs(["mem", "model"]), { type: "mem", subcommand: "model", modelArgs: [], json: false });
+  assert.deepEqual(parseOppiArgs(["mem", "model", "copilot", "claude-haiku-5.5", "--yes", "--json"]),
+    { type: "mem", subcommand: "model", modelArgs: ["copilot", "claude-haiku-5.5"], yes: true, json: true });
+  assert.throws(() => parseOppiArgs(["mem", "model", "--yes"]), /provider/);
+  assert.throws(() => parseOppiArgs(["mem", "model", "chatgpt", "--key", "secret"]), /Unknown/);
   assert.throws(() => parseOppiArgs(["mem", "setup", "--yes"]), /install/);
   assert.throws(() => parseOppiArgs(["mem", "install", "--yess"]), /Unknown/);
   assert.deepEqual(parseOppiArgs(["mem","update"]), { type:"mem",subcommand:"update",json:false });
@@ -477,26 +482,25 @@ test("doctor terminal diagnostic warns for unknown limited terminals", () => {
   assert.match(terminal?.details ?? "", /plain fallback/);
 });
 
-test("Pi AuthStorage writes under the OPPi-provided agent dir", async () => {
+test("Pi writes credentials privately under the OPPi-provided agent dir", async () => {
   const agentDir = tempDir("pi-auth");
   const previousPiAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir;
 
   try {
-    const { AuthStorage, getAgentDir } = await import("@mariozechner/pi-coding-agent");
+    const { ModelRuntime, getAgentDir, readStoredCredential } = await import("@earendil-works/pi-coding-agent");
     assert.equal(resolve(getAgentDir()), resolve(agentDir));
-
-    const authStorage = AuthStorage.create();
-    authStorage.set("openai", { type: "api_key", key: "OPENAI_API_KEY" });
-    authStorage.set("openai-codex", { type: "oauth", access: "codex-access", refresh: "codex-refresh", expires: 4_102_444_800_000 });
-    authStorage.set("google-gemini-cli", { type: "oauth", access: "gemini-access", refresh: "gemini-refresh", expires: 4_102_444_800_000 });
-    authStorage.set("anthropic", { type: "oauth", access: "anthropic-access", refresh: "anthropic-refresh", expires: 4_102_444_800_000 });
-
-    const stored = JSON.parse(readFileSync(join(agentDir, "auth.json"), "utf8"));
-    assert.deepEqual(stored.openai, { type: "api_key", key: "OPENAI_API_KEY" });
-    assert.deepEqual(stored["openai-codex"], { type: "oauth", access: "codex-access", refresh: "codex-refresh", expires: 4_102_444_800_000 });
-    assert.deepEqual(stored["google-gemini-cli"], { type: "oauth", access: "gemini-access", refresh: "gemini-refresh", expires: 4_102_444_800_000 });
-    assert.deepEqual(stored.anthropic, { type: "oauth", access: "anthropic-access", refresh: "anthropic-refresh", expires: 4_102_444_800_000 });
+    const runtime = await ModelRuntime.create({ allowModelNetwork: false });
+    try {
+      await runtime.login("openai", "api_key", {
+        prompt: async () => "oppi-test-key",
+        notify: () => {},
+      });
+      assert.deepEqual(readStoredCredential("openai"), { type: "api_key", key: "oppi-test-key" });
+      if (process.platform !== "win32") assert.equal(statSync(join(agentDir, "auth.json")).mode & 0o077, 0);
+    } finally {
+      runtime.dispose();
+    }
   } finally {
     if (previousPiAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousPiAgentDir;

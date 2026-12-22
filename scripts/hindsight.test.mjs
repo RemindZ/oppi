@@ -50,7 +50,7 @@ async function fixture(t,url,backend="auto"){
     const {thread}=await rpc("thread/start",{project:{id:"same-alias",cwd}});
     return async (op,params={})=>{
       const raw=await rpc("memory/backend/"+op,{threadId:thread.id,...params});
-      if(op==="map"||op==="document")return raw;
+      if(op==="map"||op==="document"||op==="extraction")return raw;
       assert.equal(raw.backend,"hindsight");
       return raw.normalized;
     };
@@ -65,6 +65,44 @@ async function fake(t,handler){
   t.after(()=>server.close());
   return "http://127.0.0.1:"+server.address().port;
 }
+
+test("native extraction previews stay read-only and settings belong to a single Hindsight bank", async t => {
+  const banks = new Map(), writes = [];
+  let refuse = false;
+  const url = await fake(t, async (req, res) => {
+    const [, id, config] = /^\/v1\/default\/banks\/([^/]+)(\/config)?$/.exec(req.url);
+    const send = (payload, code = 200) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(payload));
+    if (req.method === "GET" && config) {
+      return banks.has(id) ? send({ config: banks.get(id), private: key }) : send({ detail: "Bank not found" }, 404);
+    }
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    writes.push({ id, method: req.method, body });
+    if (!refuse) banks.set(id, { ...banks.get(id), ...(body.updates || body) });
+    return send({ success: true });
+  });
+  const { run, project } = await fixture(t, url);
+  const beta = await project("Beta");
+  const set = mode => run("extraction", { mode, confirmed: true });
+  assert.equal((await run("extraction")).mode, "chunks");
+  assert.match((await run("extraction", { mode: "facts" })).message, /API charges/);
+  await assert.rejects(set("unknown"));
+  assert.equal(writes.length, 0);
+  assert.equal((await set("facts")).mode, "facts");
+  assert.equal(writes[0].method, "PUT");
+  assert.equal(writes[0].body.retain_extraction_mode, "concise");
+  assert.equal((await beta("extraction")).mode, "chunks");
+  assert.equal((await run("extraction")).mode, "facts");
+  assert.equal((await set("chunks")).mode, "chunks");
+  assert.deepEqual(writes[1].body, { updates: { retain_extraction_mode: "chunks", enable_observations: false } });
+  assert.equal(writes[1].method, "PATCH");
+  refuse = true;
+  await assert.rejects(set("facts"), /verify/);
+  banks.get(writes[0].id).retain_default_strategy = "custom";
+  await assert.rejects(set("chunks"), /strategy/);
+  assert.equal(writes.length, 3);
+});
 
 test("Only explicit service checks request the version. An unsupported or untrusted response never breaks status",async t=>{
   const paths=[];

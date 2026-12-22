@@ -181,17 +181,6 @@ fn read_current(path: &Path, write: bool) -> io::Result<Option<Vec<u8>>> {
         .transpose()
 }
 
-fn create_private(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
-}
-
 impl Ledger {
     fn open(path: &Path, cwd: &str) -> io::Result<Self> {
         let Some(mut file) = open_regular(path, false)? else {
@@ -221,18 +210,7 @@ impl Ledger {
         if link(&fs::symlink_metadata(parent)?) {
             return Err(invalid("Linked checkpoint folder."));
         }
-        let temp = path.with_extension(format!("{}-{}.tmp", std::process::id(), now_millis()));
-        let mut file = create_private(&temp)?;
-        let result = (|| {
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temp, path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temp);
-        }
-        result
+        replace_private(path, &bytes)
     }
 
     fn record(&mut self, turn: &str, change: Change) -> io::Result<()> {

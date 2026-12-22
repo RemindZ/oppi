@@ -2,10 +2,11 @@ type Env = Record<string, string | undefined>;
 export function memoryBackend(env?: Env): "node" | "hindsight" | "unsupported";
 export function endpointLabel(env?: Env): string;
 export function connectionId(env?: Env): string;
-export function manageHindsight(cwd: string, action: "start" | "update" | "rollback", args: string[], env?: Env): Promise<string>;
+export function manageHindsight(cwd: string, action: "start" | "model" | "update" | "rollback", args: string[], env?: Env): Promise<string>;
 type Status = { projectId: string; memoryCount: number; pinnedCount: number; storePath?: string; backendVersion?: string };
 type Note = { id: string; content: string; pinned: boolean; tags?: string[] };
 type Operations = {
+  extraction: { mode: string; message: string };
   status: Status;
   recall: { contextMarkdown?: string; omittedReason?: string; status: Status };
   remember: { record: Note; status: Status };

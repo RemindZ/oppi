@@ -6881,6 +6881,9 @@ mod tests {
             "/memory connect",
             "/memory setup",
             "/memory capture on",
+            "/memory model",
+            "/memory extraction facts --yes",
+            "/memory extraction chunks --yes",
             "/memory map",
             "/memory dashboard",
             "/memory list",
@@ -8435,7 +8438,29 @@ mod tests {
         for key in ["repo", "remote", "passphrase-env", "passphrase-file"] {
             assert!(fields.contains(&format!("/memory sync {key} ")));
         }
-        assert_eq!(memory::group(MemoryModels, &settings).len(), 2);
+        assert_eq!(memory::legacy_group(MemoryModels, &settings).len(), 2);
+        if workspace::hindsight::selected() {
+            let items = memory::group(MemoryModels, &settings);
+            let actions: Vec<_> = items
+                .iter()
+                .map(|item| match &item.action {
+                    SettingsPanelAction::Command(cmd) => ("preview", cmd.as_str()),
+                    SettingsPanelAction::EditCommand(cmd) => ("choose", cmd.as_str()),
+                    SettingsPanelAction::Confirm(cmd) => ("confirm", cmd.as_str()),
+                    other => panic!("unexpected model setting {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                actions,
+                [
+                    ("preview", "/memory model"),
+                    ("choose", "/memory model "),
+                    ("preview", "/memory extraction"),
+                    ("confirm", "/memory extraction facts --yes"),
+                    ("confirm", "/memory extraction chunks --yes"),
+                ]
+            );
+        }
 
         let compaction_items = compaction_settings_panel_items_for_settings(&OppiCompactSettings {
             idle_enabled: false,

@@ -6,12 +6,11 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { memoryBackend, endpointLabel } from "./lib/hindsight.mjs";
 import { HindsightControls, commands as memoryCommands, connected } from "./lib/hindsight-controls";
-import { complete } from "@mariozechner/pi-ai";
-import type { Transport } from "@mariozechner/pi-ai";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Theme } from "@mariozechner/pi-coding-agent";
-import { getAgentDir, SettingsManager } from "@mariozechner/pi-coding-agent";
-import type { Component } from "@mariozechner/pi-tui";
-import { Key, matchesKey, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
+import type { Transport } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { Component } from "@earendil-works/pi-tui";
+import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
   coerceIdleMinutes,
   coerceIdleThreshold,
@@ -982,8 +981,7 @@ async function buildModelTurnSummary(messages: readonly AgentMessageLike[], ctx:
   if (!shouldUseModelDistiller(config)) return undefined;
   const model = ctx.model;
   if (!model) return undefined;
-  const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model).catch(() => undefined);
-  if (!auth?.ok || !auth.apiKey) return undefined;
+  if (!ctx.modelRegistry.hasConfiguredAuth(model)) return undefined;
 
   const userTexts = messagesByRole(messages, "user");
   const assistantTexts = messagesByRole(messages, "assistant");
@@ -998,7 +996,7 @@ async function buildModelTurnSummary(messages: readonly AgentMessageLike[], ctx:
     JSON.stringify({ user, assistant }, null, 2),
   ].join("\n");
 
-  const response = await complete(
+  const response = await ctx.modelRegistry.complete(
     model,
     {
       messages: [
@@ -1010,8 +1008,6 @@ async function buildModelTurnSummary(messages: readonly AgentMessageLike[], ctx:
       ],
     },
     {
-      apiKey: auth.apiKey,
-      headers: auth.headers,
       maxTokens: 420,
       reasoningEffort: "minimal",
       signal: ctx.signal,
@@ -1547,11 +1543,7 @@ async function buildMaintenancePlanWithCandidates(input: {
   const prompt = buildMemoryMaintenancePrompt(ctx, memories, maxPromptChars, contentChars);
   const attempts: string[] = [];
   for (const candidate of candidates) {
-    const auth = await ctx.modelRegistry.getApiKeyAndHeaders(candidate.model).catch((error: unknown) => {
-      attempts.push(`${candidate.label}: auth failed (${error instanceof Error ? error.message : String(error)})`);
-      return undefined;
-    });
-    if (!auth?.ok || !auth.apiKey) {
+    if (!ctx.modelRegistry.hasConfiguredAuth(candidate.model)) {
       attempts.push(`${candidate.label}: no configured auth`);
       continue;
     }
@@ -1563,7 +1555,7 @@ async function buildMaintenancePlanWithCandidates(input: {
 
     for (const mode of modes) {
       try {
-        const response = await complete(
+        const response = await ctx.modelRegistry.complete(
           candidate.model,
           {
             systemPrompt,
@@ -1576,8 +1568,6 @@ async function buildMaintenancePlanWithCandidates(input: {
             ],
           },
           {
-            apiKey: auth.apiKey,
-            headers: auth.headers,
             maxTokens: maxOutputTokens,
             textVerbosity: "low",
             ...(mode.jsonMode ? { onPayload: maintenanceJsonPayload } : {}),

@@ -1,8 +1,3 @@
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join, normalize, sep } from "node:path";
-import { pathToFileURL } from "node:url";
-import { complete } from "@mariozechner/pi-ai";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -10,8 +5,9 @@ import type {
   ToolRenderResultOptions,
   ToolDefinition,
   Theme,
-} from "@mariozechner/pi-coding-agent";
+} from "@earendil-works/pi-coding-agent";
 import {
+  AssistantMessageComponent, ToolExecutionComponent,
   createBashToolDefinition,
   createEditToolDefinition,
   createFindToolDefinition,
@@ -20,8 +16,8 @@ import {
   createReadToolDefinition,
   createWriteToolDefinition,
   SettingsManager,
-} from "@mariozechner/pi-coding-agent";
-import { Container, Spacer, Text, truncateToWidth } from "@mariozechner/pi-tui";
+} from "@earendil-works/pi-coding-agent";
+import { Container, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
 
 const DIGEST_DETAIL_KEY = "__oppiDigest";
 const MAX_PROMPT_CHARS = 5_000;
@@ -152,39 +148,6 @@ function permissionBackground(decision: PermissionRenderDecision | undefined, th
   return (text: string) => themeBg(theme, "permissionAutoDeniedBg", text, "toolErrorBg");
 }
 
-function resolvePiMainPath(): string {
-  const require = createRequire(import.meta.url);
-  try {
-    return require.resolve("@mariozechner/pi-coding-agent");
-  } catch {
-    // Local OPPi packages are often loaded outside Pi's own global node_modules.
-    // Recover Pi's install root from the running CLI path or common npm global paths.
-  }
-
-  const needle = `${sep}node_modules${sep}@mariozechner${sep}pi-coding-agent${sep}`;
-  for (const raw of process.argv) {
-    const value = normalize(raw || "");
-    const index = value.indexOf(needle);
-    if (index >= 0) return join(value.slice(0, index + needle.length), "dist", "index.js");
-  }
-
-  const candidates = [
-    process.env.APPDATA ? join(process.env.APPDATA, "npm", "node_modules", "@mariozechner", "pi-coding-agent", "dist", "index.js") : undefined,
-    process.env.npm_config_prefix ? join(process.env.npm_config_prefix, "node_modules", "@mariozechner", "pi-coding-agent", "dist", "index.js") : undefined,
-  ].filter(Boolean) as string[];
-
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-
-  throw new Error("Cannot resolve @mariozechner/pi-coding-agent internals for OPPi tool digest patch");
-}
-
-async function importPiInternal(relativePath: string): Promise<any> {
-  const mainPath = resolvePiMainPath();
-  return import(pathToFileURL(join(dirname(mainPath), relativePath)).href);
-}
-
 function compactAssistantMessageForDisplay(message: any, hideThinkingBlock: boolean): any {
   if (!hideThinkingBlock || !message || message.role !== "assistant" || !Array.isArray(message.content)) return message;
 
@@ -229,8 +192,7 @@ async function installUiPatches(): Promise<void> {
   globalStore[UI_PATCHED_KEY] = true;
 
   try {
-    const { ToolExecutionComponent } = await importPiInternal("modes/interactive/components/tool-execution.js");
-    const proto = ToolExecutionComponent?.prototype;
+    const proto = ToolExecutionComponent.prototype as any;
     if (proto && !proto.__oppiDigestRenderPatched) {
       const originalRender = proto.render;
       proto.render = function renderWithOppiHiddenTools(width: number) {
@@ -244,8 +206,7 @@ async function installUiPatches(): Promise<void> {
   }
 
   try {
-    const { AssistantMessageComponent } = await importPiInternal("modes/interactive/components/assistant-message.js");
-    const proto = AssistantMessageComponent?.prototype;
+    const proto = AssistantMessageComponent.prototype as any;
     if (proto && !proto.__oppiThinkingCompactPatched) {
       const originalUpdateContent = proto.updateContent;
       proto.updateContent = function updateContentWithCompactThinking(message: any) {
@@ -351,8 +312,7 @@ async function aiSummary(event: ToolResultEvent, ctx: ExtensionContext): Promise
   const model = ctx.model;
   if (!model) return undefined;
 
-  const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model).catch(() => undefined);
-  if (!auth?.ok || !auth.apiKey) return undefined;
+  if (!ctx.modelRegistry.hasConfiguredAuth(model)) return undefined;
 
   const prompt = [
     "Write a terse, past-tense one-line recap of this coding-agent tool result.",
@@ -367,7 +327,7 @@ async function aiSummary(event: ToolResultEvent, ctx: ExtensionContext): Promise
   ].join("\n");
 
   try {
-    const response = await complete(
+    const response = await ctx.modelRegistry.complete(
       model,
       {
         messages: [
@@ -379,8 +339,6 @@ async function aiSummary(event: ToolResultEvent, ctx: ExtensionContext): Promise
         ],
       },
       {
-        apiKey: auth.apiKey,
-        headers: auth.headers,
         maxTokens: 64,
         reasoningEffort: "minimal",
         signal: ctx.signal,

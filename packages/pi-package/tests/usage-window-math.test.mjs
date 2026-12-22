@@ -5,6 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import * as pricing from "../extensions/lib/fast-usage.mjs";
+import * as receipts from "../extensions/lib/turn-usage.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -21,13 +22,13 @@ function loadUsageModule() {
   }).outputText;
   const module = { exports: {} };
   const mockedRequire = (specifier) => {
-    if (specifier === "@mariozechner/pi-coding-agent") {
+    if (specifier === "@earendil-works/pi-coding-agent") {
       return {
         DynamicBorder: class {},
         getAgentDir: () => process.cwd(),
       };
     }
-    if (specifier === "@mariozechner/pi-tui") {
+    if (specifier === "@earendil-works/pi-tui") {
       return {
         Container: class {},
         Text: class {},
@@ -37,6 +38,7 @@ function loadUsageModule() {
       };
     }
     if (specifier === "./lib/fast-usage.mjs") return pricing;
+    if (specifier === "./lib/turn-usage.mjs") return receipts;
     if (specifier === "./model-modes") {
       const modes = readFileSync(new URL("../extensions/model-modes.ts", import.meta.url), "utf8");
       const js = ts.transpileModule(modes, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
@@ -260,6 +262,23 @@ test("A plan-only usage response can price Fast without inventing a balance", ()
   assert.ok(message.includes(pricing.fastUsage(model.id, "business")));
   const api = fakeCtx({current:{...model,provider:"openai"}});
   assert.doesNotMatch(usage.usageLines(api,report,plainTheme()).join(" "),/Fast uses/);
+});
+
+test("one receipt covers the whole agent reply, including cached tool follow-ups", () => {
+  const usage = { input: 40000, cacheRead: 50000, cacheWrite: 10000, output: 2000, totalTokens: 102000 };
+  const chat = assistant("github-copilot", "claude-haiku-5.5", usage).message;
+  assert.equal(receipts.turnUsage([chat, {role:"toolResult"}, chat], true),
+    "204000 tokens · ↑200000 ↓4000 · 100000 cached · est. 1.35 AI credits ($0.0135 equiv.) · 2 calls");
+  assert.match(receipts.turnUsage([{ ...chat, copilot_usage: {total_nano_aiu: 0} }], true), / · 0\.00 AI credits/);
+  assert.match(receipts.turnUsage([{...chat, provider:"openai-codex"}], true), /ChatGPT plan$/);
+  assert.match(receipts.turnUsage([{...chat, provider:"proxy"}], false), /cost unavailable$/);
+  assert.match(receipts.turnUsage([{...chat, provider:"proxy", usage:{...usage, cost:{total:0.00001}}}], false), /est\. <\$0\.0001$/);
+  for (const total of [0, 0.1234]) {
+    const billed = { ...chat, provider: "openrouter", usage: { ...usage, cost: { total, totalFromProvider: true } } };
+    assert.ok(receipts.turnUsage([billed], false).endsWith(" · $" + total.toFixed(4)));
+  }
+  assert.equal(receipts.turnUsage([{role:"user"}], false), undefined);
+  assert.match(receipts.turnUsage([chat,{...chat,usage:undefined}],true), /partial.*cost unavailable/);
 });
 
 test("/usage lines render Pi-style session stats for provider snapshots", () => {

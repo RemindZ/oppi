@@ -143,7 +143,7 @@ fn example(label: &str) -> Option<(&'static str, &'static str)> {
         ),
         "/memory" if workspace::hindsight::selected() => (
             "/memory map",
-            "Use ←→ to orbit or Tab for the list. Open /memory dashboard for the browser map. Check Hindsight with /memory setup or preview /memory update.",
+            "Use ←→ to orbit or Tab for the list. Open /memory dashboard for the browser map. Check Hindsight with /memory setup or preview /memory update. Choose /memory model and /memory extraction for optional fact extraction.",
         ),
         "/footer" => (
             "/footer status",

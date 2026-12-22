@@ -30,6 +30,13 @@ pub(super) fn memory_settings_panel_items_for_settings(
             false,
         ),
         settings_panel_link_item(
+            "Memory model",
+            "Review",
+            "Pick a Hindsight model and choose how this project saves notes.",
+            SettingsSubpanel::MemoryModels,
+            false,
+        ),
+        settings_panel_link_item(
             "Recall & saving",
             if s.hindsight_capture {
                 "Turn notes"
@@ -115,6 +122,38 @@ pub(super) fn group(panel: SettingsSubpanel, s: &MemorySettings) -> Vec<Settings
             ));
             rows
         }
+        MemoryModels => vec![
+            settings_command_item(
+                "Recommended model",
+                "Review",
+                "Compare small models for your provider and see how to sign in separately.",
+                false,
+                "/memory model",
+            ),
+            settings_edit_item(
+                "Set up provider",
+                "Choose",
+                "Preview the sign-in or key needed by the shared Docker service. Use a provider and optional model ID only.",
+                "/memory model ",
+            ),
+            settings_command_item(
+                "Project extraction",
+                "Check",
+                "Check how Hindsight currently saves notes in this project.",
+                false,
+                "/memory extraction",
+            ),
+            settings_confirm_item(
+                "Extract facts",
+                "Set up a Hindsight model first. New and edited notes, including enabled turn capture, can use allowance or incur API charges. Observations will be off.",
+                "/memory extraction facts --yes",
+            ),
+            settings_confirm_item(
+                "Keep text only",
+                "Save new and edited notes as chunks with embeddings. Turn off automatic observations. Existing facts remain.",
+                "/memory extraction chunks --yes",
+            ),
+        ],
         MemoryRecall => vec![
             switch(
                 "Pinned notes",
@@ -131,7 +170,7 @@ pub(super) fn group(panel: SettingsSubpanel, s: &MemorySettings) -> Vec<Settings
             switch(
                 "Save turn notes",
                 s.hindsight_capture,
-                "Save brief excerpts of future completed turns. No old history or additional model calls.",
+                "Save excerpts of future completed turns. Fact extraction may use model allowance.",
                 "capture",
             ),
         ],

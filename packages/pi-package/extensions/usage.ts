@@ -1,12 +1,13 @@
 import { Buffer } from "node:buffer";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Theme } from "@mariozechner/pi-coding-agent";
-import { DynamicBorder, getAgentDir } from "@mariozechner/pi-coding-agent";
-import { Container, matchesKey, Text, truncateToWidth, visibleWidth, type KeyId } from "@mariozechner/pi-tui";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import { DynamicBorder, getAgentDir, readStoredCredential } from "@earendil-works/pi-coding-agent";
+import { Container, matchesKey, Text, truncateToWidth, visibleWidth, type KeyId } from "@earendil-works/pi-tui";
 import { BACKGROUND_TASKS_SHORTCUT_LABEL } from "./background-tasks";
 import { codexModes, modelDisplayName } from "./model-modes";
 import { fastUsage } from "./lib/fast-usage.mjs";
+import { turnUsage } from "./lib/turn-usage.mjs";
 
 const OPENAI_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const USAGE_REFRESH_MS = 60_000;
@@ -356,9 +357,8 @@ function sessionUsageParts(session: SessionUsage, auth: UsageSnapshot["auth"], t
   if (session.output) parts.push(`↓${formatTokens(session.output)}`);
   if (session.cacheRead) parts.push(`R${formatTokens(session.cacheRead)}`);
   if (session.cacheWrite) parts.push(`W${formatTokens(session.cacheWrite)}`);
-  if (session.cost || auth === "subscription") {
-    parts.push(`$${session.cost.toFixed(3)}${auth === "subscription" ? " (sub)" : ""}`);
-  }
+  if (auth === "subscription") parts.push("plan");
+  else if (session.cost) parts.push(`$${session.cost.toFixed(3)} est.`);
   if (includeTurns && session.turns) parts.push(theme.fg("dim", `${session.turns} turn${session.turns === 1 ? "" : "s"}`));
   return parts;
 }
@@ -530,8 +530,8 @@ function decodeJwtPayload(token: string): any | undefined {
   }
 }
 
-function openAIAccountId(ctx: ExtensionContext, model: ModelLike, token: string): string | undefined {
-  const credential = ctx.modelRegistry.authStorage.get(model.provider);
+function openAIAccountId(model: ModelLike, token: string): string | undefined {
+  const credential = readStoredCredential(model.provider);
   const fromCredential = (credential as any)?.accountId;
   if (typeof fromCredential === "string" && fromCredential) return fromCredential;
   const payload = decodeJwtPayload(token);
@@ -636,7 +636,7 @@ async function fetchOpenAICodexUsage(ctx: ExtensionContext, model: ModelLike): P
   if (auth.ok === false) throw new Error(auth.error);
   if (!auth.apiKey) throw new Error("No OpenAI Codex OAuth token available");
 
-  const accountId = openAIAccountId(ctx, model, auth.apiKey);
+  const accountId = openAIAccountId(model, auth.apiKey);
   if (!accountId) throw new Error("Could not resolve ChatGPT account id from OAuth token");
 
   const base = normalizeBaseUrl(model.baseUrl);
@@ -883,7 +883,7 @@ async function refreshUsageReport(pi: ExtensionAPI, ctx: ExtensionContext, force
 }
 
 function backgroundRefresh(pi: ExtensionAPI, ctx: ExtensionContext, force = false): void {
-  if (!ctx.hasUI) return;
+  if (!ctx.hasUI || process.env.PI_OFFLINE === "1") return;
   void refreshUsageReport(pi, ctx, force).catch(() => undefined);
 }
 
@@ -1258,7 +1258,11 @@ export default function usageExtension(pi: ExtensionAPI) {
     }
   });
 
-  pi.on("agent_end", async (_event, ctx) => {
+  pi.on("agent_end", async (event, ctx) => {
+    if (ctx.hasUI) {
+      const line = turnUsage(event.messages, authKindFor(ctx, ctx.model) === "subscription");
+      if (line) ctx.ui.notify(line, "info");
+    }
     installFooter(pi, ctx);
     backgroundRefresh(pi, ctx);
     requestRender?.();

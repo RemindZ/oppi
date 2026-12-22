@@ -1729,6 +1729,7 @@ fn print_help() {
   oppi --resume <thread-id>    Continue a session from the same directory
   oppi --mock "hello"          Test locally without a model account
   oppi --start-hindsight       Preview Docker setup. Add --yes to start.
+  oppi mem model [provider] [id]  Preview Hindsight's own model. Add --yes to apply.
   oppi --update-hindsight [1.3.x]  Preview an upgrade on a copy. Add --yes to apply.
   oppi --rollback-hindsight    Preview the previous version and notes. Add --yes to restore.
 

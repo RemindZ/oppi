@@ -28,10 +28,10 @@ function loadAskUserModule() {
   }).outputText;
   const module = { exports: {} };
   const mockedRequire = (specifier) => {
-    if (specifier === "@mariozechner/pi-coding-agent") {
+    if (specifier === "@earendil-works/pi-coding-agent") {
       return { getAgentDir: () => join(process.cwd(), ".oppi", "agent") };
     }
-    if (specifier === "@mariozechner/pi-tui") {
+    if (specifier === "@earendil-works/pi-tui") {
       return {
         Editor: class {},
         Key: { escape: "\u001b", ctrl: (key) => `ctrl:${key}` },

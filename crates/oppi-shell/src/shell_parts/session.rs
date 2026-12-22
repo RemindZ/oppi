@@ -284,6 +284,7 @@ pub(super) struct NativeTokenUsage {
 #[derive(Debug, Clone, Default)]
 pub(super) struct NativeUsageState {
     pub(super) session: NativeTokenUsage,
+    pub(super) turns: BTreeMap<String, turn_usage::TurnUsage>,
     pub(super) latest_context_tokens: Option<i64>,
     pub(super) latest_context_window: Option<u64>,
     pub(super) live_limits: Option<NativeLiveUsage>,
@@ -523,10 +524,14 @@ impl RetainedTui {
 }
 
 impl NativeUsageState {
-    pub(super) fn observe_provider_diagnostic(&mut self, diagnostic: &Diagnostic) {
+    pub(super) fn observe_provider_diagnostic(&mut self, turn_id: &str, diagnostic: &Diagnostic) {
         if diagnostic.metadata.get("component").map(String::as_str) != Some("provider") {
             return;
         }
+        self.turns
+            .entry(turn_id.to_owned())
+            .or_default()
+            .observe(diagnostic);
         let input = diagnostic_i64(diagnostic, "inputTokens").unwrap_or(0);
         let output = diagnostic_i64(diagnostic, "outputTokens").unwrap_or(0);
         let total = diagnostic_i64(diagnostic, "totalTokens")
@@ -861,6 +866,7 @@ pub(super) fn transcript_entry_from_event(
             entry.kind = TranscriptEntryKind::Info;
             entry.label = "question".to_string();
         }
+        EventKind::TurnCompleted { .. } => entry.label = "usage".into(),
         EventKind::Diagnostic { .. } | EventKind::TurnAborted { .. } => {
             entry.kind = TranscriptEntryKind::Error;
             entry.label = "error".to_string();
@@ -2090,8 +2096,35 @@ impl ShellSession {
         }
     }
 
-    pub(super) fn render_event_line(&self, event: &Event) -> Option<String> {
+    pub(super) fn render_event_line(&mut self, event: &Event) -> Option<String> {
         match &event.kind {
+            EventKind::Diagnostic { diagnostic } => {
+                if let Some(id) = event.turn_id.as_deref() {
+                    self.usage_state.observe_provider_diagnostic(id, diagnostic);
+                }
+                None
+            }
+            EventKind::TurnCompleted { turn_id } => self
+                .usage_state
+                .turns
+                .remove(turn_id)
+                .map(|turn| turn.line()),
+            EventKind::TurnAborted { .. } | EventKind::TurnInterrupted { .. } => {
+                let mut line = render_event_line_with_tokens(
+                    event,
+                    self.line_theme_tokens(),
+                    &self.tool_calls,
+                )?;
+                if let Some(turn) = event
+                    .turn_id
+                    .as_ref()
+                    .and_then(|id| self.usage_state.turns.remove(id))
+                {
+                    line.push('\n');
+                    line.push_str(&turn.line());
+                }
+                Some(line)
+            }
             EventKind::ArtifactCreated { artifact } => {
                 Some(format_artifact_created_with_image_settings(
                     artifact,
@@ -4579,9 +4612,6 @@ impl ShellSession {
                 EventKind::ThreadGoalCleared { .. } => {
                     self.current_goal = None;
                 }
-                EventKind::Diagnostic { diagnostic } => {
-                    self.usage_state.observe_provider_diagnostic(diagnostic);
-                }
                 EventKind::MemoryStatusChanged { status } => {
                     self.memory_status = Some(status.clone());
                 }
@@ -5860,14 +5890,12 @@ impl ShellSession {
     pub(super) fn handle_mcp_resources(
         &mut self,
         server_id: &str,
+        cursor: Option<&str>,
         json_output: bool,
     ) -> Result<(), String> {
         let value = self.rpc.request(
             "mcp/resources/list",
-            json!({
-                "threadId": self.thread_id,
-                "serverId": server_id,
-            }),
+            mcp_list_request_params_json(&self.thread_id, server_id, cursor),
         )?;
         if json_output {
             self.print_value("mcp-resources", value, json_output)
@@ -6039,11 +6067,94 @@ impl ShellSession {
             [action @ ("connect" | "test" | "reload" | "auth"), server_id] => {
                 self.handle_mcp_action(action, server_id, json_output)
             }
-            ["resources", server_id] => self.handle_mcp_resources(server_id, json_output),
-            ["templates", server_id] => {
-                self.handle_mcp_resource_templates(server_id, None, json_output)
+            ["trust", id] => {
+                let listed = self.mcp_list_value()?;
+                let item = listed["items"]
+                    .as_array()
+                    .and_then(|items| items.iter().find(|s| s["id"] == *id))
+                    .ok_or("Unknown MCP server. Use /mcp list.")?;
+                let source = match item["source"].as_str() {
+                    Some("project") => "the project .mcp.json",
+                    Some("user") => "OPPI_HOME/mcp.json",
+                    Some("cli") => "the file listed in OPPI_MCP_CONFIG",
+                    Some("plugin") => {
+                        return Err("Use /mcp trust-plugin <plugin-id> <server-id>.".into());
+                    }
+                    _ => return Err("This server is controlled by the runtime.".into()),
+                };
+                let transport = &item["transport"];
+                let risk = match transport["kind"].as_str() {
+                    Some("stdio") => {
+                        let program = transport["command"]
+                            .as_str()
+                            .and_then(|path| Path::new(path).file_name()?.to_str())
+                            .unwrap_or("command");
+                        format!(
+                            "The command {program} runs with your permissions and can read local files. Check each environment reference."
+                        )
+                    }
+                    Some("streamableHttp") => {
+                        let origin = transport["endpoint"]
+                            .as_str()
+                            .and_then(|s| {
+                                ureq::get(s)
+                                    .request_url()
+                                    .ok()
+                                    .map(|u| format!("{}://{}", u.scheme(), u.host()))
+                            })
+                            .ok_or("Invalid HTTP endpoint.")?;
+                        let key = transport["authRef"]
+                            .as_str()
+                            .and_then(|s| s.strip_prefix("env:"))
+                            .filter(|v| {
+                                !v.is_empty()
+                                    && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                            })
+                            .ok_or("Use an env:VARIABLE authRef.")?;
+                        format!(
+                            "{origin} will receive the token from {key}, requests and tool arguments."
+                        )
+                    }
+                    _ => return Err("This server has no supported transport.".into()),
+                };
+                self.print_text(&format!("Review {id} in {source}, including all arguments and credentials. {risk}\nTo trust this configuration for this thread until restart, run /mcp trust {id} --yes. Then use /mcp connect {id}."),json_output)
             }
-            ["prompts", server_id] => self.handle_mcp_prompts(server_id, None, json_output),
+            ["trust", id, "--yes"] | ["disable", id] => {
+                let trust = args[0] == "trust";
+                if trust && (self.permission_mode == PermissionMode::ReadOnly || self.plan.active())
+                {
+                    return Err("MCP trust changes are blocked in read-only and plan modes.".into());
+                }
+                let method = if trust { "mcp/trust" } else { "mcp/disable" };
+                let value = self
+                    .rpc
+                    .request(method, json!({"threadId":self.thread_id,"serverId":id}))?;
+                self.update_mcp_summary(&value);
+                let message = if trust {
+                    format!("Trusted {id} for this thread until restart. Use /mcp connect {id}.")
+                } else {
+                    format!("Disabled {id} and cleared its session trust.")
+                };
+                self.print_text(&message, json_output)
+            }
+            [
+                cmd @ ("resources" | "templates" | "prompts"),
+                server_id,
+                rest @ ..,
+            ] => {
+                let cursor = parse_mcp_list_cursor_arg(cmd, rest)?;
+                match *cmd {
+                    "resources" => {
+                        self.handle_mcp_resources(server_id, cursor.as_deref(), json_output)
+                    }
+                    "templates" => self.handle_mcp_resource_templates(
+                        server_id,
+                        cursor.as_deref(),
+                        json_output,
+                    ),
+                    _ => self.handle_mcp_prompts(server_id, cursor.as_deref(), json_output),
+                }
+            }
             ["prompt", server_id, name, rest @ ..] => {
                 self.handle_mcp_prompt_get(server_id, name, rest, json_output)
             }
@@ -7720,9 +7831,6 @@ impl ShellSession {
                 }
                 EventKind::TodosUpdated { state } => {
                     self.todo_state = state.clone();
-                }
-                EventKind::Diagnostic { diagnostic } => {
-                    self.usage_state.observe_provider_diagnostic(diagnostic);
                 }
                 EventKind::MemoryStatusChanged { status } => {
                     self.memory_status = Some(status.clone());

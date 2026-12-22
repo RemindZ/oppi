@@ -2028,7 +2028,13 @@ pub(super) fn mcp_list_request_params_json(
 }
 
 pub(super) fn mcp_command_usage() -> &'static str {
-    "usage: /mcp [list|connect <id>|test <id>|reload <id>|auth <id>|resources <id> [cursor]|templates <id> [cursor]|read <id> <uri>|subscribe <id> <uri>|unsubscribe <id> <uri>|prompts <id> [cursor]|prompt <id> <name> [key=value...]|trust-plugin <plugin-id> <server-id>|disable-plugin <plugin-id> <server-id>]"
+    "MCP  ·  stdio and Streamable HTTP  ·  2026-07-28 and earlier servers\n\
+    Servers     /mcp list   ·   /mcp trust <id> [--yes]   ·   /mcp disable <id>\n\
+    Connection  /mcp connect <id>   ·   test <id>   ·   reload <id>   ·   auth <id>\n\
+    Data        /mcp resources <id> [cursor]   ·   templates <id> [cursor]   ·   read <id> <uri>\n\
+    Prompts     /mcp prompts <id> [cursor]   ·   prompt <id> <name> [key=value...]\n\
+    Legacy      /mcp subscribe <id> <uri>   ·   unsubscribe <id> <uri>\n\
+    Plugins     /mcp trust-plugin <plugin-id> <server-id>   ·   disable-plugin <plugin-id> <server-id>"
 }
 
 fn mcp_transport_kind(item: &Value) -> &str {
@@ -2166,7 +2172,7 @@ pub(super) fn format_mcp_status_list(value: &Value) -> String {
         return "mcp: status unavailable".to_string();
     };
     if items.is_empty() {
-        return "mcp: no servers configured".to_string();
+        return "mcp: no servers configured. Add mcpServers in .mcp.json or OPPI_HOME/mcp.json, then use /mcp list.".to_string();
     }
     let mut lines = Vec::new();
     for item in items {

@@ -1,6 +1,6 @@
 # @oppiai/cli
 
-The `oppi` command starts Pi with the OPPi extensions, settings and plugins. Install it with `npm install --global @oppiai/cli` and run `oppi`.
+The `oppi` command starts Pi with the OPPi extensions, settings and plugins. Use Node.js 22.19 or later. Install it with `npm install --global @oppiai/cli` and run `oppi`.
 
 ## Rust terminal on Windows x64
 
@@ -14,11 +14,11 @@ oppi-native
 
 `oppi-rs` is an alias for `oppi-native`. Both clients can stay installed.
 
-[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0/OPPi-1.0.0-win32-x64.zip) for the native interface. The [CLI reference](https://github.com/RemindZ/oppi/blob/v1.0.0/docs/cli-reference.md) explains how to try the matching npm archives in a separate directory.
+[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.1.0/OPPi-1.1.0-win32-x64.zip) for the native interface. The [CLI reference](https://github.com/RemindZ/oppi/blob/v1.1.0/docs/cli-reference.md) explains how to try the matching npm archives in a separate directory.
 
 ## Run locally
 
-To build from source, use a current Node.js LTS and pnpm.
+For this source build, use Node.js 22.19 or later and pnpm.
 
 ```bash
 git clone https://github.com/RemindZ/oppi.git
@@ -48,7 +48,7 @@ pnpm --filter @oppiai/cli start doctor
 
 ## Behavior
 
-- resolves the Pi CLI from `@mariozechner/pi-coding-agent` or `OPPI_PI_CLI`
+- resolves the Pi CLI from `@earendil-works/pi-coding-agent` or `OPPI_PI_CLI`
 - resolves the OPPi Pi package from `@oppiai/pi-package`, the monorepo layout, or `OPPI_PI_PACKAGE`
 - launches Pi as `pi --no-extensions -e <oppi-pi-package> ...` by default
 - uses `~/.oppi/agent` for Pi/OPPi settings and sessions by default

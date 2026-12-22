@@ -938,7 +938,7 @@ mod tests {
         assert!(help.contains("/oppi-terminal-setup"));
         assert!(help.contains("/btw <question>"));
         assert!(help.contains("/prompts"));
-        assert!(help.contains("/mcp [list|connect|test|reload|auth|trust-plugin|disable-plugin]"));
+        assert!(help.contains("/mcp [list|trust|disable|connect|test|reload|auth|resources|templates|read|prompts|prompt|subscribe|unsubscribe|trust-plugin|disable-plugin|help]"));
     }
 
     #[test]
@@ -1272,6 +1272,9 @@ mod tests {
     fn mcp_help_includes_plugin_trust_commands() {
         let usage = mcp_command_usage();
         assert!(usage.contains("trust-plugin"));
+        assert!(usage.contains("2026-07-28"));
+        assert!(usage.contains("trust <id> [--yes]"));
+        assert!(usage.contains("disable <id>"));
         assert!(usage.contains("disable-plugin"));
         assert!(usage.contains("resources <id> [cursor]"));
         assert!(usage.contains("templates <id> [cursor]"));

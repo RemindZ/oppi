@@ -2200,12 +2200,13 @@ fn string_vec_field(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn mcp_env_value_is_reference(value: &str) -> bool {
-    let value = value.trim();
-    value.starts_with("env:")
-        || (value.starts_with("${") && value.ends_with('}'))
-        || (value.starts_with('$') && value.len() > 1)
-        || (value.starts_with('%') && value.ends_with('%') && value.len() > 2)
+fn mcp_env_reference(value: &str) -> Option<&str> {
+    let key = value
+        .strip_prefix("env:")
+        .or_else(|| value.strip_prefix("${")?.strip_suffix('}'))
+        .or_else(|| value.strip_prefix('$'))
+        .or_else(|| value.strip_prefix('%')?.strip_suffix('%'))?;
+    (!key.is_empty() && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')).then_some(key)
 }
 
 fn mcp_env_key_looks_secret(key: &str) -> bool {
@@ -2233,7 +2234,7 @@ fn mcp_env_map_field(
                         .as_str()
                         .map(str::trim)
                         .filter(|value| !value.is_empty())?;
-                    if mcp_env_key_looks_secret(key) && !mcp_env_value_is_reference(value) {
+                    if mcp_env_key_looks_secret(key) && mcp_env_reference(value).is_none() {
                         diagnostics.push(mcp_diagnostic(
                             "mcp_env_secret_redacted",
                             format!(
@@ -2255,13 +2256,24 @@ fn mcp_auth_ref(value: &Value) -> Option<String> {
     string_field(value.get("authRef")).or_else(|| string_field(value.get("auth_ref")))
 }
 
-fn streamable_http_requires_diagnostic(endpoint: &str, auth_ref: Option<&str>) -> bool {
-    let endpoint = endpoint.trim().to_ascii_lowercase();
-    let local = endpoint.starts_with("http://localhost")
-        || endpoint.starts_with("http://127.0.0.1")
-        || endpoint.starts_with("http://[::1]");
-    let https = endpoint.starts_with("https://");
-    !(local || https) || auth_ref.is_none()
+pub(super) fn streamable_http_requires_diagnostic(endpoint: &str, auth_ref: Option<&str>) -> bool {
+    auth_ref.is_none()
+        || endpoint.contains('#')
+        || endpoint.split_once("://").is_none_or(|(_, tail)| {
+            tail.split(['/', '?'])
+                .next()
+                .is_none_or(|authority| authority.contains('@'))
+        })
+        || !ureq::get(endpoint).request_url().is_ok_and(|url| {
+            url.scheme() == "https" || url.scheme() == "http" && is_loopback_host(url.host())
+        })
+}
+
+pub(super) fn file_mcp(server: &McpServerRef) -> bool {
+    matches!(
+        server.source,
+        Some(McpServerSource::Project | McpServerSource::User | McpServerSource::Cli)
+    )
 }
 
 fn mcp_ref_from_config_entry(
@@ -2482,6 +2494,7 @@ pub(super) fn mcp_error(code: &str, message: impl Into<String>) -> RuntimeError 
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct McpHttpSessionState {
+    binding: Option<(String, String)>,
     pub(super) session_id: Option<String>,
     pub(super) protocol_version: Option<String>,
 }
@@ -2521,6 +2534,12 @@ fn mcp_http_auth_header_from_ref(auth_ref: Option<&str>) -> Result<String, Runti
         return Err(mcp_error(
             "mcp_http_auth_missing",
             format!("Streamable HTTP MCP auth env var {env_name} is empty"),
+        ));
+    }
+    if !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(mcp_error(
+            "mcp_http_auth_invalid",
+            "MCP credentials must be a single bearer token.",
         ));
     }
     Ok(format!("Bearer {token}"))
@@ -2595,17 +2614,20 @@ fn mcp_jsonrpc_result_from_response(
     id: u64,
     response: Value,
 ) -> Result<Value, RuntimeError> {
+    if response["jsonrpc"] != "2.0" {
+        return Err(mcp_error(
+            "mcp_response_invalid",
+            "Expected a JSON-RPC 2.0 response.",
+        ));
+    }
     if response.get("id").and_then(Value::as_u64) != Some(id) {
         return Err(mcp_error(
             "mcp_http_response_id_mismatch",
-            format!("MCP Streamable HTTP response id did not match request for {method}"),
+            format!("MCP response id did not match request for {method}"),
         ));
     }
     if let Some(error) = response.get("error") {
-        return Err(mcp_error(
-            "mcp_jsonrpc_error",
-            format!("MCP {method} returned error: {error}"),
-        ));
+        return Err(mcp_wire::rpc_error(method, error));
     }
     response
         .get("result")
@@ -2648,6 +2670,7 @@ pub(super) fn mcp_http_sse_response_result_with_notifications(
     body: &str,
 ) -> Result<(Value, Vec<Value>), RuntimeError> {
     let mut notifications = Vec::new();
+    let body = body.replace("\r\n", "\n");
     for event in body.split("\n\n") {
         let data = event
             .lines()
@@ -2684,8 +2707,17 @@ pub(super) fn mcp_http_sse_response_result_with_notifications(
 }
 
 pub(super) trait McpTransportSession {
-    fn request(&mut self, method: &str, params: Value) -> Result<Value, RuntimeError>;
+    fn exchange(
+        &mut self,
+        method: &str,
+        params: Value,
+        schema: Option<&Value>,
+    ) -> Result<Value, RuntimeError>;
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, RuntimeError> {
+        self.exchange(method, params, None)
+    }
     fn notify(&mut self, method: &str, params: Value) -> Result<(), RuntimeError>;
+    fn set_version(&mut self, _version: Option<&str>) {}
     fn take_notifications(&mut self) -> Vec<Value> {
         Vec::new()
     }
@@ -2713,7 +2745,20 @@ impl MockMcpTransport {
 
 #[cfg(test)]
 impl McpTransportSession for MockMcpTransport {
-    fn request(&mut self, method: &str, _params: Value) -> Result<Value, RuntimeError> {
+    fn exchange(
+        &mut self,
+        method: &str,
+        _params: Value,
+        _schema: Option<&Value>,
+    ) -> Result<Value, RuntimeError> {
+        if method == mcp_wire::DISCOVER
+            && !self
+                .responses
+                .front()
+                .is_some_and(|v| v.get("supportedVersions").is_some())
+        {
+            return Err(mcp_wire::legacy());
+        }
         loop {
             let response = self.responses.pop_front().ok_or_else(|| {
                 mcp_error(
@@ -2743,13 +2788,17 @@ impl McpTransportSession for MockMcpTransport {
 pub(super) struct StdioMcpTransport {
     pub(super) child: Child,
     pub(super) stdin: ChildStdin,
-    pub(super) stdout: BufReader<std::process::ChildStdout>,
+    lines: mpsc::Receiver<String>,
+    modern: bool,
     pub(super) next_id: u64,
     pub(super) notifications: Vec<Value>,
 }
 
 impl StdioMcpTransport {
-    pub(super) fn spawn(config: &McpTransportConfig) -> Result<Self, RuntimeError> {
+    pub(super) fn spawn(
+        config: &McpTransportConfig,
+        file_config: bool,
+    ) -> Result<Self, RuntimeError> {
         let McpTransportConfig::Stdio {
             command,
             args,
@@ -2763,12 +2812,68 @@ impl StdioMcpTransport {
             ));
         };
         let mut command_builder = Command::new(command);
+        if file_config {
+            // A file-configured service receives launch variables and explicit
+            // references. Forwarding the entire environment leaks unrelated keys.
+            command_builder.env_clear();
+            for key in [
+                "PATH",
+                "HOME",
+                "USER",
+                "LOGNAME",
+                "SHELL",
+                "LANG",
+                "LC_ALL",
+                "TERM",
+                "TEMP",
+                "TMP",
+                "TMPDIR",
+                "USERPROFILE",
+                "APPDATA",
+                "LOCALAPPDATA",
+                "SystemRoot",
+                "SystemDrive",
+                "ComSpec",
+                "PATHEXT",
+                "ProgramFiles",
+                "ProgramFiles(x86)",
+                "ProgramData",
+                "WINDIR",
+                "USERNAME",
+                "HOMEDRIVE",
+                "HOMEPATH",
+                "XDG_CONFIG_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_DATA_HOME",
+            ] {
+                if let Some(value) = std::env::var_os(key) {
+                    command_builder.env(key, value);
+                }
+            }
+            for (name, value) in env {
+                if let Some(key) = mcp_env_reference(value) {
+                    let resolved =
+                        std::env::var_os(key)
+                            .filter(|v| !v.is_empty())
+                            .ok_or_else(|| {
+                                mcp_error(
+                                    "mcp_env_missing",
+                                    format!("Set {key} before starting OPPi to use this server."),
+                                )
+                            })?;
+                    command_builder.env(name, resolved);
+                } else {
+                    command_builder.env(name, value);
+                }
+            }
+        } else {
+            command_builder.envs(env);
+        }
         command_builder
             .args(args)
-            .envs(env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::null());
         if let Some(cwd) = cwd {
             command_builder.current_dir(cwd);
         }
@@ -2790,10 +2895,28 @@ impl StdioMcpTransport {
                 "MCP stdio child did not expose stdout",
             )
         })?;
+        // A pre-2026 process can ignore discovery altogether. Keep a single
+        // reader so a late probe reply never consumes the initialize reply.
+        let (sender, lines) = mpsc::sync_channel(4);
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                const MAX: u64 = 8 * 1024 * 1024;
+                match reader.by_ref().take(MAX + 1).read_line(&mut line) {
+                    Ok(n) if n > 0 && n as u64 <= MAX => (),
+                    _ => break,
+                }
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         Ok(Self {
             child,
             stdin,
-            stdout: BufReader::new(stdout),
+            lines,
+            modern: false,
             next_id: 1,
             notifications: Vec::new(),
         })
@@ -2822,57 +2945,69 @@ impl StdioMcpTransport {
 }
 
 impl McpTransportSession for StdioMcpTransport {
-    fn request(&mut self, method: &str, params: Value) -> Result<Value, RuntimeError> {
+    fn exchange(
+        &mut self,
+        method: &str,
+        params: Value,
+        _schema: Option<&Value>,
+    ) -> Result<Value, RuntimeError> {
+        let probe = method == mcp_wire::DISCOVER;
+        let modern = self.modern || probe;
         let id = self.next_id;
         self.next_id += 1;
-        self.write_message(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        }))?;
-        let mut line = String::new();
+        let params = if modern {
+            mcp_wire::parameters(method, params)?
+        } else {
+            params
+        };
+        self.write_message(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
+        let limit = Duration::from_secs(if probe { 3 } else { 120 });
+        let start = Instant::now();
         loop {
-            line.clear();
-            let read = self.stdout.read_line(&mut line).map_err(|error| {
-                mcp_error(
-                    "mcp_stdio_read_failed",
-                    format!("failed to read MCP JSON-RPC response: {error}"),
-                )
-            })?;
-            if read == 0 {
-                return Err(mcp_error(
-                    "mcp_stdio_eof",
-                    format!("MCP stdio server closed stdout before responding to {method}"),
-                ));
-            }
+            let line = self
+                .lines
+                .recv_timeout(limit.saturating_sub(start.elapsed()))
+                .map_err(|error| match error {
+                    mpsc::RecvTimeoutError::Timeout if probe => mcp_wire::legacy(),
+                    mpsc::RecvTimeoutError::Timeout => {
+                        mcp_error("mcp_stdio_timeout", format!("MCP {method} timed out."))
+                    }
+                    mpsc::RecvTimeoutError::Disconnected => mcp_error(
+                        "mcp_stdio_eof",
+                        format!(
+                            "MCP server closed stdout or exceeded the response limit for {method}."
+                        ),
+                    ),
+                })?;
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            let response: Value = serde_json::from_str(trimmed).map_err(|error| {
+            let response: Value = serde_json::from_str(trimmed).map_err(|_| {
                 mcp_error(
                     "mcp_stdio_response_invalid_json",
-                    format!("MCP response was not valid JSON: {error}"),
+                    "MCP response was not valid JSON.",
                 )
             })?;
             if mcp_transport_notification_method(&response).is_some() {
-                self.notifications.push(response);
+                if self.notifications.len() < 256 {
+                    self.notifications.push(response);
+                }
                 continue;
             }
-            if response.get("id").and_then(Value::as_u64) != Some(id) {
+            if probe && response["id"].is_null() && response["error"].is_object() {
+                return Err(mcp_wire::rpc_error(method, &response["error"]));
+            }
+            if response["id"].as_u64() != Some(id) {
                 continue;
             }
-            if let Some(error) = response.get("error") {
-                return Err(mcp_error(
-                    "mcp_jsonrpc_error",
-                    format!("MCP {method} returned error: {error}"),
-                ));
+            let result = mcp_jsonrpc_result_from_response(method, id, response)?;
+            if modern {
+                let result = mcp_wire::complete(method, result)?;
+                self.modern = true;
+                return Ok(result);
             }
-            return response
-                .get("result")
-                .cloned()
-                .ok_or_else(|| mcp_error("mcp_result_missing", "MCP response omitted result"));
+            return Ok(result);
         }
     }
 
@@ -2915,10 +3050,20 @@ impl StreamableHttpMcpTransport {
                 "Streamable HTTP MCP endpoints require localhost or https plus authRef",
             ));
         }
+        let binding = Some((endpoint.clone(), auth_ref.unwrap_or_default().into()));
+        let session = if session.binding == binding {
+            session
+        } else {
+            McpHttpSessionState {
+                binding,
+                ..Default::default()
+            }
+        };
         Ok(Self {
             endpoint,
             auth_header: mcp_http_auth_header_from_ref(auth_ref)?,
             agent: ureq::AgentBuilder::new()
+                .redirects(0)
                 .timeout(Duration::from_secs(30))
                 .build(),
             next_id: 1,
@@ -2947,7 +3092,11 @@ impl StreamableHttpMcpTransport {
         if let Some(session_id) = response
             .header("Mcp-Session-Id")
             .map(str::trim)
-            .filter(|value| !value.is_empty())
+            .filter(|value| {
+                !value.is_empty()
+                    && value.len() <= 1024
+                    && value.bytes().all(|b| b.is_ascii_graphic())
+            })
         {
             self.session.session_id = Some(session_id.to_string());
         }
@@ -2963,26 +3112,44 @@ impl StreamableHttpMcpTransport {
     }
 
     fn http_error(method: &str, status: u16, response: ureq::Response) -> RuntimeError {
-        let detail = response.into_string().unwrap_or_default();
+        if status == 400 {
+            let body = response.into_string().unwrap_or_default();
+            if let Ok(value) = serde_json::from_str::<Value>(&body) {
+                if value["error"].is_object() {
+                    return mcp_wire::rpc_error(method, &value["error"]);
+                }
+            }
+            if method == mcp_wire::DISCOVER {
+                return mcp_wire::legacy();
+            }
+        }
         mcp_error(
             "mcp_http_error",
-            format!(
-                "MCP Streamable HTTP {method} failed with status {status}{}",
-                if detail.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", compact_provider_error(&detail))
-                }
-            ),
+            format!("MCP Streamable HTTP {method} failed with status {status}."),
         )
     }
 }
 
 impl McpTransportSession for StreamableHttpMcpTransport {
-    fn request(&mut self, method: &str, params: Value) -> Result<Value, RuntimeError> {
+    fn set_version(&mut self, version: Option<&str>) {
+        self.session.protocol_version = version.map(str::to_owned);
+    }
+    fn exchange(
+        &mut self,
+        method: &str,
+        mut params: Value,
+        schema: Option<&Value>,
+    ) -> Result<Value, RuntimeError> {
         let id = self.next_id;
         self.next_id += 1;
-        let response = self.post_request().send_json(json!({
+        let modern = method == mcp_wire::DISCOVER
+            || self.session.protocol_version.as_deref() == Some(mcp_wire::VERSION);
+        let mut request = self.post_request();
+        if modern {
+            request = mcp_wire::http(request, method, &params, schema)?;
+            params = mcp_wire::parameters(method, params)?;
+        }
+        let response = request.send_json(json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": method,
@@ -2993,14 +3160,19 @@ impl McpTransportSession for StreamableHttpMcpTransport {
             Err(ureq::Error::Status(status, response)) => {
                 return Err(Self::http_error(method, status, response));
             }
-            Err(error) => {
+            Err(_) => {
                 return Err(mcp_error(
                     "mcp_http_transport_error",
-                    format!("MCP Streamable HTTP {method} transport error: {error}"),
+                    format!("MCP Streamable HTTP {method} transport error."),
                 ));
             }
         };
-        self.update_session_from_response(&response);
+        if !(200..300).contains(&response.status()) {
+            return Err(Self::http_error(method, response.status(), response));
+        }
+        if !modern {
+            self.update_session_from_response(&response);
+        }
         let content_type = response
             .header("content-type")
             .unwrap_or_default()
@@ -3020,17 +3192,11 @@ impl McpTransportSession for StreamableHttpMcpTransport {
         } else {
             mcp_http_json_response_result(method, id, &body)?
         };
-        if method == "initialize" {
-            if let Some(protocol_version) = result
-                .get("protocolVersion")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                self.session.protocol_version = Some(protocol_version.to_string());
-            }
+        if modern {
+            mcp_wire::complete(method, result)
+        } else {
+            Ok(result)
         }
-        Ok(result)
     }
 
     fn notify(&mut self, method: &str, params: Value) -> Result<(), RuntimeError> {
@@ -3040,16 +3206,17 @@ impl McpTransportSession for StreamableHttpMcpTransport {
             "params": params,
         }));
         match response {
-            Ok(response) => {
+            Ok(response) if (200..300).contains(&response.status()) => {
                 self.update_session_from_response(&response);
                 Ok(())
             }
+            Ok(response) => Err(Self::http_error(method, response.status(), response)),
             Err(ureq::Error::Status(status, response)) => {
                 Err(Self::http_error(method, status, response))
             }
-            Err(error) => Err(mcp_error(
+            Err(_) => Err(mcp_error(
                 "mcp_http_transport_error",
-                format!("MCP Streamable HTTP {method} transport error: {error}"),
+                format!("MCP Streamable HTTP {method} transport error."),
             )),
         }
     }
@@ -3059,20 +3226,13 @@ impl McpTransportSession for StreamableHttpMcpTransport {
     }
 
     fn session_state(&self) -> Option<McpHttpSessionState> {
-        Some(self.session.clone())
+        self.session
+            .protocol_version
+            .as_ref()
+            .map(|_| self.session.clone())
     }
 
     fn shutdown(&mut self) {}
-}
-
-pub(super) fn mcp_transport_should_initialize(
-    server: &McpServerRef,
-    http_sessions: &BTreeMap<McpServerId, McpHttpSessionState>,
-) -> bool {
-    match server.transport.as_ref() {
-        Some(McpTransportConfig::StreamableHttp { .. }) => !http_sessions.contains_key(&server.id),
-        _ => true,
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3150,25 +3310,13 @@ pub(super) fn mcp_resource_update_from_transport_notification(
     })
 }
 
-fn mcp_initialize_payload(capability: &str) -> Value {
-    let mut capabilities = serde_json::Map::new();
-    capabilities.insert(capability.to_string(), json!({}));
-    json!({
-        "protocolVersion": "2025-11-25",
-        "clientInfo": {
-            "name": "oppi-native",
-            "version": env!("CARGO_PKG_VERSION")
-        },
-        "capabilities": Value::Object(capabilities)
-    })
-}
-
-pub(super) fn initialize_mcp_transport(
+pub(super) fn prepare_mcp_transport(
     transport: &mut dyn McpTransportSession,
-    capability: &str,
 ) -> Result<(), RuntimeError> {
-    transport.request("initialize", mcp_initialize_payload(capability))?;
-    transport.notify("notifications/initialized", json!({}))
+    if transport.session_state().is_none() {
+        mcp_wire::negotiate(transport)?;
+    }
+    Ok(())
 }
 
 fn mcp_bool_annotation(value: &Value, camel: &str, snake: &str) -> Option<bool> {
@@ -3195,7 +3343,11 @@ pub(super) fn mcp_server_capabilities_from_initialize(initialize: &Value) -> Mcp
     let resources = capabilities
         .get("resources")
         .map(|value| McpResourcesCapability {
-            subscribe: mcp_bool_annotation(value, "subscribe", "subscribe"),
+            subscribe: if initialize["protocolVersion"] == mcp_wire::VERSION {
+                None
+            } else {
+                mcp_bool_annotation(value, "subscribe", "subscribe")
+            },
             list_changed: mcp_bool_annotation(value, "listChanged", "list_changed"),
         });
     let prompts = capabilities

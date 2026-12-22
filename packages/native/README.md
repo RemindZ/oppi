@@ -1,6 +1,6 @@
 # @oppiai/native
 
-The `oppi-native` and `oppi-rs` commands launch OPPi’s Rust terminal and local server. **OPPi 1.0.0 supports Windows x64.** The package includes both compiled executables.
+The `oppi-native` and `oppi-rs` commands launch OPPi’s Rust terminal and local server. **OPPi 1.1.0 supports Windows x64.** The package includes both compiled executables.
 
 ## Install on Windows x64
 
@@ -15,11 +15,11 @@ oppi-native
 
 The mock runs a local test without using your model account. The last command opens setup. Choose ChatGPT or GitHub Copilot and run `/model` to select a model. With two accounts saved, start with `oppi-native --provider github-copilot` for Copilot.
 
-![OPPi's Rust terminal showing shortcuts for a sample project](https://raw.githubusercontent.com/RemindZ/oppi/v1.0.0/docs/images/oppi-home.png)
+![OPPi's Rust terminal showing shortcuts for a sample project](https://raw.githubusercontent.com/RemindZ/oppi/v1.1.0/docs/images/oppi-home.png)
 
 Update with `npm install --global @oppiai/native@latest`. The separate [Pi client](https://www.npmjs.com/package/@oppiai/cli) owns the `oppi` command. Both can stay installed.
 
-[Download the portable Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0/OPPi-1.0.0-win32-x64.zip) to run without Node.js. See [screenshots](https://github.com/RemindZ/oppi/tree/v1.0.0#a-session-in-pictures), [checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0) and [installation help](https://github.com/RemindZ/oppi/blob/v1.0.0/docs/cli-reference.md#install-the-rust-app-with-npm).
+[Download the portable Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.1.0/OPPi-1.1.0-win32-x64.zip) to run without Node.js. See [screenshots](https://github.com/RemindZ/oppi/tree/v1.1.0#a-session-in-pictures), [checksums](https://github.com/RemindZ/oppi/releases/tag/v1.1.0) and [installation help](https://github.com/RemindZ/oppi/blob/v1.1.0/docs/cli-reference.md#install-the-rust-app-with-npm).
 
 ## Commands
 
@@ -41,7 +41,7 @@ Run `/setup` to review account, model, permissions and appearance. Use `/setting
 
 ## Management bridge commands
 
-`oppi-native` owns Rust shell/server launch directly, and delegates existing management commands to `@oppiai/cli` so native-only users do not accidentally send management words to the model:
+OPPi 1.1.0 bundles its management commands and both Rust binaries. These commands work without installing the Pi client.
 
 ```bash
 oppi-native plugin list --json
@@ -91,6 +91,8 @@ Fresh interactive starts play a three-second logo. Begin typing or press Esc to 
 ### Project memory
 
 Use `/memory setup` to check Hindsight and `/memory connect` to enable recall. `/memory start` previews optional local setup with Docker. `/memory remember <text>` saves an explicit note. `/memory map` opens the 3D view in the native terminal. `/memory dashboard` opens Hoppi in a browser. Drag to rotate or press M to expand. Use `/memory update` to preview an update for a managed Docker install. Existing data stays on a separate volume. Review `/memory rollback` to return to the saved notes and version. Add `--yes` to confirm either operation.
+
+Use `/memory model` for a separate Hindsight connection and `/memory extraction` for each project. Review allowance and privacy before enabling facts. Run `/mcp help` for MCP 2026-07-28 and earlier servers. Conversation turns include reported tokens and available costs, with estimates marked.
 
 - `OPPI_MEMORY_BACKEND=auto`, `hindsight` or unset selects Hindsight. There is no implicit fallback. Choose `node` or `embedded` explicitly to access older stores.
 - The API base defaults to `http://127.0.0.1:8888`. For an existing service set `OPPI_HINDSIGHT_URL` and, if needed, `OPPI_HINDSIGHT_API_KEY` before launch. Use HTTPS for remote services.
