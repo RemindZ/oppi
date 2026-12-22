@@ -1,5 +1,32 @@
 # Changelog
 
+OPPi follows [Semantic Versioning](https://semver.org/) for its documented commands, settings and JSON-RPC interface. Breaking changes raise the major version, compatible features raise the minor version and compatible fixes raise the patch version.
+
+## Unreleased
+
+## 1.0.0 - 2026-12-22
+
+This is the first stable release of the Rust terminal for Windows x64. It includes the features tested in RC8. Existing RC8 users can keep their settings and session history.
+
+### Added
+
+- Install the Rust terminal and local server together, or use the [portable ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0/OPPi-1.0.0-win32-x64.zip) without Node.js. The Pi client keeps the `oppi` command.
+- Choose ChatGPT or GitHub Copilot in guided setup, or connect an OpenAI-compatible endpoint. The status bar shows your provider, model, effort and speed. Use `/fast status` to check usage on supported models.
+- Review a plan with `/plan`, inspect a patch with `/diff` and preview recovery with `/rewind`. Use `/tasks`, `/recap`, `/find`, `/rename` and `/export` to return to work.
+- Turn recurring prompts into reusable skills with `/presets suggest`. Suggestions use local prompt history and require review before saving.
+
+### Changed
+
+- [Hindsight](docs/memory.md) stores optional project memory. Hoppi visualizes it in 3D. Connect a bank explicitly. Existing notes stay where they are and automatic capture is a separate choice.
+- Search settings and help, toggle shortcuts with Alt+K and change memory preferences in place. Slash completion prefers the shortest match.
+
+### Fixed
+
+- A paused turn retains its provider and pending approvals. Cancelling a review prevents a late decision from starting a write.
+- Hoppi labels stay attached to their notes while rotating. Duplicate weekly usage indicators no longer crowd the terminal footer.
+
+[Installation and screenshots](README.md#install-the-rust-app) · [Release files and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0)
+
 ## 1.0.0-rc.8 - 2026-12-22
 
 - Choose GitHub Copilot during setup or use `/login github-copilot`. The Windows model picker checks your Copilot account and keeps your Copilot and ChatGPT model choices separate.

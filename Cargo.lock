@@ -606,7 +606,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "oppi-agents"
-version = "1.0.0-rc.8"
+version = "1.0.0"
 dependencies = [
  "oppi-protocol",
  "serde",
@@ -615,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-core"
-version = "1.0.0-rc.8"
+version = "1.0.0"
 dependencies = [
  "base64",
  "oppi-agents",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-memory"
-version = "1.0.0-rc.8"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -639,7 +639,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-protocol"
-version = "1.0.0-rc.8"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -647,7 +647,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-sandbox"
-version = "1.0.0-rc.8"
+version = "1.0.0"
 dependencies = [
  "oppi-protocol",
  "windows-sys 0.59.0",
@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-server"
-version = "1.0.0-rc.8"
+version = "1.0.0"
 dependencies = [
  "getrandom 0.2.17",
  "oppi-core",
@@ -671,7 +671,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-shell"
-version = "1.0.0-rc.8"
+version = "1.0.0"
 dependencies = [
  "base64",
  "crossterm",
@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-tools"
-version = "1.0.0-rc.8"
+version = "1.0.0"
 dependencies = [
  "oppi-protocol",
  "serde_json",

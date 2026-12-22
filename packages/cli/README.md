@@ -1,6 +1,6 @@
 # @oppiai/cli
 
-The `oppi` command starts Pi with the OPPi extensions, settings and plugins. To install the Pi release candidate, use `npm install --global @oppiai/cli@rc` and run `oppi`.
+The `oppi` command starts Pi with the OPPi extensions, settings and plugins. Install it with `npm install --global @oppiai/cli` and run `oppi`.
 
 ## Rust terminal on Windows x64
 
@@ -14,7 +14,7 @@ oppi-native
 
 `oppi-rs` is an alias for `oppi-native`. Both clients can stay installed.
 
-[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip) for the native interface. The [CLI reference](https://github.com/RemindZ/oppi/blob/v1.0.0-rc.8/docs/cli-reference.md) explains how to try the matching npm archives in a separate directory.
+[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0/OPPi-1.0.0-win32-x64.zip) for the native interface. The [CLI reference](https://github.com/RemindZ/oppi/blob/v1.0.0/docs/cli-reference.md) explains how to try the matching npm archives in a separate directory.
 
 ## Run locally
 

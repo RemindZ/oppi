@@ -1,6 +1,6 @@
 {
   "name": "@oppiai/pi-package",
-  "version": "1.0.0-rc.8",
+  "version": "1.0.0",
   "type": "module",
   "description": "OPPi Pi package: extensions, skills, prompts, and themes.",
   "license": "MIT",

@@ -4,7 +4,7 @@ Extract the entire ZIP. Keep `oppi.exe` and `oppi-server.exe` together. You can 
 
 ## Choose a launcher
 
-**Portable ZIP** · [Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip) and follow the steps below. [Screenshots](https://github.com/RemindZ/oppi/tree/v1.0.0-rc.8#a-session-in-pictures) · [SHA-256 checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8)
+**Portable ZIP** · [Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0/OPPi-1.0.0-win32-x64.zip) and follow the steps below. [Screenshots](https://github.com/RemindZ/oppi/tree/v1.0.0#a-session-in-pictures) · [SHA-256 checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0)
 
 **npm** · [Install from the GitHub release archives](https://github.com/RemindZ/oppi/blob/main/README.md#install-with-npm-from-github) with x64 Node.js 20.6 or newer. The installer example sets `$oppi` to the Rust launcher. Skip the ZIP’s `Resolve-Path` line and use `& $oppi` from your project. The separate `oppi.cmd` launcher runs Pi.
 

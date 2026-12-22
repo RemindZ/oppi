@@ -2,7 +2,7 @@
 
 This experimental contract describes the line-delimited JSON-RPC interface of `oppi-server --stdio`. The protocol version is negotiated separately from the OPPi release version.
 
-## Client behavior in 1.0.0-rc.8
+## Client behavior in 1.0.0
 
 - Use standard input and output for requests and replies. Fetch ordered events with `events/list` and advance the cursor as you process each page. An acknowledgment for a background turn means the server accepted it. Wait for a terminal event or a pending approval or question.
 - A streamed assistant item can produce `itemDelta` events while the HTTP response is open. An interrupted or failed turn can have partial text. Use `turnCompleted` to confirm success.

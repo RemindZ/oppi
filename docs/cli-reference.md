@@ -4,39 +4,33 @@
 
 ## Install the Rust app with npm
 
-RC8 bundles the Rust terminal and server for **Windows x64**. Use x64 Node.js 20.6 or newer. The RC8 npm archives are on GitHub. Registry publication is pending.
-
-[Install all three packages with PowerShell](../README.md#install-with-npm-from-github) or use the [portable ZIP](windows-portable.md). After the GitHub npm install, open a trusted project in PowerShell.
+`@oppiai/native` bundles the Rust terminal and server for **Windows x64**. Use x64 Node.js 20.6 or newer. In PowerShell, open a project you trust.
 
 ```powershell
-$bin = "$env:LOCALAPPDATA\Programs\OPPi\1.0.0-rc.8\node_modules\.bin"
-& "$bin\oppi-native.cmd" doctor --json
-& "$bin\oppi-native.cmd" --mock "hello"
-& "$bin\oppi-native.cmd"
+npm i -g @oppiai/native
+oppi-rs --version
+oppi-native doctor --json
+oppi-native --mock "hello"
+oppi-native
 ```
 
-The mock uses a local scripted response. The final command opens setup. Use `& "$bin\oppi.cmd"` to launch the matching Pi client. Neither command replaces an existing global installation.
+The mock uses a local scripted response. The final command opens setup. Use `/settings` to change preferences and `/help` for shortcuts.
 
-If npm reports an unsupported platform, run `node -p "process.platform + ' ' + process.arch"`. This package expects `win32 x64`.
+`oppi-native` and `oppi-rs` start the same Rust client. Installing the Rust package keeps your existing `oppi` command intact. To opt in to the [Pi client](https://www.npmjs.com/package/@oppiai/cli), run `npm i -g @oppiai/cli`, then `oppi`. This replaces an existing global Pi launcher. The matching `@oppiai/pi-package` extension comes with it.
 
-<details>
-<summary>Global commands after registry publication</summary>
+If npm reports an unsupported platform, run `node -p "process.platform + ' ' + process.arch"`. This package expects `win32 x64`. For a local install or a registry missing version 1.0.0, follow the [PowerShell instructions](../README.md#install-with-npm-from-github).
 
-The following commands require the RC8 packages on npm. For the Rust terminal, use `npm install --global @oppiai/native`, then `oppi-native` or `oppi-rs`. For the Pi candidate, use `npm install --global @oppiai/cli@rc`, then `oppi`.
-
-- **Update** with `npm install --global @oppiai/native@latest`. Pin this build with `npm install --global @oppiai/native@1.0.0-rc.8`.
+- **Update** with `npm install --global @oppiai/native@latest`. Pin this build with `npm install --global @oppiai/native@1.0.0`.
 - **Remove the global launcher** with `npm uninstall --global @oppiai/native`. This leaves your OPPi sessions and preferences in place.
 - **If a command is missing**, open a fresh PowerShell window. Run `npm prefix -g` and check that directory is on your PATH. If PowerShell blocks a script shim, try `oppi-native.cmd --version`.
 
-</details>
+## Test the packages without changing your global installation
 
-## Test the RC packages without changing your global installation
-
-Download the three `.tgz` files from the [release page](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8) into `output/npm`, or build them with `pnpm package:windows` from the repository root. This example installs all three local release packages into a separate directory. npm downloads upstream dependencies.
+Download the three `.tgz` files from the [release page](https://github.com/RemindZ/oppi/releases/tag/v1.0.0) into `output/npm`, or build them with `pnpm package:windows` from the repository root. This example installs all three local release packages into a separate directory. npm downloads upstream dependencies.
 
 ```powershell
-$install = Join-Path $env:TEMP "oppi-1.0.0-rc.8"
-npm install --prefix $install .\output\npm\oppiai-pi-package-1.0.0-rc.8.tgz .\output\npm\oppiai-cli-1.0.0-rc.8.tgz .\output\npm\oppiai-native-1.0.0-rc.8.tgz
+$install = Join-Path $env:TEMP "oppi-1.0.0"
+npm install --prefix $install .\output\npm\oppiai-pi-package-1.0.0.tgz .\output\npm\oppiai-cli-1.0.0.tgz .\output\npm\oppiai-native-1.0.0.tgz
 $bin = Join-Path $install 'node_modules\.bin'
 & "$bin\oppi.cmd" doctor --json
 & "$bin\oppi-native.cmd" smoke --mock --json
@@ -138,9 +132,9 @@ In the Windows app or Pi, run `/login github-copilot` and enter the device code 
 | Interface | Start with Copilot |
 | --- | --- |
 | Portable Windows | `.\oppi.exe --provider github-copilot` |
-| Native npm | `& "$bin\oppi-native.cmd" --provider github-copilot` |
-| Pi | `& "$bin\oppi.cmd" --provider github-copilot` |
-| Headless worker | `& "$bin\oppi.cmd" runtime-worker "Explain the tests" --provider github-copilot --no-memory` |
+| Native npm | `oppi-rs --provider github-copilot` |
+| Pi | `oppi --provider github-copilot` |
+| Headless worker | `oppi runtime-worker "Explain the tests" --provider github-copilot --no-memory` |
 
 The Windows app checks GitHub’s account catalog and filters out disabled models and incompatible endpoints. Use `/setup` to save a Copilot default independently of ChatGPT. With both logins saved, pass `--provider github-copilot` to select Copilot explicitly. The native shell also accepts `/login copilot` and `/login subscription copilot --force`.
 

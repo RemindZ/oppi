@@ -6,7 +6,11 @@ try {
         throw 'Build the portable Windows release on Windows with x64 Node.js.'
     }
     $version = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
-    if ($version -notmatch '^\d+\.\d+\.\d+(-[a-z]+\.\d+)?$') { throw 'Unexpected release version' }
+    if (-not $version -or [string]($version -as [semver]) -cne $version) { throw 'Expected a semantic version' }
+    $entry = Get-Content -LiteralPath 'CHANGELOG.md' | Where-Object { $_ -match '^## [0-9]' } | Select-Object -First 1
+    if ($entry -cnotmatch "^## $([regex]::Escape($version)) - \d{4}-\d{2}-\d{2}$") {
+        throw "Add a dated entry for $version at the top of CHANGELOG.md before packaging"
+    }
     $name = "OPPi-$version-win32-x64"
     $out = Join-Path $PWD 'output'
     $archive = Join-Path $out "$name.zip"
@@ -14,15 +18,23 @@ try {
     $npm = Join-Path $out 'npm'
     New-Item -ItemType Directory -Force -Path $app,$npm | Out-Null
     $artifacts = @($archive)
+    $dependency = $null
     foreach ($package in 'pi-package','cli','native') {
         $manifest = Get-Content -LiteralPath "packages/$package/package.json" -Raw | ConvertFrom-Json
-        if ($manifest.version -ne $version) { throw "Inconsistent version in $package" }
+        if ($manifest.version -cne $version) { throw "Inconsistent version in $package" }
         pnpm --dir "packages/$package" pack --pack-destination $npm
         if ($LASTEXITCODE -ne 0) { throw "Packaging $package failed" }
         $artifacts += Join-Path $npm "oppiai-$package-$version.tgz"
+        $packed = tar -xOf $artifacts[-1] package/package.json | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $packed.name -cne "@oppiai/$package" -or $packed.version -cne $version) {
+            throw "Unexpected package or version in $package archive"
+        }
+        if ($dependency -and $packed.dependencies.$dependency -cne $version) {
+            throw "$package must depend on $dependency@$version"
+        }
+        $dependency = $packed.name
         if ($package -eq 'native') {
-            $packed = tar -xOf $artifacts[-1] package/package.json | ConvertFrom-Json
-            if ($LASTEXITCODE -ne 0 -or ($packed.os -join ',') -ne 'win32' -or ($packed.cpu -join ',') -ne 'x64') {
+            if (($packed.os -join ',') -ne 'win32' -or ($packed.cpu -join ',') -ne 'x64') {
                 throw 'Expected a Windows x64 native package'
             }
         }

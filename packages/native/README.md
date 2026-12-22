@@ -1,6 +1,6 @@
 # @oppiai/native
 
-The `oppi-native` and `oppi-rs` commands launch OPPi’s Rust terminal and local server. **1.0.0-rc.8 is a Windows x64 release candidate.** The package includes both compiled executables.
+The `oppi-native` and `oppi-rs` commands launch OPPi’s Rust terminal and local server. **OPPi 1.0.0 supports Windows x64.** The package includes both compiled executables.
 
 ## Install on Windows x64
 
@@ -15,11 +15,11 @@ oppi-native
 
 The mock runs a local test without using your model account. The last command opens setup. Choose ChatGPT or GitHub Copilot and run `/model` to select a model. With two accounts saved, start with `oppi-native --provider github-copilot` for Copilot.
 
-![OPPi's Rust terminal showing shortcuts for a sample project](https://raw.githubusercontent.com/RemindZ/oppi/v1.0.0-rc.8/docs/images/oppi-home.png)
+![OPPi's Rust terminal showing shortcuts for a sample project](https://raw.githubusercontent.com/RemindZ/oppi/v1.0.0/docs/images/oppi-home.png)
 
 Update with `npm install --global @oppiai/native@latest`. The separate [Pi client](https://www.npmjs.com/package/@oppiai/cli) owns the `oppi` command. Both can stay installed.
 
-[Download the portable Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip) to run without Node.js. See [screenshots](https://github.com/RemindZ/oppi/tree/v1.0.0-rc.8#a-session-in-pictures), [checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8) and [installation help](https://github.com/RemindZ/oppi/blob/v1.0.0-rc.8/docs/cli-reference.md#install-the-rust-app-with-npm).
+[Download the portable Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0/OPPi-1.0.0-win32-x64.zip) to run without Node.js. See [screenshots](https://github.com/RemindZ/oppi/tree/v1.0.0#a-session-in-pictures), [checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0) and [installation help](https://github.com/RemindZ/oppi/blob/v1.0.0/docs/cli-reference.md#install-the-rust-app-with-npm).
 
 ## Commands
 

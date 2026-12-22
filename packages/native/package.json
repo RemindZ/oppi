@@ -1,6 +1,6 @@
 {
   "name": "@oppiai/native",
-  "version": "1.0.0-rc.8",
+  "version": "1.0.0",
   "type": "module",
   "description": "OPPi terminal launcher with bundled oppi-shell and oppi-server binaries.",
   "license": "MIT",
@@ -48,7 +48,7 @@
     "oppi-rs": "./dist/main.js"
   },
   "dependencies": {
-    "@oppiai/cli": "workspace:1.0.0-rc.8"
+    "@oppiai/cli": "workspace:1.0.0"
   },
   "scripts": {
     "check": "tsc --noEmit",

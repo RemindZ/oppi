@@ -131,7 +131,7 @@ test("a stale bundle cannot pass doctor or launch with a new package", () => {
   const platformDir = join(root, "bin", `${process.platform}-${process.arch}`);
   for (const name of ["oppi-shell", "oppi-server"]) createFakeBinary(join(platformDir, executableName(name)));
   writeManifest(platformDir, "0.2.11");
-  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "@oppiai/native", version: "1.0.0-rc.8" }));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "@oppiai/native", version: "1.0.0" }));
   const status = getNativePackageStatus({ env: {}, packageRoot: root, includeCargoTarget: false });
   assert.equal(status.ok, false);
   assert.match(status.shell.diagnostic ?? "", /manifest/);

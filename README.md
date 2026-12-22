@@ -2,17 +2,28 @@
 
 **A Rust coding assistant for your terminal.** Plan a change, inspect a patch and pick up the same conversation tomorrow. Connect ChatGPT, GitHub Copilot or a [local model](docs/windows-portable.md#configuration-and-troubleshooting).
 
-[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip) · [Install with npm](#install-with-npm-from-github) · [Screenshots](#a-session-in-pictures) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8)
+[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0/OPPi-1.0.0-win32-x64.zip) · [Install with npm](#install-with-npm) · [Screenshots](#a-session-in-pictures) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0)
 
-![OPPi 1.0.0-rc.8 in a Windows terminal, with project shortcuts and the GitHub Copilot status bar](docs/images/oppi-home.png)
+![OPPi in a Windows terminal, with project shortcuts and the GitHub Copilot status bar](docs/images/oppi-home.png)
 
 ## Install the Rust app
 
-**1.0.0-rc.8 is a Windows x64 release candidate.** Pick one installation method. Both include the compiled Rust shell and local server.
+**OPPi 1.0.0 for Windows x64** includes the Rust terminal and local server. [What’s new in 1.0.0](CHANGELOG.md#100---2026-12-22)
+
+### Install with npm
+
+With x64 Node.js 20.6 or newer, open PowerShell in a project you trust. If your registry doesn’t list 1.0.0 yet, [install the matching archives from GitHub](#install-with-npm-from-github) or use the [portable ZIP](#portable-zip).
+
+```powershell
+npm i -g @oppiai/native
+oppi-rs
+```
+
+`oppi-native` launches the same app. Try `oppi-rs --mock "hello"` for a local test without signing in. Use `npm i -g @oppiai/native@latest` to update. [Installation help](docs/cli-reference.md#install-the-rust-app-with-npm)
 
 ### Portable ZIP
 
-[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip). Extract **all** files together. Open PowerShell in the extracted folder.
+[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0/OPPi-1.0.0-win32-x64.zip). Extract **all** files together. Open PowerShell in the extracted folder.
 
 ```powershell
 $oppi = (Resolve-Path .\oppi.exe).Path
@@ -24,12 +35,15 @@ In that PowerShell window, change to your project folder and run `& $oppi`. Keep
 
 ### Install with npm from GitHub
 
-RC8 is available on GitHub while npm registry publication is pending. With x64 Node.js 20.6 or newer, run this in PowerShell. It installs the matching packages together and leaves your global commands unchanged.
+<details>
+<summary>Install the exact 1.0.0 archives without changing global commands</summary>
+
+With x64 Node.js 20.6 or newer, run this in PowerShell. It installs the three matching packages in your user folder and leaves your global commands unchanged.
 
 ```powershell
-$release = "https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8"
-$dir = Join-Path $env:LOCALAPPDATA "Programs\OPPi\1.0.0-rc.8"
-$packages = "pi-package", "cli", "native" | ForEach-Object { "$release/oppiai-$_-1.0.0-rc.8.tgz" }
+$release = "https://github.com/RemindZ/oppi/releases/download/v1.0.0"
+$dir = Join-Path $env:LOCALAPPDATA "Programs\OPPi\1.0.0"
+$packages = "pi-package", "cli", "native" | ForEach-Object { "$release/oppiai-$_-1.0.0.tgz" }
 npm.cmd install --prefix "$dir" --ignore-scripts $packages
 if ($LASTEXITCODE) { throw "OPPi installation failed" }
 $oppi = Join-Path $dir "node_modules\.bin\oppi-native.cmd"
@@ -40,11 +54,11 @@ $oppi = Join-Path $dir "node_modules\.bin\oppi-native.cmd"
 Open a project you trust and run `& $oppi`. You can start OPPi again in a new PowerShell window with the same installed launcher.
 
 ```powershell
-$oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.0.0-rc.8\node_modules\.bin\oppi-native.cmd"
+$oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.0.0\node_modules\.bin\oppi-native.cmd"
 & $oppi
 ```
 
-[Installation details and troubleshooting](docs/cli-reference.md#install-the-rust-app-with-npm)
+</details>
 
 ## Your first session
 
@@ -52,11 +66,11 @@ $oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.0.0-rc.8\node_modules\.bin\oppi-nativ
 2. Choose `/permissions read-only` to explore. The usual `auto-review` mode can approve actions automatically.
 3. Try **Where does this app start, and which test covers it?** Use `/plan` before editing, `/diff` to inspect changes and `/exit` to get a resume command.
 
-With both accounts saved, run `& $oppi --provider github-copilot` to choose Copilot. In a running session use `/login github-copilot`. [Provider options](docs/cli-reference.md#github-copilot)
+With both accounts saved and the global npm launcher installed, run `oppi-rs --provider github-copilot` to choose Copilot. In a running session use `/login github-copilot`. [Provider options](docs/cli-reference.md#github-copilot)
 
 ## A session in pictures
 
-These screenshots show RC8 running against a sample project with local model fixtures. Select any image to enlarge it.
+These screenshots show a sample project using local model fixtures. Select any image to enlarge it.
 
 | Choose an account with `/setup` | Search preferences with `/settings` |
 | --- | --- |
@@ -72,11 +86,11 @@ These screenshots show RC8 running against a sample project with local model fix
 
 | Distribution | Launcher | What opens |
 | --- | --- | --- |
-| [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8) | `oppi.exe` | Portable Rust terminal |
-| [GitHub npm archives](#install-with-npm-from-github) | `oppi-native.cmd` or `oppi-rs.cmd` | Rust terminal with package management |
-| Same npm installation | `oppi.cmd` | Pi client with the matching OPPi extension package |
+| [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.0.0) | `oppi.exe` | Portable Rust terminal |
+| `npm i -g @oppiai/native` | `oppi-rs` or `oppi-native` | Rust terminal with package management |
+| `npm i -g @oppiai/cli` | `oppi` | Pi client with the matching OPPi extension package |
 
-After the GitHub npm install, those launchers live in `$dir\node_modules\.bin`. [See the exact PowerShell commands](docs/cli-reference.md#install-the-rust-app-with-npm). Native and Pi can share account settings. Each has its own conversation history. Use `--line` for plain text or `--no-ratatui` for the alternate native renderer.
+With the [GitHub archives](#install-with-npm-from-github), all three launchers live in `$dir\node_modules\.bin`. Native and Pi can share account settings. Each has its own conversation history. Use `--line` for plain text or `--no-ratatui` for the alternate native renderer.
 
 ## Inside the native shell
 
@@ -148,6 +162,10 @@ pnpm run test:hindsight
 ```
 
 Both session suites start local HTTP fixtures. They exercise the real clients, streaming parsers and extension loading without using a model account. For Windows x64 packaging run `pnpm package:windows` with PowerShell 7. The script writes the portable folder, ZIP, three npm archives and SHA-256 checksums under `output/`. It does not publish or install globally. Set `OPPI_HINDSIGHT_TEST_URL` only to a disposable Hindsight instance for the additional live storage cases. The tests write synthetic records. Set `OPPI_PLAYWRIGHT` to a Playwright module and use `pnpm run test:hoppi` to check the browser layout.
+
+### Versioning and releases
+
+OPPi uses [Semantic Versioning](https://semver.org/). Add user-visible changes to **Unreleased** in the [changelog](CHANGELOG.md). Before packaging, move those entries under a dated version heading and keep the Rust workspace, root manifest, three shipping packages and their dependency pins in sync. Tag the tested commit `vMAJOR.MINOR.PATCH`. Publish stable packages under `latest` and prereleases under `rc`, in dependency order from `@oppiai/pi-package` to `@oppiai/cli` to `@oppiai/native`.
 
 ## Report issues
 
