@@ -2,27 +2,13 @@
 
 **A Rust coding assistant for your terminal.** Plan a change, inspect a patch and pick up the same conversation tomorrow. Connect ChatGPT, GitHub Copilot or a [local model](docs/windows-portable.md#configuration-and-troubleshooting).
 
-[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip) · [Install with npm](#install-the-rust-app) · [Screenshots](#a-session-in-pictures) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8)
+[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip) · [Install with npm](#install-with-npm-from-github) · [Screenshots](#a-session-in-pictures) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8)
 
 ![OPPi 1.0.0-rc.8 in a Windows terminal, with project shortcuts and the GitHub Copilot status bar](docs/images/oppi-home.png)
 
 ## Install the Rust app
 
 **1.0.0-rc.8 is a Windows x64 release candidate.** Pick one installation method. Both include the compiled Rust shell and local server.
-
-### With npm
-
-Use x64 Node.js 20.6 or newer. Open PowerShell in a project you trust.
-
-```powershell
-npm install --global @oppiai/native
-oppi-native --version
-oppi-native
-```
-
-`oppi-rs` is an alias for `oppi-native`. Already use `oppi`? That command still starts the Pi client. You can keep both installed.
-
-To try the Rust app without a model login, run `oppi-native --mock "hello"`. To update, run `npm install --global @oppiai/native@latest`. See [version pinning and troubleshooting](docs/cli-reference.md#install-the-rust-app-with-npm).
 
 ### Portable ZIP
 
@@ -36,13 +22,37 @@ $oppi = (Resolve-Path .\oppi.exe).Path
 
 In that PowerShell window, change to your project folder and run `& $oppi`. Keep `oppi.exe` and `oppi-server.exe` together. The unsigned portable build runs without Node.js, npm or a Rust toolchain. [Windows quick start](docs/windows-portable.md)
 
+### Install with npm from GitHub
+
+RC8 is available on GitHub while npm registry publication is pending. With x64 Node.js 20.6 or newer, run this in PowerShell. It installs the matching packages together and leaves your global commands unchanged.
+
+```powershell
+$release = "https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8"
+$dir = Join-Path $env:LOCALAPPDATA "Programs\OPPi\1.0.0-rc.8"
+$packages = "pi-package", "cli", "native" | ForEach-Object { "$release/oppiai-$_-1.0.0-rc.8.tgz" }
+npm.cmd install --prefix "$dir" --ignore-scripts $packages
+if ($LASTEXITCODE) { throw "OPPi installation failed" }
+$oppi = Join-Path $dir "node_modules\.bin\oppi-native.cmd"
+& $oppi --version
+& $oppi --mock "hello"
+```
+
+Open a project you trust and run `& $oppi`. You can start OPPi again in a new PowerShell window with the same installed launcher.
+
+```powershell
+$oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.0.0-rc.8\node_modules\.bin\oppi-native.cmd"
+& $oppi
+```
+
+[Installation details and troubleshooting](docs/cli-reference.md#install-the-rust-app-with-npm)
+
 ## Your first session
 
 1. Choose **ChatGPT** or **GitHub Copilot** in setup. You can skip sign-in and return with `/setup`. For Copilot, enter the device code on GitHub, then use `/model` to pick a model.
 2. Choose `/permissions read-only` to explore. The usual `auto-review` mode can approve actions automatically.
 3. Try **Where does this app start, and which test covers it?** Use `/plan` before editing, `/diff` to inspect changes and `/exit` to get a resume command.
 
-If you have both accounts saved, use `oppi-native --provider github-copilot` or `& $oppi --provider github-copilot` for the ZIP. In a running session use `/login github-copilot`. [Provider options](docs/cli-reference.md#github-copilot)
+With both accounts saved, run `& $oppi --provider github-copilot` to choose Copilot. In a running session use `/login github-copilot`. [Provider options](docs/cli-reference.md#github-copilot)
 
 ## A session in pictures
 
@@ -60,13 +70,13 @@ These screenshots show RC8 running against a sample project with local model fix
 
 ## Which command should I use?
 
-| Install | Launch | What opens |
+| Distribution | Launcher | What opens |
 | --- | --- | --- |
-| `npm install -g @oppiai/native` | `oppi-native` or `oppi-rs` | Rust terminal with package management on Windows x64 |
-| [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8) | `.\oppi.exe` | Portable Rust terminal |
-| `npm install -g @oppiai/cli@rc` | `oppi` | Pi client with the matching OPPi extension package |
+| [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8) | `oppi.exe` | Portable Rust terminal |
+| [GitHub npm archives](#install-with-npm-from-github) | `oppi-native.cmd` or `oppi-rs.cmd` | Rust terminal with package management |
+| Same npm installation | `oppi.cmd` | Pi client with the matching OPPi extension package |
 
-The Pi release candidate uses the `rc` tag. The default Pi channel remains on the stable line. Native and Pi can share account settings. Each has its own conversation history. Use `--line` for plain text or `--no-ratatui` for the alternate native renderer.
+After the GitHub npm install, those launchers live in `$dir\node_modules\.bin`. [See the exact PowerShell commands](docs/cli-reference.md#install-the-rust-app-with-npm). Native and Pi can share account settings. Each has its own conversation history. Use `--line` for plain text or `--no-ratatui` for the alternate native renderer.
 
 ## Inside the native shell
 
