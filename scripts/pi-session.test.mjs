@@ -24,10 +24,11 @@ function codexReply() {
   ].map(event => "data: " + JSON.stringify(event) + "\n\n").join("");
 }
 
-// Send the next command only after Pi has applied the last one. Check that the
-// selected provider is the isolated loopback fixture before sending any prompts.
-function runRpcPrompts(child, baseUrl, prompts, reject) {
-  const queue = [...prompts];
+// Keep stdin open until each JSONL reply arrives. Pi exits on EOF, which can
+// truncate a large model or command list still buffered in a pipe on macOS.
+function runRpc(child, baseUrl, input, reject) {
+  const prompts = Array.isArray(input);
+  const queue = prompts ? [...input] : input.trim().split("\n").map(line => JSON.parse(line));
   const send = request => child.stdin.write(JSON.stringify(request) + "\n");
   const lines = createInterface({ input: child.stdout });
   let awaitingTurn = false;
@@ -36,6 +37,8 @@ function runRpcPrompts(child, baseUrl, prompts, reject) {
       const event = JSON.parse(line);
       if (event.type === "response") {
         assert.equal(event.success, true, event.error);
+        if (!prompts) return queue.length ? send(queue.shift()) : child.stdin.end();
+        // Only prompt the isolated loopback fixture.
         if (event.command === "get_state") {
           assert.equal(event.data.model.baseUrl, baseUrl);
           if (event.data.isStreaming || event.data.isCompacting) return send({ type: "get_state" });
@@ -55,7 +58,7 @@ function runRpcPrompts(child, baseUrl, prompts, reject) {
       reject(error);
     }
   });
-  send({ type: "get_state" });
+  send(prompts ? { type: "get_state" } : queue.shift());
 }
 
 async function runPi(t, args, input, providers, settings, extra = {}) {
@@ -108,8 +111,8 @@ async function runPi(t, args, input, providers, settings, extra = {}) {
         OPPI_HINDSIGHT_URL: "http://127.0.0.1:1", OPPI_HINDSIGHT_API_KEY: "test-key-not-for-display",
         OPPI_SERVER_BIN: memoryServer, OPPI_NATIVE_SERVER_BIN: "", ...extra },
     }, (error, out, err) => error ? reject(new Error(error.message + "\n" + err)) : resolve(out));
-    if (Array.isArray(input)) runRpcPrompts(child, baseUrl, input, reject);
-    else child.stdin.end(input);
+    if (input) runRpc(child, baseUrl, input, reject);
+    else child.stdin.end();
   });
   return { stdout, calls, cwd, agent, legacyUsed: existsSync(marker) };
 }
