@@ -12,14 +12,18 @@
 
 ### Install with npm
 
-With x64 Node.js 20.6 or newer, open PowerShell in a project you trust. If your registry doesn’t list 1.0.0 yet, [install the matching archives from GitHub](#install-with-npm-from-github) or use the [portable ZIP](#portable-zip).
+With x64 Node.js 20.6 or newer, open PowerShell in a project you trust.
 
 ```powershell
 npm i -g @oppiai/native
 oppi-rs
 ```
 
-`oppi-native` launches the same app. Try `oppi-rs --mock "hello"` for a local test without signing in. Use `npm i -g @oppiai/native@latest` to update. [Installation help](docs/cli-reference.md#install-the-rust-app-with-npm)
+`oppi-native` launches the same app. Try `oppi-rs --mock "hello"` without signing in. To update, run `npm i -g @oppiai/native@latest`.
+
+[View on npm](https://www.npmjs.com/package/@oppiai/native) · [Windows installation help](docs/cli-reference.md#if-an-npm-install-script-cannot-find-node-on-windows) · [Install from GitHub](#install-with-npm-from-github)
+
+The npm install includes Pi dependencies with [open advisories](docs/cli-reference.md#npm-dependencies). Choose the portable ZIP to run the Rust terminal without those packages.
 
 ### Portable ZIP
 

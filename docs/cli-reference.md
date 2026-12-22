@@ -4,7 +4,7 @@
 
 ## Install the Rust app with npm
 
-`@oppiai/native` bundles the Rust terminal and server for **Windows x64**. Use x64 Node.js 20.6 or newer. In PowerShell, open a project you trust.
+[`@oppiai/native`](https://www.npmjs.com/package/@oppiai/native) bundles the Rust terminal and server for **Windows x64**. Use x64 Node.js 20.6 or newer. In PowerShell, open a project you trust.
 
 ```powershell
 npm i -g @oppiai/native
@@ -18,11 +18,35 @@ The mock uses a local scripted response. The final command opens setup. Use `/se
 
 `oppi-native` and `oppi-rs` start the same Rust client. Installing the Rust package keeps your existing `oppi` command intact. To opt in to the [Pi client](https://www.npmjs.com/package/@oppiai/cli), run `npm i -g @oppiai/cli`, then `oppi`. This replaces an existing global Pi launcher. The matching `@oppiai/pi-package` extension comes with it.
 
-If npm reports an unsupported platform, run `node -p "process.platform + ' ' + process.arch"`. This package expects `win32 x64`. For a local install or a registry missing version 1.0.0, follow the [PowerShell instructions](../README.md#install-with-npm-from-github).
+If npm reports an unsupported platform, run `node -p "process.platform + ' ' + process.arch"`. This package expects `win32 x64`. To install locally from GitHub, follow the [PowerShell instructions](../README.md#install-with-npm-from-github).
 
 - **Update** with `npm install --global @oppiai/native@latest`. Pin this build with `npm install --global @oppiai/native@1.0.0`.
 - **Remove the global launcher** with `npm uninstall --global @oppiai/native`. This leaves your OPPi sessions and preferences in place.
 - **If a command is missing**, open a fresh PowerShell window. Run `npm prefix -g` and check that directory is on your PATH. If PowerShell blocks a script shim, try `oppi-native.cmd --version`.
+
+### npm dependencies
+
+The 1.0.0 npm installation includes the Pi dependency tree. An audit on 22 December 2026 flagged upstream advisories including [Pi credential storage](https://github.com/advisories/GHSA-r95r-rj6r-c39x) and [extract-zip](https://github.com/advisories/GHSA-jmr9-qjv8-65gv). The portable ZIP runs the Rust app without installing these packages.
+
+### If an npm install script cannot find Node on Windows
+
+If `node --version` works in PowerShell but an install script says **'node' is not recognized**, a long Windows PATH can cause the problem. [Command Prompt limits the length of environment variables](https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/command-line-string-limitation). npm adds directories while scripts run.
+
+Use the [portable ZIP](windows-portable.md) or retry with a shorter PATH just for this install. These commands restore the original PATH when the install finishes or fails.
+
+```powershell
+$npm = (Get-Command npm.cmd).Source
+$nodeDir = Split-Path -Parent (Get-Command node.exe).Source
+$previousPath = $env:Path
+try {
+    $env:Path = "$nodeDir;$env:SystemRoot\System32;$env:SystemRoot"
+    & $npm i -g @oppiai/native
+} finally {
+    $env:Path = $previousPath
+}
+```
+
+Open a fresh PowerShell window and run `oppi-rs --mock "hello"` to verify the launcher.
 
 ## Test the packages without changing your global installation
 
