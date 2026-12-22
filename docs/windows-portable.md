@@ -2,6 +2,8 @@
 
 Extract the entire ZIP. Keep `oppi.exe` and `oppi-server.exe` together. You can move the folder anywhere. The two programs run the terminal and the local session server. The portable core needs no Node.js, Rust, npm or administrator install.
 
+Version 1.0.0 is unsigned. See the [Code signing policy](https://github.com/RemindZ/oppi/blob/main/docs/code-signing.md) for the SignPath Foundation review process and signature checks. Read the [Privacy policy](https://github.com/RemindZ/oppi/blob/main/docs/privacy.md) before connecting services. To uninstall the portable app, close it and delete the extracted folder. This leaves your saved sessions and settings in place.
+
 ## Choose a launcher
 
 **Portable ZIP** · [Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0/OPPi-1.0.0-win32-x64.zip) and follow the steps below. [Screenshots](https://github.com/RemindZ/oppi/tree/v1.0.0#a-session-in-pictures) · [SHA-256 checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0)

@@ -1,4 +1,10 @@
 #Requires -Version 7.0
+[CmdletBinding()]
+param(
+    [switch] $RequireSignPath,
+    [string] $OutputDirectory = 'output'
+)
+$previousSkipBuild = $env:OPPI_NATIVE_SKIP_CARGO_BUILD
 $ErrorActionPreference = 'Stop'
 Push-Location (Resolve-Path (Join-Path $PSScriptRoot '..'))
 try {
@@ -12,7 +18,28 @@ try {
         throw "Add a dated entry for $version at the top of CHANGELOG.md before packaging"
     }
     $name = "OPPi-$version-win32-x64"
-    $out = Join-Path $PWD 'output'
+    $out = [IO.Path]::GetFullPath($OutputDirectory, $PWD.Path)
+    $bin = 'packages/native/bin/win32-x64'
+    $executables = @("$bin/oppi-shell.exe", "$bin/oppi-server.exe")
+    if ($RequireSignPath) {
+        # Verify the original files before prepack can run either binary.
+        $signed = @{}
+        $thumbprint = $null
+        foreach ($exe in $executables) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $exe
+            if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+                -not $signature.TimeStamperCertificate -or
+                $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -cne 'SignPath Foundation') {
+                throw "Expected a valid timestamped SignPath Foundation signature on $exe"
+            }
+            $thumbprint ??= $signature.SignerCertificate.Thumbprint
+            if ($signature.SignerCertificate.Thumbprint -ne $thumbprint) { throw 'Windows signers differ.' }
+            $signed[$exe] = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+        }
+        $env:OPPI_NATIVE_SKIP_CARGO_BUILD = '1'
+    } else {
+        Write-Warning 'Building without an Authenticode signature requirement.'
+    }
     $archive = Join-Path $out "$name.zip"
     $app = Join-Path $out $name
     $npm = Join-Path $out 'npm'
@@ -42,7 +69,6 @@ try {
     pnpm --filter @oppiai/native verify:pack
     if ($LASTEXITCODE -ne 0) { throw 'Native package verification failed' }
 
-    $bin = 'packages/native/bin/win32-x64'
     $sources = [ordered]@{
         'oppi.exe' = "$bin/oppi-shell.exe"
         'oppi-server.exe' = "$bin/oppi-server.exe"
@@ -60,6 +86,22 @@ try {
         throw 'Portable binary version mismatch'
     }
     Compress-Archive -LiteralPath $files -DestinationPath $archive -Force
+    if ($RequireSignPath) {
+        $inspect = Join-Path $out 'verify-signed'
+        New-Item -ItemType Directory -Force -Path $inspect | Out-Null
+        tar -xf $artifacts[-1] -C $inspect package/bin/win32-x64/oppi-shell.exe package/bin/win32-x64/oppi-server.exe
+        if ($LASTEXITCODE -ne 0) { throw 'Could not verify the native npm archive' }
+        Expand-Archive -LiteralPath $archive -DestinationPath $inspect -Force
+        foreach ($name in 'oppi.exe', 'oppi-server.exe') {
+            $exe = $sources[$name]
+            $npmExe = Split-Path -Leaf $exe
+            foreach ($path in "$inspect/$name", "$inspect/package/bin/win32-x64/$npmExe") {
+                if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $signed[$exe]) {
+                    throw "Archive does not contain the verified signed binary $path"
+                }
+            }
+        }
+    }
     $hashes = foreach ($file in $artifacts) {
         $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
         $relative = [IO.Path]::GetRelativePath($out, $file).Replace('\','/')
@@ -68,5 +110,6 @@ try {
     $hashes | Set-Content -LiteralPath "$out/SHA256SUMS.txt" -Encoding ascii
     Write-Output "Built $archive"
 } finally {
+    $env:OPPI_NATIVE_SKIP_CARGO_BUILD = $previousSkipBuild
     Pop-Location
 }

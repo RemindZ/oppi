@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { checkBinaries } from "./check-binaries.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -84,13 +84,55 @@ if (process.platform === "win32") {
   buildEnv.CARGO_ENCODED_RUSTFLAGS = flags.filter(Boolean).join("\x1f");
 }
 
-const cargo = spawnSync("cargo", ["build", "--locked", "--release", "-p", "oppi-server", "-p", "oppi-shell"], {
-  cwd: repoRoot,
-  stdio: "inherit",
-  env: buildEnv,
-});
-if (cargo.error) throw cargo.error;
-if (cargo.status !== 0) process.exit(cargo.status ?? 1);
+function windowsVersionResource(name, version) {
+  const numeric = version.split(/[-+]/, 1)[0].split(".").map(Number);
+  if (!/^[0-9A-Za-z.+-]+$/.test(version) || numeric.length !== 3 ||
+      numeric.some(n => !Number.isInteger(n) || n < 0 || n > 65535)) {
+    throw new Error("Windows version fields require three 16-bit integers");
+  }
+  const sdk = join(process.env["ProgramFiles(x86)"], "Windows Kits", "10", "bin");
+  const rc = readdirSync(sdk).sort((a, b) => b.localeCompare(a, "en", { numeric: true }))
+    .map(dir => join(sdk, dir, "x64", "rc.exe")).find(existsSync);
+  if (!rc) throw new Error("Install the Windows SDK with the x64 resource compiler (rc.exe)");
+  const base = join(repoRoot, "target", name + "-" + version);
+  const numbers = [...numeric, 0].join(",");
+  mkdirSync(dirname(base), { recursive: true });
+  writeFileSync(base + ".rc", `1 VERSIONINFO
+FILEVERSION ${numbers}
+PRODUCTVERSION ${numbers}
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "OPPi contributors"
+      VALUE "ProductName", "OPPi"
+      VALUE "FileDescription", "${name === "oppi-shell" ? "OPPi terminal" : "OPPi local server"}"
+      VALUE "FileVersion", "${version}"
+      VALUE "ProductVersion", "${version}"
+      VALUE "OriginalFilename", "${name}.exe"
+      VALUE "InternalName", "${name}"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+`);
+  execFileSync(rc, ["/nologo", "/fo", base + ".res", base + ".rc"], { stdio: "inherit" });
+  return base + ".res";
+}
+
+for (const name of ["oppi-server", "oppi-shell"]) {
+  const args = ["rustc", "--locked", "--release", "--bin", name, "-p", name];
+  if (process.platform === "win32") {
+    args.push("--", "-C", "link-arg=" + windowsVersionResource(name, packageJson.version));
+  }
+  execFileSync("cargo", args, { cwd: repoRoot, stdio: "inherit", env: buildEnv });
+}
 
 mkdirSync(outDir, { recursive: true });
 const server = copyBinary(repoRoot, outDir, "oppi-server");

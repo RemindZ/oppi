@@ -42,6 +42,11 @@ on:
       - "scripts/plan50-*.mjs"
       - ".github/workflows/native-shell.yml"
   workflow_dispatch:
+    inputs:
+      sign_windows:
+        description: Request approval to sign the Windows release on main
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -197,3 +202,88 @@ jobs:
         run: |
           echo "native-shell matrix result was ${{ needs.native-shell.result }}"
           exit 1
+
+  windows-signing-input:
+    name: Build Windows signing input
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_windows && github.repository == 'RemindZ/oppi' && github.ref == 'refs/heads/main'
+    needs: plan50-evidence
+    runs-on: windows-latest
+    timeout-minutes: 40
+    outputs:
+      artifact: ${{ steps.unsigned.outputs.artifact-id }}
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build from the tested commit and check PE metadata
+        id: build
+        shell: pwsh
+        run: |
+          node packages/native/scripts/build-binaries.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          foreach ($exe in 'oppi-shell.exe', 'oppi-server.exe') {
+            $info = (Get-Item -LiteralPath "packages/native/bin/win32-x64/$exe").VersionInfo
+            if ($info.ProductName -cne 'OPPi' -or $info.OriginalFilename -cne $exe -or
+                $info.ProductVersion -cne $version -or $info.FileVersion -cne $version) {
+              throw "Unexpected metadata on $exe"
+            }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: unsigned
+        with:
+          name: oppi-windows-signing-input
+          path: |
+            packages/native/bin/win32-x64/oppi-shell.exe
+            packages/native/bin/win32-x64/oppi-server.exe
+            packages/native/bin/win32-x64/manifest.json
+            packages/native/bin/win32-x64/THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  sign-windows:
+    name: Sign and verify Windows packages
+    needs: windows-signing-input
+    runs-on: windows-latest
+    environment: signpath-production
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Request manual approval from SignPath Foundation
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ needs.windows-signing-input.outputs.artifact }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: packages/native/bin/win32-x64
+          parameters: |
+            version: ${{ toJSON(needs.windows-signing-input.outputs.version) }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: corepack enable
+      - run: pnpm install --ignore-scripts --frozen-lockfile
+      - name: Verify the signer and package the returned binaries
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -RequireSignPath
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oppi-windows-release
+          path: |
+            output/*.zip
+            output/SHA256SUMS.txt
+            output/npm/*.tgz
+          if-no-files-found: error
+          retention-days: 14

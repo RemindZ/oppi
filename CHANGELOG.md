@@ -4,6 +4,8 @@ OPPi follows [Semantic Versioning](https://semver.org/) for its documented comma
 
 ## Unreleased
 
+- Added product and version metadata to both Windows executables. The optional [SignPath release process](docs/windows-signing.md) verifies signatures and the contents of the portable and npm archives. [OPPi 1.0.0 remains unsigned](docs/code-signing.md).
+
 ## 1.0.0 - 2026-12-22
 
 This is the first stable release of the Rust terminal for Windows x64. It includes the features tested in RC8. Existing RC8 users can keep their settings and session history.

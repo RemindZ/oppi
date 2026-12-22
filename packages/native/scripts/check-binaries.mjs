@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, parse } from "node:path";
-import { nativeManifestIssue } from "@oppiai/cli/native-shell.mjs";
+import { nativeManifestIssue } from "../../cli/native-shell.mjs";
 
 export function checkBinaries(directory, version) {
   const problem = nativeManifestIssue(directory, version);

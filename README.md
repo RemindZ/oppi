@@ -10,6 +10,8 @@
 
 **OPPi 1.0.0 for Windows x64** includes the Rust terminal and local server. [What’s new in 1.0.0](CHANGELOG.md#100---2026-12-22)
 
+**OPPi 1.0.0 is unsigned.** We’re preparing for free Windows signing through SignPath Foundation. See our [Code signing policy](docs/code-signing.md) and [Privacy policy](docs/privacy.md).
+
 ### Install with npm
 
 With x64 Node.js 20.6 or newer, open PowerShell in a project you trust.
@@ -170,6 +172,8 @@ Both session suites start local HTTP fixtures. They exercise the real clients, s
 ### Versioning and releases
 
 OPPi uses [Semantic Versioning](https://semver.org/). Add user-visible changes to **Unreleased** in the [changelog](CHANGELOG.md). Before packaging, move those entries under a dated version heading and keep the Rust workspace, root manifest, three shipping packages and their dependency pins in sync. Tag the tested commit `vMAJOR.MINOR.PATCH`. Publish stable packages under `latest` and prereleases under `rc`, in dependency order from `@oppiai/pi-package` to `@oppiai/cli` to `@oppiai/native`.
+
+Follow the [Windows signing procedure](docs/windows-signing.md) for a SignPath release. A local `pnpm package:windows` build is unsigned.
 
 ## Report issues
 
