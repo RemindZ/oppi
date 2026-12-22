@@ -1,10 +1,32 @@
 # OPPi
 
-**1.0.0-rc.8** · A coding assistant for the terminal. Open a project, ask about the code, review proposed edits, run checks and come back to the same conversation later.
+**A Rust coding assistant for your terminal.** Plan a change, inspect a patch and pick up the same conversation tomorrow. Connect ChatGPT, GitHub Copilot or a [local model](docs/windows-portable.md#configuration-and-troubleshooting).
 
-## Try the Windows release candidate
+[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip) · [Install with npm](#install-the-rust-app) · [Screenshots](#a-session-in-pictures) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8)
 
-[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip). Extract the whole folder and keep the two executables together. Open PowerShell in the extracted folder.
+![OPPi 1.0.0-rc.8 in a Windows terminal, with project shortcuts and the GitHub Copilot status bar](docs/images/oppi-home.png)
+
+## Install the Rust app
+
+**1.0.0-rc.8 is a Windows x64 release candidate.** Pick one installation method. Both include the compiled Rust shell and local server.
+
+### With npm
+
+Use x64 Node.js 20.6 or newer. Open PowerShell in a project you trust.
+
+```powershell
+npm install --global @oppiai/native
+oppi-native --version
+oppi-native
+```
+
+`oppi-rs` is an alias for `oppi-native`. Already use `oppi`? That command still starts the Pi client. You can keep both installed.
+
+To try the Rust app without a model login, run `oppi-native --mock "hello"`. To update, run `npm install --global @oppiai/native@latest`. See [version pinning and troubleshooting](docs/cli-reference.md#install-the-rust-app-with-npm).
+
+### Portable ZIP
+
+[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip). Extract **all** files together. Open PowerShell in the extracted folder.
 
 ```powershell
 $oppi = (Resolve-Path .\oppi.exe).Path
@@ -12,22 +34,39 @@ $oppi = (Resolve-Path .\oppi.exe).Path
 & $oppi --mock "hello"
 ```
 
-The mock runs a local scripted turn. For a real session, change to a project you trust and run `& $oppi`. Follow the setup guide to connect an account, choose the defaults and review permissions. Existing profiles can run `/setup` anytime. With ChatGPT, OPPi selects a model from your account’s list. Type `/model` to change it. Start with `/permissions read-only` and try **Which files should I read first to understand how this project starts?**
+In that PowerShell window, change to your project folder and run `& $oppi`. Keep `oppi.exe` and `oppi-server.exe` together. The unsigned portable build runs without Node.js, npm or a Rust toolchain. [Windows quick start](docs/windows-portable.md)
 
-**GitHub Copilot** is available in setup. In an existing session, use `/login github-copilot`, enter the device code on GitHub and open `/model`. With both ChatGPT and Copilot saved, start the Windows app with `& $oppi --provider github-copilot`. See [provider selection](docs/cli-reference.md#github-copilot) for Pi and the headless worker.
+## Your first session
 
-The native shell and local server run without a Node.js or Rust installation. Optional integrations can require other software. See the [Windows quick start](docs/windows-portable.md) for sign-in, API endpoints, session storage and troubleshooting.
+1. Choose **ChatGPT** or **GitHub Copilot** in setup. You can skip sign-in and return with `/setup`. For Copilot, enter the device code on GitHub, then use `/model` to pick a model.
+2. Choose `/permissions read-only` to explore. The usual `auto-review` mode can approve actions automatically.
+3. Try **Where does this app start, and which test covers it?** Use `/plan` before editing, `/diff` to inspect changes and `/exit` to get a resume command.
+
+If you have both accounts saved, use `oppi-native --provider github-copilot` or `& $oppi --provider github-copilot` for the ZIP. In a running session use `/login github-copilot`. [Provider options](docs/cli-reference.md#github-copilot)
+
+## A session in pictures
+
+These screenshots show RC8 running against a sample project with local model fixtures. Select any image to enlarge it.
+
+| Choose an account with `/setup` | Search preferences with `/settings` |
+| --- | --- |
+| [![Setup with GitHub Copilot highlighted](docs/images/oppi-setup.png)](docs/images/oppi-setup.png) | [![General settings and sign-in controls](docs/images/oppi-settings.png)](docs/images/oppi-settings.png) |
+| **Review a receipt formatter** | **Inspect the patch with `/diff`** |
+| [![Example review of a currency formatter with a suggested test](docs/images/oppi-review.png)](docs/images/oppi-review.png) | [![Staged and unstaged files with additions and deletions](docs/images/oppi-diff.png)](docs/images/oppi-diff.png) |
+
+**Optional project memory.** Hindsight stores notes and Hoppi shows how they connect. Try `/memory map` in the terminal or `/memory dashboard` in the browser. [Connect a memory bank](docs/memory.md)
+
+![Hoppi's 3D memory map showing the project notes connected to a receipt design decision](docs/images/oppi-hoppi.png)
 
 ## Which command should I use?
 
-| Distribution | Command | Purpose |
+| Install | Launch | What opens |
 | --- | --- | --- |
-| Windows x64 ZIP | `oppi.exe` by path | Recommended way to evaluate the native V1 candidate. Leaves existing global commands alone. |
-| `@oppiai/native` | `oppi-native` or `oppi-rs` | Same native UI plus package management through the CLI. The archive must match your platform. |
-| `@oppiai/cli` | `oppi` | Existing Pi-based route, with the OPPi extension package. Use this for Pi extensions and Pi sessions. |
-| Native fallback | `--line` or `--no-ratatui` | Plain text or the alternate terminal renderer. |
+| `npm install -g @oppiai/native` | `oppi-native` or `oppi-rs` | Rust terminal with package management on Windows x64 |
+| [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8) | `.\oppi.exe` | Portable Rust terminal |
+| `npm install -g @oppiai/cli@rc` | `oppi` | Pi client with the matching OPPi extension package |
 
-The [GitHub release](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8) includes the Windows ZIP, npm archives and SHA-256 checksums. Native and Pi can share account settings. Each has its own conversation history.
+The Pi release candidate uses the `rc` tag. The default Pi channel remains on the stable line. Native and Pi can share account settings. Each has its own conversation history. Use `--line` for plain text or `--no-ratatui` for the alternate native renderer.
 
 ## Inside the native shell
 

@@ -1,8 +1,25 @@
 # @oppiai/native
 
-The `oppi-native` and `oppi-rs` commands launch OPPi’s Rust terminal and local server. The separate `@oppiai/cli` package owns the Pi-based `oppi` command.
+The `oppi-native` and `oppi-rs` commands launch OPPi’s Rust terminal and local server. **1.0.0-rc.8 is a Windows x64 release candidate.** The package includes both compiled executables.
 
-[Download the portable Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip) for the native app without Node.js. The [release page](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8) also has npm archives and checksums. See the [installation guide](https://github.com/RemindZ/oppi/blob/v1.0.0-rc.8/docs/cli-reference.md) to try the packages in a separate directory.
+## Install on Windows x64
+
+Use x64 Node.js 20.6 or newer. Open PowerShell in a project you trust.
+
+```powershell
+npm install --global @oppiai/native
+oppi-native --version
+oppi-native --mock "hello"
+oppi-native
+```
+
+The mock runs a local test without using your model account. The last command opens setup. Choose ChatGPT or GitHub Copilot and run `/model` to select a model. With two accounts saved, start with `oppi-native --provider github-copilot` for Copilot.
+
+![OPPi's Rust terminal showing shortcuts for a sample project](https://raw.githubusercontent.com/RemindZ/oppi/v1.0.0-rc.8/docs/images/oppi-home.png)
+
+Update with `npm install --global @oppiai/native@latest`. The separate [Pi client](https://www.npmjs.com/package/@oppiai/cli) owns the `oppi` command. Both can stay installed.
+
+[Download the portable Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip) to run without Node.js. See [screenshots](https://github.com/RemindZ/oppi/tree/v1.0.0-rc.8#a-session-in-pictures), [checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8) and [installation help](https://github.com/RemindZ/oppi/blob/v1.0.0-rc.8/docs/cli-reference.md#install-the-rust-app-with-npm).
 
 ## Commands
 

@@ -2,6 +2,12 @@
 
 Extract the entire ZIP. Keep `oppi.exe` and `oppi-server.exe` together. You can move the folder anywhere. The two programs run the terminal and the local session server. The portable core needs no Node.js, Rust, npm or administrator install.
 
+## Choose a launcher
+
+**Portable ZIP** · [Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip) and follow the steps below. [Screenshots](https://github.com/RemindZ/oppi/tree/v1.0.0-rc.8#a-session-in-pictures) · [SHA-256 checksums](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8)
+
+**npm** · With x64 Node.js 20.6 or newer, run `npm install --global @oppiai/native`, then open a trusted project and run `oppi-native`. You can also use `oppi-rs`. For this guide, use `$oppi = (Get-Command oppi-native.cmd).Source` in place of the ZIP’s `Resolve-Path` line. The separate `oppi` command runs Pi.
+
 ## First session
 
 Open PowerShell in the folder containing the extracted files. This command checks the local shell and server with a scripted response. It uses no model account.

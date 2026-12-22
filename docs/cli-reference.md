@@ -2,6 +2,27 @@
 
 `@oppiai/cli` provides the Pi-based `oppi` command, package management and native runtime diagnostics. For the standalone Windows build, see the [portable guide](windows-portable.md). Use a trusted project and inspect plugins before enabling them. Pi extensions run code with the permissions of your user account.
 
+## Install the Rust app with npm
+
+RC8 bundles the Rust terminal and server for **Windows x64**. Use x64 Node.js 20.6 or newer. Run the following in a trusted project in PowerShell.
+
+```powershell
+npm install --global @oppiai/native
+oppi-native --version
+oppi-native doctor --json
+oppi-native --mock "hello"
+oppi-native
+```
+
+The mock uses a local scripted response. The final command opens setup. Choose an account or skip ahead. Type `/settings` to search preferences and `/help` for shortcuts.
+
+- **Update** with `npm install --global @oppiai/native@latest`. To pin this build, use `npm install --global @oppiai/native@1.0.0-rc.8`.
+- **Remove the npm launcher** with `npm uninstall --global @oppiai/native`. This leaves your OPPi sessions and preferences in place.
+- **If a command is missing**, open a fresh PowerShell window. Run `npm prefix -g` and check that directory is on your PATH. If PowerShell blocks a script shim, try `oppi-native.cmd --version`.
+- **If npm reports an unsupported platform**, run `node -p "process.platform + ' ' + process.arch"`. This package expects `win32 x64`. On x64 Windows you can also use the [portable ZIP](windows-portable.md).
+
+`oppi-rs` and `oppi-native` start the same Rust client. The separate `oppi` command starts Pi. Install the matching Pi candidate with `npm install --global @oppiai/cli@rc` only if you want that client. The CLI pulls in `@oppiai/pi-package` automatically.
+
 ## Test the RC packages without changing your global installation
 
 Download the three `.tgz` files from the [release page](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8) into `output/npm`, or build them with `pnpm package:windows` from the repository root. This example installs all three local release packages into a separate directory. npm downloads upstream dependencies.
@@ -110,7 +131,7 @@ In the Windows app or Pi, run `/login github-copilot` and enter the device code 
 | Interface | Start with Copilot |
 | --- | --- |
 | Portable Windows | `.\oppi.exe --provider github-copilot` |
-| Native npm | `oppi tui --provider github-copilot` |
+| Native npm | `oppi-native --provider github-copilot` |
 | Pi | `oppi --provider github-copilot` |
 | Headless worker | `oppi runtime-worker "Explain the tests" --provider github-copilot --no-memory` |
 
@@ -121,6 +142,8 @@ The native client and worker read the `github-copilot` OAuth entry in the OPPi a
 ## Native runtime
 
 The native shell runs `oppi-server` over standard input and output. It owns its own threads, tools, approvals and provider requests. Pi can mirror turns to this runtime when a local server is available. Use `oppi doctor` to check availability. The [JSON-RPC reference](runtime-jsonrpc.md) lists the protocol, authentication options and error codes.
+
+The following commands use the Pi CLI bridge with a native runtime available. With the Rust npm package alone, start with `oppi-native` or run `oppi-native smoke --mock --json`.
 
 ```sh
 oppi tui

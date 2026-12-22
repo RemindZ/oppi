@@ -1,10 +1,22 @@
 # @oppiai/cli
 
-The `oppi` command starts Pi with the OPPi extensions, settings and plugins. The `@oppiai/native` package provides `oppi-native` and `oppi-rs` for the native Rust interface. Use `oppi tui` when you have both installed.
+The `oppi` command starts Pi with the OPPi extensions, settings and plugins. To install the Pi release candidate, use `npm install --global @oppiai/cli@rc` and run `oppi`.
 
-## Run locally
+## Rust terminal on Windows x64
+
+With x64 Node.js 20.6 or newer, install [@oppiai/native](https://www.npmjs.com/package/@oppiai/native) separately. It includes the Rust terminal and local server.
+
+```powershell
+npm install --global @oppiai/native
+oppi-native --mock "hello"
+oppi-native
+```
+
+`oppi-rs` is an alias for `oppi-native`. Both clients can stay installed.
 
 [Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip) for the native interface. The [CLI reference](https://github.com/RemindZ/oppi/blob/v1.0.0-rc.8/docs/cli-reference.md) explains how to try the matching npm archives in a separate directory.
+
+## Run locally
 
 To build from source, use a current Node.js LTS and pnpm.
 

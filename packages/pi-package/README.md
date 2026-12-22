@@ -1,11 +1,11 @@
 # @oppiai/pi-package
 
-OPPi's Pi package: extensions, skills, prompts, and themes that make stock Pi feel like OPPi.
+This package supplies extensions, skills, prompts and themes for Pi. To use the **Rust terminal on Windows x64**, install [@oppiai/native](https://www.npmjs.com/package/@oppiai/native) with `npm install --global @oppiai/native` and run `oppi-native`.
 
-Most users should install the CLI instead:
+For the Pi client, the matching release candidate includes this package automatically.
 
 ```bash
-npm install -g @oppiai/cli
+npm install -g @oppiai/cli@rc
 oppi doctor
 oppi
 ```
