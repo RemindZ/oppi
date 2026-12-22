@@ -12,7 +12,7 @@ This is the maintainer procedure for the [code signing policy](code-signing.md).
 ## Release
 
 1. Review the commit, package versions, dated changelog entry and dependency locks on `main`. Check the Windows SDK includes the x64 resource compiler. Run `pnpm package:windows` locally for an unsigned rehearsal. This does not request signing.
-2. On GitHub, open **Actions → Native shell validation → Run workflow** on `main` and select **Request approval to sign the Windows release on main**. Normal pushes and pull requests cannot request signatures.
+2. On GitHub, open **Actions → [Sign Windows release](https://github.com/RemindZ/oppi/actions/workflows/windows-signing.yml) → Run workflow** on `main` and select **Request approval to sign the Windows release on main**. Normal pushes and pull requests cannot request signatures.
 3. Wait for validation. A fresh Windows runner builds the two executables with Cargo’s locked dependency graph and checks their product, filename and version resources. The following job sends the GitHub artifact ID to SignPath. Its submitter token is limited to that step.
 4. In SignPath, confirm the origin, commit, version, workflow and two files before approving. The job waits up to one hour. Rejection, timeout or a missing signature stops the release. Never substitute the unsigned input.
 5. Download `oppi-windows-release` from the successful run. Check the sums and both signatures. The packager compares the returned signed executables byte for byte with both distribution archives. It does not publish to GitHub Releases or npm.
