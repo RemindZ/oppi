@@ -36,7 +36,9 @@ writeFileSync(defaultTestPlanPath, [
   "",
 ].join("\n"), "utf8");
 process.env.OPPI_PLAN50_PLAN_PATH = process.env.OPPI_PLAN50_PLAN_PATH || defaultTestPlanPath;
-process.env.OPPI_PLAN50_TEST_SANDBOX_READY = process.env.OPPI_PLAN50_TEST_SANDBOX_READY || "0";
+process.env.OPPI_PLAN50_TEST_SANDBOX_READY = "0";
+process.env.OPPI_PLAN50_TEST_GITHUB_AUTH = "0";
+process.env.OPPI_PLAN50_TEST_UNIX_RUNNER_AVAILABLE = process.platform === "win32" ? "0" : "1";
 process.env.OPPI_OPENAI_API_KEY = process.env.OPPI_OPENAI_API_KEY || "plan50-test-provider-key";
 
 function spawnSync(command, args, options = {}) {
@@ -227,7 +229,7 @@ test("plan50 audit separates implemented Windows background adapter from host se
   assert.equal(payload.closeoutChecklist.recommendedRouteId, "multi-os-ci-artifacts");
   assert.equal(localRoute.approvalPhrase, "approve Windows sandbox setup for Plan 50");
   assert.equal(ciRoute.approvalPhrase, "approve Plan 50 CI evidence route");
-  assert.equal(ciRoute.reviewDocument, ".oppi-plans/50-ci-evidence-publish-set-review.md");
+  assert.equal(ciRoute.reviewDocument, ".oppi-plans/completed/done_50-ci-evidence-publish-set-review.md");
   assert.equal(localRoute.requiresElevation, true);
   assert.equal(localRoute.hostMutation, true);
   assert.equal(ciRoute.requiresNetwork, true);
@@ -283,7 +285,7 @@ test("plan50 audit separates implemented Windows background adapter from host se
   assert.equal(ciApproval?.remoteMutation, true);
   assert.equal(ciRoute.githubAuthMutation, true);
   assert.equal(ciApproval?.githubAuthMutation, true);
-  assert.equal(ciApproval?.reviewDocument, ".oppi-plans/50-ci-evidence-publish-set-review.md");
+  assert.equal(ciApproval?.reviewDocument, ".oppi-plans/completed/done_50-ci-evidence-publish-set-review.md");
   assert.deepEqual(ciRoute.approvalGatedSteps, [
     "Review the curated Plan 50 publish set.",
     "Stage only the curated Plan 50 publish set.",
@@ -464,7 +466,7 @@ test("plan50 audit separates implemented Windows background adapter from host se
         && action.curatedPaths?.includes("pnpm-lock.yaml")
         && action.curatedPaths?.includes("pnpm-workspace.yaml")
         && action.command === payload.ciEvidenceInputs?.statusCommand
-        && action.reviewDocument === ".oppi-plans/50-ci-evidence-publish-set-review.md"
+        && action.reviewDocument === ".oppi-plans/completed/done_50-ci-evidence-publish-set-review.md"
     ),
     JSON.stringify(payload.nextActions, null, 2),
   );
@@ -1398,7 +1400,7 @@ test("plan50 audit rejects evidence manifest before producer steps", () => {
   const workflowPath = join(dir, "native-shell.yml");
   const writeStep = "      - name: Write Plan 50 evidence manifest\n        if: always()\n        shell: bash\n        env:\n          MATRIX_OS: ${{ matrix.os }}\n        run: |\n          node scripts/plan50-write-evidence-manifest.mjs --evidence-dir plan50-evidence\n";
   const uploadStep = "      - name: Upload Plan 50 native shell evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          name: plan50-native-shell-evidence-${{ matrix.os }}\n          path: plan50-evidence/**\n          if-no-files-found: error\n          retention-days: 14\n";
-  const marker = "      - name: Test native Rust workspace\n        run: cargo test --workspace\n";
+  const marker = "      - name: Test native Rust workspace\n        run: cargo test --workspace --locked\n";
   const originalWorkflow = readFileSync(realWorkflowPath, "utf8");
   assert.ok(originalWorkflow.includes(`${writeStep}${uploadStep}`), "expected manifest write before upload in workflow fixture");
   assert.ok(originalWorkflow.includes(marker), "expected native Rust test marker in workflow fixture");
@@ -1961,8 +1963,8 @@ test("plan50 audit rejects Rust toolchain setup after native build", () => {
   const workflow = readFileSync(realWorkflowPath, "utf8")
     .replace(rustToolchainStep, "")
     .replace(
-      "      - name: Build native shell and server\n        run: cargo build -p oppi-server -p oppi-shell\n",
-      "      - name: Build native shell and server\n        run: cargo build -p oppi-server -p oppi-shell\n" + rustToolchainStep,
+      "      - name: Build native shell and server\n        run: cargo build --locked -p oppi-server -p oppi-shell\n",
+      "      - name: Build native shell and server\n        run: cargo build --locked -p oppi-server -p oppi-shell\n" + rustToolchainStep,
     );
   writeFileSync(workflowPath, workflow, "utf8");
 
@@ -2088,7 +2090,7 @@ test("plan50 audit rejects missing native binary build step", () => {
   const workflowPath = join(dir, "native-shell.yml");
   const workflow = readFileSync(realWorkflowPath, "utf8")
     .replace(
-      "      - name: Build native shell and server\n        run: cargo build -p oppi-server -p oppi-shell\n",
+      "      - name: Build native shell and server\n        run: cargo build --locked -p oppi-server -p oppi-shell\n",
       "",
     );
   writeFileSync(workflowPath, workflow, "utf8");
@@ -2110,7 +2112,7 @@ test("plan50 audit rejects missing native binary build step", () => {
 test("plan50 audit rejects native binary build after evidence producers", () => {
   const dir = mkdtempSync(join(tmpdir(), "oppi-plan50-workflow-"));
   const workflowPath = join(dir, "native-shell.yml");
-  const buildStep = "      - name: Build native shell and server\n        run: cargo build -p oppi-server -p oppi-shell\n";
+  const buildStep = "      - name: Build native shell and server\n        run: cargo build --locked -p oppi-server -p oppi-shell\n";
   const workflow = readFileSync(realWorkflowPath, "utf8")
     .replace(buildStep, "")
     .replace(
@@ -2800,14 +2802,11 @@ test("plan50 audit rejects missing embedded prompt asset path filters", () => {
   const dir = mkdtempSync(join(tmpdir(), "oppi-plan50-workflow-"));
   const workflowPath = join(dir, "native-shell.yml");
   const workflow = readFileSync(realWorkflowPath, "utf8")
-    .replaceAll('      - "packages/pi-package/skills/graphify/**"\n', "")
-    .replaceAll('      - "systemprompts/goals/**"\n', "")
-    .replaceAll('      - "systemprompts/main/oppi-feature-routing-system-append.md"\n', "")
-    .replaceAll('      - "systemprompts/experiments/promptname_a/oppi-feature-routing-system-append.md"\n', "")
-    .replaceAll('      - "systemprompts/experiments/promptname_b/oppi-feature-routing-system-append.md"\n', "")
+    .replaceAll('      - "packages/pi-package/**"\n', "")
+    .replaceAll('      - "systemprompts/**"\n', "")
     .replace(
       "    timeout-minutes: 20",
-      "    timeout-minutes: 20\n    env:\n      PLAN50_UNUSED_PATH_FILTER: systemprompts/goals/**\n      PLAN50_UNUSED_GRAPHIFY_FILTER: packages/pi-package/skills/graphify/**\n      PLAN50_UNUSED_ROUTING_FILTER: systemprompts/main/oppi-feature-routing-system-append.md",
+      "    timeout-minutes: 20\n    env:\n      PLAN50_UNUSED_PATH_FILTER: systemprompts/**\n      PLAN50_UNUSED_GRAPHIFY_FILTER: packages/pi-package/**\n      PLAN50_UNUSED_ROUTING_FILTER: systemprompts/main/oppi-feature-routing-system-append.md",
     );
   writeFileSync(workflowPath, workflow, "utf8");
 
@@ -2853,67 +2852,11 @@ test("plan50 audit rejects path filter strings outside path list items", () => {
 test("plan50 audit rejects path filters outside the top-level on block", () => {
   const dir = mkdtempSync(join(tmpdir(), "oppi-plan50-workflow-"));
   const workflowPath = join(dir, "native-shell.yml");
-  const triggerPaths = [
-    '      - "Cargo.toml"',
-    '      - "Cargo.lock"',
-    '      - "crates/**"',
-    '      - "package.json"',
-    '      - "pnpm-lock.yaml"',
-    '      - "pnpm-workspace.yaml"',
-    '      - "packages/cli/**"',
-    '      - "packages/native/**"',
-    '      - "packages/natives/**"',
-    '      - "packages/pi-package/skills/graphify/**"',
-    '      - "systemprompts/goals/**"',
-    '      - "systemprompts/main/oppi-feature-routing-system-append.md"',
-    '      - "systemprompts/experiments/promptname_a/oppi-feature-routing-system-append.md"',
-    '      - "systemprompts/experiments/promptname_b/oppi-feature-routing-system-append.md"',
-    '      - "scripts/plan50-*.mjs"',
-    '      - ".github/workflows/native-shell.yml"',
-  ].join("\n");
-  const fakeTriggerPaths = [
-    '    - "Cargo.toml"',
-    '    - "Cargo.lock"',
-    '    - "crates/**"',
-    '    - "package.json"',
-    '    - "pnpm-lock.yaml"',
-    '    - "pnpm-workspace.yaml"',
-    '    - "packages/cli/**"',
-    '    - "packages/native/**"',
-    '    - "packages/natives/**"',
-    '    - "packages/pi-package/skills/graphify/**"',
-    '    - "systemprompts/goals/**"',
-    '    - "systemprompts/main/oppi-feature-routing-system-append.md"',
-    '    - "systemprompts/experiments/promptname_a/oppi-feature-routing-system-append.md"',
-    '    - "systemprompts/experiments/promptname_b/oppi-feature-routing-system-append.md"',
-    '    - "scripts/plan50-*.mjs"',
-    '    - ".github/workflows/native-shell.yml"',
-  ].join("\n");
   const originalWorkflow = readFileSync(realWorkflowPath, "utf8");
-  const workflow = originalWorkflow
-    .replace(
-      `on:
-  push:
-    paths:
-${triggerPaths}
-  pull_request:
-    paths:
-${triggerPaths}
-  workflow_dispatch:
-
-permissions:`,
-      `on:
-  workflow_dispatch:
-
-push:
-  paths:
-${fakeTriggerPaths}
-pull_request:
-  paths:
-${fakeTriggerPaths}
-
-permissions:`,
-    );
+  const workflow = originalWorkflow.replace(
+    /^on:\n(  push:\n[\s\S]*?  pull_request:\n[\s\S]*?)  workflow_dispatch:\n/m,
+    (_, triggers) => "on:\n  workflow_dispatch:\n\n" + triggers.replace(/^  /gm, ""),
+  );
   assert.notEqual(workflow, originalWorkflow, "expected workflow fixture to move trigger path blocks");
   writeFileSync(workflowPath, workflow, "utf8");
 
@@ -3870,7 +3813,7 @@ test("plan50 audit summary prints concise closeout routes", () => {
   assert.match(result.stdout, /CI artifact route: review\/stage\/test\/commit the curated Plan 50 set, fix gh auth, push, run the workflow, download artifacts, verify, then apply evidence\./);
   assert.doesNotMatch(result.stdout, /CI artifact route: review\/stage\/test\/commit\/push the curated Plan 50 set, fix gh auth/);
   assert.match(result.stdout, /CI artifact route[\s\S]*recommended: yes/);
-  assert.match(result.stdout, /review doc: \.oppi-plans\/50-ci-evidence-publish-set-review\.md/);
+  assert.match(result.stdout, /review doc: \.oppi-plans\/completed\/done_50-ci-evidence-publish-set-review\.md/);
   assert.match(result.stdout, /requires network: yes/);
   assert.match(result.stdout, /requires GitHub auth: yes/);
   assert.match(result.stdout, /requires commit\/push: yes/);
@@ -3898,7 +3841,7 @@ test("plan50 audit summary prints concise closeout routes", () => {
     assert.doesNotMatch(result.stdout, /windows-sandbox-setup-explicit-approval/);
   }
   assert.match(result.stdout, /publish-ci-evidence-inputs \[review only, no remote mutation\]: git status --short/);
-  assert.match(result.stdout, /publish-ci-evidence-inputs[\s\S]*review doc: \.oppi-plans\/50-ci-evidence-publish-set-review\.md/);
+  assert.match(result.stdout, /publish-ci-evidence-inputs[\s\S]*review doc: \.oppi-plans\/completed\/done_50-ci-evidence-publish-set-review\.md/);
   assert.match(result.stdout, /publish-ci-evidence-inputs[\s\S]*warning: dirty sensitive paths outside curated Plan 50 publish set: \.github\/workflows\/sandbox\.yml/);
   assert.match(result.stdout, /publish-ci-evidence-inputs[\s\S]*warning: worktree has 2 dirty path\(s\) outside the curated Plan 50 publish set; use the exact stage command, not git add -A\./);
   assert.match(result.stdout, /stage-ci-evidence-inputs \[approval required, mutates local repo, no remote mutation\]: git add --/);
@@ -3968,7 +3911,7 @@ test("plan50 audit approval view prints only approval options", () => {
   assert.match(result.stdout, /requires commit\/push: yes/);
   assert.match(result.stdout, /mutates local repo: yes/);
   assert.match(result.stdout, /mutates remote: yes/);
-  assert.match(result.stdout, /review doc: \.oppi-plans\/50-ci-evidence-publish-set-review\.md/);
+  assert.match(result.stdout, /review doc: \.oppi-plans\/completed\/done_50-ci-evidence-publish-set-review\.md/);
   assert.match(result.stdout, /warning: dirty sensitive paths outside curated Plan 50 publish set: \.github\/workflows\/sandbox\.yml/);
   assert.match(result.stdout, /warning: worktree has 2 dirty path\(s\) outside the curated Plan 50 publish set; use the exact stage command, not git add -A\./);
   assert.match(result.stdout, /gated step: Review the curated Plan 50 publish set\./);

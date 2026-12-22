@@ -1,6 +1,6 @@
 {
   "name": "@oppiai/cli",
-  "version": "0.2.11",
+  "version": "1.0.0-rc.8",
   "type": "module",
   "description": "OPPi CLI wrapper around Pi with OPPi defaults, diagnostics, and memory helpers.",
   "license": "MIT",
@@ -25,6 +25,8 @@
   },
   "files": [
     "dist",
+    "native-shell.mjs",
+    "native-shell.d.mts",
     "!dist/*.test.js",
     "!dist/*.test.js.map",
     "!dist/*.test.d.ts",
@@ -46,7 +48,7 @@
   },
   "dependencies": {
     "@mariozechner/pi-coding-agent": "^0.70.6",
-    "@oppiai/pi-package": "workspace:^0.2.11"
+    "@oppiai/pi-package": "workspace:1.0.0-rc.8"
   },
   "optionalDependencies": {
     "@oppiai/natives": "workspace:^0.2.9"

@@ -2,23 +2,29 @@
 mod frames;
 mod layout;
 mod model;
+mod overlay;
+pub(crate) mod panels;
+use overlay::render_settings_overlay;
+mod home;
+mod intro;
+mod markdown;
 #[cfg(test)]
 mod snapshots;
 #[cfg(test)]
 mod terminal;
-#[cfg(test)]
+use unicode_segmentation::UnicodeSegmentation;
 mod theme;
 #[cfg(test)]
 mod widgets;
 
 use super::*;
 use ratatui::{
-    Terminal,
+    Terminal, TerminalOptions, Viewport,
     backend::{CrosstermBackend, TestBackend},
     layout::Rect,
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph},
 };
 use std::io::Stdout;
 use unicode_width::UnicodeWidthStr;
@@ -26,14 +32,18 @@ use unicode_width::UnicodeWidthStr;
 struct RatatuiTerminalGuard;
 
 impl RatatuiTerminalGuard {
-    fn enter() -> Result<Self, String> {
+    fn enter(show_hardware_cursor: bool) -> Result<Self, String> {
         crossterm::terminal::enable_raw_mode()
             .map_err(|error| format!("enable ratatui terminal mode: {error}"))?;
-        print!("\x1b[?25l");
+        let guard = Self;
+        print!(
+            "\x1b[?1049h\x1b[?2004h{}",
+            terminal_cursor_setup_sequence(show_hardware_cursor)
+        );
         io::stdout()
             .flush()
             .map_err(|error| format!("flush ratatui terminal setup: {error}"))?;
-        Ok(Self)
+        Ok(guard)
     }
 }
 
@@ -46,7 +56,7 @@ impl Drop for RatatuiTerminalGuard {
 }
 
 fn terminal_cleanup_sequence() -> &'static str {
-    "\x1b[?2026l\x1b[0m\x1b[?25h\r\x1b[2K\x1b[J\r\n"
+    "\x1b[?2026l\x1b[?2004l\x1b[0m\x1b[?25h\r\x1b[2K\x1b[J\x1b[?1049l\r\n"
 }
 
 fn clear_ratatui_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result<(), String> {
@@ -69,10 +79,10 @@ const BODY_PADDING_Y: u16 = 0;
 const TRANSCRIPT_GUTTER_WIDTH: usize = 2;
 const TRANSCRIPT_LABEL_WIDTH: usize = 8;
 const TRANSCRIPT_PREFIX_WIDTH: usize = TRANSCRIPT_GUTTER_WIDTH + 1 + TRANSCRIPT_LABEL_WIDTH + 1;
-const SPINNER_FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
-const FOOTER_SESSION_BAR: &str = "▮▮▮▯▯";
-const FOOTER_WEEK_BAR: &str = "▮▯▯▯▯";
-const FOOTER_CONTEXT_BAR: &str = "▮▮▯▯▯";
+const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const FOOTER_BAR_WIDTH: usize = 5;
+const FOOTER_FILLED_BAR: char = '▮';
+const FOOTER_EMPTY_BAR: char = '▯';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RatatuiFrameMode {
@@ -156,11 +166,69 @@ pub(super) struct RatatuiThemeTokens {
 impl RatatuiThemeTokens {
     fn for_name(name: &str) -> Self {
         match name {
-            "light" => Self::light(),
+            "light" | "oppi-cyan-light" => Self::light(),
             "plain" => Self::plain(),
             "dark" => Self::dark(),
             _ => Self::dark(),
         }
+    }
+
+    fn from_pi_theme_values(
+        colors: &serde_json::Value,
+        export: Option<&serde_json::Value>,
+        fallback: theme::ThemeVariant,
+    ) -> Result<Self, String> {
+        let base = match fallback {
+            theme::ThemeVariant::Dark => Self::dark(),
+            theme::ThemeVariant::Light => Self::light(),
+            theme::ThemeVariant::Plain => Self::plain(),
+        };
+        let bg_value = export
+            .and_then(|value| value.get("pageBg"))
+            .or_else(|| colors.get("userMessageBg"))
+            .ok_or_else(|| "theme is missing export.pageBg or userMessageBg".to_string())?;
+        Ok(Self {
+            accent: pi_theme_color(colors, "accent", base.accent)?,
+            accent_soft: pi_theme_color_any(
+                colors,
+                &["borderAccent", "customMessageLabel"],
+                base.accent_soft,
+            )?,
+            accent_dim: pi_theme_color(colors, "border", base.accent_dim)?,
+            fg: pi_theme_color(colors, "text", base.fg)?,
+            fg_muted: pi_theme_color(colors, "muted", base.fg_muted)?,
+            fg_dim: pi_theme_color(colors, "dim", base.fg_dim)?,
+            bg: pi_color_value(bg_value, base.bg, "export.pageBg")?,
+            border_muted: pi_theme_color(colors, "borderMuted", base.border_muted)?,
+            yellow: pi_theme_color(colors, "warning", base.yellow)?,
+            green: pi_theme_color(colors, "success", base.green)?,
+            red: pi_theme_color(colors, "error", base.red)?,
+            blue: pi_theme_color(colors, "mdLink", base.blue)?,
+            orange: pi_theme_color(colors, "bashMode", base.orange)?,
+            purple: pi_theme_color(colors, "syntaxNumber", base.purple)?,
+            bg_selected: pi_theme_color(colors, "selectedBg", base.bg_selected)?,
+            bg_user_msg: pi_theme_color(colors, "userMessageBg", base.bg_user_msg)?,
+            bg_custom_msg: pi_theme_color(colors, "customMessageBg", base.bg_custom_msg)?,
+            bg_tool_pending: pi_theme_color(colors, "toolPendingBg", base.bg_tool_pending)?,
+            bg_tool_success: pi_theme_color(colors, "toolSuccessBg", base.bg_tool_success)?,
+            bg_tool_error: pi_theme_color(colors, "toolErrorBg", base.bg_tool_error)?,
+            bg_perm_review: pi_theme_color_optional(
+                colors,
+                "permissionAutoReviewingBg",
+                base.bg_perm_review,
+            )?,
+            bg_perm_approved: pi_theme_color_optional(
+                colors,
+                "permissionAutoApprovedBg",
+                base.bg_perm_approved,
+            )?,
+            bg_perm_denied: pi_theme_color_optional(
+                colors,
+                "permissionAutoDeniedBg",
+                base.bg_perm_denied,
+            )?,
+            plain: false,
+        })
     }
 
     fn dark() -> Self {
@@ -202,10 +270,10 @@ impl RatatuiThemeTokens {
             fg_dim: rgb(0x7c, 0x8c, 0x96),
             bg: rgb(0xf8, 0xfb, 0xf8),
             border_muted: rgb(0xc7, 0xd8, 0xdf),
-            yellow: rgb(0xa6, 0x6a, 0x00),
-            green: rgb(0x2e, 0x7d, 0x32),
+            yellow: rgb(0x87, 0x51, 0x00),
+            green: rgb(0x22, 0x66, 0x30),
             red: rgb(0xc6, 0x28, 0x28),
-            blue: rgb(0x32, 0x67, 0xc9),
+            blue: rgb(0x2c, 0x56, 0xa7),
             orange: rgb(0xd0, 0x6a, 0x00),
             purple: rgb(0x7b, 0x3d, 0xb8),
             bg_selected: rgb(0xd7, 0xf4, 0xf8),
@@ -267,35 +335,147 @@ impl RatatuiThemeTokens {
     }
 }
 
+fn ratatui_theme_tokens_for_shell(
+    theme_name: &str,
+    loaded_theme: Option<&LoadedShellTheme>,
+) -> RatatuiThemeTokens {
+    if let Some(loaded) = loaded_theme {
+        return RatatuiThemeTokens::from_pi_theme_values(
+            &loaded.colors,
+            loaded.export.as_ref(),
+            fallback_variant_for_theme_name(theme_name),
+        )
+        .unwrap_or_else(|_| RatatuiThemeTokens::for_name(theme_name));
+    }
+    RatatuiThemeTokens::for_name(theme_name)
+}
+
+fn fallback_variant_for_theme_name(theme_name: &str) -> theme::ThemeVariant {
+    match theme_name {
+        "light" | "oppi-cyan-light" => theme::ThemeVariant::Light,
+        "plain" => theme::ThemeVariant::Plain,
+        _ => theme::ThemeVariant::Dark,
+    }
+}
+
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::Rgb(r, g, b)
+}
+
+fn pi_theme_color(
+    colors: &serde_json::Value,
+    token: &str,
+    fallback: Color,
+) -> Result<Color, String> {
+    let value = colors
+        .get(token)
+        .ok_or_else(|| format!("theme is missing color token `{token}`"))?;
+    pi_color_value(value, fallback, token)
+}
+
+fn pi_theme_color_optional(
+    colors: &serde_json::Value,
+    token: &str,
+    fallback: Color,
+) -> Result<Color, String> {
+    match colors.get(token) {
+        Some(value) => pi_color_value(value, fallback, token),
+        None => Ok(fallback),
+    }
+}
+
+fn pi_theme_color_any(
+    colors: &serde_json::Value,
+    tokens: &[&str],
+    fallback: Color,
+) -> Result<Color, String> {
+    for token in tokens {
+        if let Some(value) = colors.get(*token) {
+            return pi_color_value(value, fallback, token);
+        }
+    }
+    Err(format!(
+        "theme is missing color token `{}`",
+        tokens.join("` or `")
+    ))
+}
+
+fn pi_color_value(
+    value: &serde_json::Value,
+    fallback: Color,
+    token: &str,
+) -> Result<Color, String> {
+    if let Some(number) = value.as_u64() {
+        if number <= 255 {
+            return Ok(Color::Indexed(number as u8));
+        }
+        return Err(format!(
+            "theme color `{token}` index {number} is outside 0-255"
+        ));
+    }
+    let Some(raw) = value.as_str() else {
+        return Err(format!("theme color `{token}` is not representable"));
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(fallback);
+    }
+    let Some(hex) = trimmed.strip_prefix('#') else {
+        return Err(format!(
+            "theme color `{token}` must be resolved before mapping"
+        ));
+    };
+    if hex.len() != 6 || !hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err(format!("theme color `{token}` is not a 6-digit hex value"));
+    }
+    let red = u8::from_str_radix(&hex[0..2], 16)
+        .map_err(|_| format!("theme color `{token}` has invalid red channel"))?;
+    let green = u8::from_str_radix(&hex[2..4], 16)
+        .map_err(|_| format!("theme color `{token}` has invalid green channel"))?;
+    let blue = u8::from_str_radix(&hex[4..6], 16)
+        .map_err(|_| format!("theme color `{token}` has invalid blue channel"))?;
+    Ok(rgb(red, green, blue))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RatatuiViewModel {
     pub provider: String,
     pub model: String,
+    pub effort: Option<String>,
+    pub fast: bool,
     pub permission: String,
     pub status: String,
     pub thread_id: String,
+    home: Option<home::Home>,
+    project: Option<String>,
+    session_name: Option<String>,
+    plan: Option<&'static str>,
     pub goal: Option<String>,
     pub todo_completed: usize,
     pub todo_total: usize,
     pub spinner_index: usize,
     pub theme: RatatuiThemeTokens,
     pub transcript: Vec<RatatuiTranscriptRow>,
+    pub scroll_offset: usize,
+    pub streaming: bool,
     pub transcript_metadata: Vec<RatatuiTranscriptMetadata>,
     pub dock_label: String,
     pub editor_placeholder: String,
     pub editor_is_placeholder: bool,
+    pub editor_cursor: Option<usize>,
+    pub hardware_cursor: bool,
+    pub editor_padding_x: usize,
     pub footer_left: String,
     pub footer_hotkeys: String,
     pub slash_items: Vec<SlashPaletteItem>,
+    pub slash_max_visible: usize,
     pub slash_selected: usize,
     pub overlay_title: String,
     pub overlay_items: Vec<RatatuiOverlayItem>,
     pub settings_selected: usize,
+    pub settings_filter: String,
     pub question_selected: usize,
+    pub question_prompt: Option<String>,
     pub pending_answers: Vec<String>,
     pub approval_items: Vec<String>,
     pub background_items: Vec<String>,
@@ -456,7 +636,17 @@ pub(super) fn ratatui_view_model(
     session: &ShellSession,
     provider: &ProviderConfig,
 ) -> RatatuiViewModel {
-    ratatui_view_model_for_editor(session, provider, "/", 0)
+    let mut view = ratatui_view_model_for_editor(session, provider, "/", 0, 100);
+    view.overlay_items = tui::NativeTuiState::settings_preview(session, provider)
+        .items
+        .into_iter()
+        .map(|item| RatatuiOverlayItem {
+            label: item.label,
+            value: item.value,
+            detail: item.detail,
+        })
+        .collect();
+    view
 }
 
 fn ratatui_view_model_for_editor(
@@ -464,16 +654,20 @@ fn ratatui_view_model_for_editor(
     provider: &ProviderConfig,
     editor_buffer: &str,
     slash_selected: usize,
+    history_limit: usize,
 ) -> RatatuiViewModel {
-    let model = session
-        .selected_model
-        .as_deref()
-        .or(current_provider_model(provider))
-        .unwrap_or("mock-scripted")
-        .to_string();
-    let transcript = live_transcript_rows(session);
-    // Live rendering must not synthesize design-fixture rows. Empty sessions stay
-    // visually quiet until real protocol events arrive.
+    let active = session.model_for_display(provider);
+    let provider_id = active.provider.as_str();
+    let model = active.id.as_str();
+    let mut transcript = live_transcript_rows(session, history_limit);
+    let streaming = !session.ui.streaming_text.is_empty();
+    if streaming {
+        transcript.push(RatatuiTranscriptRow {
+            kind: RatatuiRowKind::Assistant,
+            label: "oppi".to_string(),
+            body: redact_render_text(&session.ui.streaming_text),
+        });
+    }
 
     let todo_total = session
         .todo_state
@@ -493,7 +687,7 @@ fn ratatui_view_model_for_editor(
         .iter()
         .filter(|todo| !matches!(todo.status.as_str(), "completed" | "cancelled"))
         .count();
-    let queued = session.follow_up_queue.len();
+    let queued = session.follow_up_queue.len() + session.steering_queue.len();
     let status = if session.has_pending_pause() {
         "waiting"
     } else if session.is_turn_running() {
@@ -501,62 +695,67 @@ fn ratatui_view_model_for_editor(
     } else {
         "ready"
     };
-    let slash =
-        slash_palette_for_buffer_with_session(editor_buffer, slash_selected, session, provider)
-            .map(|palette| palette.items.into_iter().take(7).collect::<Vec<_>>())
-            .unwrap_or_default();
+    let slash_max_visible = normalize_autocomplete_max_visible(session.autocomplete_max_visible)
+        .unwrap_or(DEFAULT_AUTOCOMPLETE_MAX_VISIBLE);
+    let palette =
+        slash_palette_for_buffer_with_session(editor_buffer, slash_selected, session, provider);
+    let slash_selected = palette.as_ref().map_or(0, |palette| palette.selected);
+    let slash = palette.map(|palette| palette.items).unwrap_or_default();
+    let footer_left =
+        format_ratatui_footer_left(session, provider_id, status, model, todos, queued);
 
     RatatuiViewModel {
-        provider: provider_name(provider).to_string(),
-        model,
+        provider: provider_id.to_string(),
+        model: model.to_string(),
+        effort: active.effort,
+        fast: active.fast,
         permission: permission_label(session.permission_mode).to_string(),
         status: status.to_string(),
         thread_id: session.thread_id.clone(),
+        home:None,
+        project:home::project(session),
+        session_name:session.thread_title.as_deref()
+            .filter(|s|!s.trim().is_empty() && *s!=DEFAULT_SESSION_TITLE && *s!=session.thread_id)
+            .map(|s|workspace::excerpt(&redact_render_text(s),90)),
+        plan:session.plan.active().then(||workspace::plan_hint(&session.plan.stage)),
         goal: session.goal_header_label(),
         todo_completed,
         todo_total,
         spinner_index: 0,
-        theme: RatatuiThemeTokens::for_name(&session.theme),
-        transcript_metadata: live_transcript_metadata(session),
+        theme: ratatui_theme_tokens_for_shell(&session.theme, session.loaded_theme.as_ref()),
+        streaming,
+        scroll_offset: 0,
+        transcript_metadata: live_transcript_metadata(session, history_limit),
         transcript,
-        dock_label: if session.has_pending_pause() {
-            "question · pending"
-        } else if session.pending_approval.is_some() {
-            "approval · pending"
-        } else if session.background_summary.is_some() {
-            "background"
-        } else if todos > 0 {
-            "todos"
-        } else if session.suggestion.is_some() {
-            "suggestion"
-        } else {
-            "docks: idle"
-        }
-        .to_string(),
+        dock_label: session.ui.docks.background.clone().unwrap_or_else(|| {
+            if session.is_turn_running() {
+                "Ctrl+C interrupt · Enter queue".to_string()
+            } else {
+                "PgUp/PgDn scroll · /help".to_string()
+            }
+        }),
+        editor_cursor: None,
+        hardware_cursor: session.show_hardware_cursor,
         editor_placeholder: if editor_buffer.is_empty() {
-            "Ask, build, or type / for commands…".to_string()
+            if session.plan.active(){"Describe a revision, or /plan to review…".to_string()}else{"Ask, build, or type / for commands…".to_string()}
         } else {
             editor_buffer.to_string()
         },
         editor_is_placeholder: editor_buffer.is_empty(),
-        footer_left: format!(
-            "{} · {} · perm {} · todos {} · queued {} · {}",
-            status,
-            provider_name(provider),
-            permission_label(session.permission_mode),
-            todos,
-            queued,
-            session.goal_status_label()
-        ),
+        editor_padding_x: session.editor_padding_x,
+        footer_left,
         footer_hotkeys:
-            "Alt+Enter follow-up  Ctrl+Enter steer  Shift+Enter newline  / commands  Alt+K help"
+            "F1 help  / commands  Ctrl+L model  Shift+Tab effort  Alt+Enter follow-up  Ctrl+Enter steer  Shift+Enter newline"
                 .to_string(),
         slash_items: slash,
+        slash_max_visible,
         slash_selected,
         overlay_title: "settings".to_string(),
-        overlay_items: settings_overlay_items_for_session(session),
-        settings_selected: 1,
+        overlay_items: Vec::new(),
+        settings_selected: 0,
+        settings_filter: String::new(),
         question_selected: 0,
+        question_prompt: session.pending_question.as_ref().map(PendingQuestion::prompt),
         pending_answers: pending_question_answers(session),
         approval_items: approval_dock_items(session),
         background_items: background_dock_items(session),
@@ -569,14 +768,52 @@ fn ratatui_view_model_for_editor(
     }
 }
 
-fn live_transcript_rows(session: &ShellSession) -> Vec<RatatuiTranscriptRow> {
+fn format_ratatui_footer_left(
+    session: &ShellSession,
+    provider_id: &str,
+    status: &str,
+    model: &str,
+    todos: usize,
+    queued: usize,
+) -> String {
+    let settings = &session.footer_settings;
+    let mut parts = vec![status.to_string(), "footer configured".to_string()];
+    if settings.show_path {
+        parts.push(format!("workspace {}", session.cwd));
+    }
+    if settings.show_model {
+        parts.push(format!("model {}", pretty_model_name(provider_id, model)));
+    }
+    if settings.show_permission {
+        parts.push(format!(
+            "perm {}",
+            permission_label(session.permission_mode)
+        ));
+    }
+    let usage = session.usage_state.session_footer_label();
+    let weekly = session.usage_state.weekly_footer_label();
+    let context = session.usage_state.context_footer_label();
+    let usage_line = format_usage_footer_line(settings, &usage, weekly.as_deref(), &context);
+    if usage_line != "off" {
+        parts.extend(usage_line.split(" · ").map(str::to_string));
+    }
+    if settings.show_memory {
+        parts.push(format!("memory {}", session.memory_footer_label()));
+    }
+    parts.push(format!("todos {todos}"));
+    parts.push(format!("queued {queued}"));
+    parts.push(session.goal_status_label());
+    parts.join(" · ")
+}
+
+fn live_transcript_rows(session: &ShellSession, limit: usize) -> Vec<RatatuiTranscriptRow> {
     if !session.ui.typed_scrollback.is_empty() {
         return session
             .ui
             .typed_scrollback
             .iter()
             .rev()
-            .take(8)
+            .take(limit)
             .rev()
             .map(|entry| RatatuiTranscriptRow {
                 kind: ratatui_row_kind_from_entry(entry.kind),
@@ -590,7 +827,7 @@ fn live_transcript_rows(session: &ShellSession) -> Vec<RatatuiTranscriptRow> {
         .scrollback
         .iter()
         .rev()
-        .take(8)
+        .take(limit)
         .rev()
         .map(|line| RatatuiTranscriptRow {
             kind: classify_transcript_line(line),
@@ -600,13 +837,16 @@ fn live_transcript_rows(session: &ShellSession) -> Vec<RatatuiTranscriptRow> {
         .collect()
 }
 
-fn live_transcript_metadata(session: &ShellSession) -> Vec<RatatuiTranscriptMetadata> {
+fn live_transcript_metadata(
+    session: &ShellSession,
+    limit: usize,
+) -> Vec<RatatuiTranscriptMetadata> {
     session
         .ui
         .typed_scrollback
         .iter()
         .rev()
-        .take(8)
+        .take(limit)
         .rev()
         .map(|entry| RatatuiTranscriptMetadata {
             event_id: entry.event_id,
@@ -726,26 +966,11 @@ fn approval_dock_items(session: &ShellSession) -> Vec<String> {
                 )
             });
             vec![
-                format!(
-                    "approve {}{}{}",
-                    pending.request_id,
-                    pending
-                        .tool_call_id
-                        .as_ref()
-                        .map(|id| format!(" for {id}"))
-                        .unwrap_or_default(),
-                    tool.map(|tool| format!(" · {tool}")).unwrap_or_default()
-                ),
-                "A approve · D deny · /approve resumes · /deny blocks".to_string(),
-                "policy: one-time approval; protected paths remain explicit".to_string(),
+                tool.unwrap_or_else(|| format!("Request {}", pending.request_id)),
+                "/approve or /deny · applies once · PgUp to inspect".to_string(),
             ]
         })
-        .unwrap_or_else(|| {
-            vec![
-                "approve write_file crates/oppi-shell/src/ratatui_ui.rs".to_string(),
-                "/approve resumes · /deny blocks and records reason".to_string(),
-            ]
-        })
+        .unwrap_or_default()
 }
 
 fn suggestion_model(session: &ShellSession) -> Option<RatatuiSuggestion> {
@@ -773,7 +998,7 @@ fn suggestion_dock_items(session: &ShellSession) -> Vec<String> {
             }
             vec![row]
         })
-        .unwrap_or_else(|| vec!["ghost: Run the Ratatui snapshot tests next".to_string()])
+        .unwrap_or_default()
 }
 
 fn tool_digest_items(session: &ShellSession) -> Vec<RatatuiToolDigest> {
@@ -789,7 +1014,7 @@ fn pending_question_answers(session: &ShellSession) -> Vec<String> {
     session
         .pending_question
         .as_ref()
-        .and_then(|pending| pending.request.questions.first())
+        .and_then(PendingQuestion::current)
         .map(|question| {
             let default_id = question.default_option_id.as_deref();
             let required = if question.required {
@@ -814,13 +1039,7 @@ fn pending_question_answers(session: &ShellSession) -> Vec<String> {
             }
             answers
         })
-        .unwrap_or_else(|| {
-            vec![
-                "1. probe at startup via DA1 response (50ms wait)".to_string(),
-                "2. assume on, fall back on first failure".to_string(),
-                "3. expose a /probe-sync command".to_string(),
-            ]
-        })
+        .unwrap_or_default()
 }
 
 fn background_typed_items(session: &ShellSession) -> Vec<RatatuiBackgroundItem> {
@@ -842,7 +1061,7 @@ fn background_typed_items(session: &ShellSession) -> Vec<RatatuiBackgroundItem> 
                     .trim()
                     .to_string(),
                 command: "/background".to_string(),
-                hint: "L list · R read latest · K kill latest draft".to_string(),
+                hint: "/background read latest".to_string(),
             }]
         })
         .unwrap_or_default()
@@ -922,7 +1141,9 @@ pub(super) fn render_ratatui_exact_fixture(
     let mut terminal =
         Terminal::new(backend).map_err(|error| format!("create test backend: {error}"))?;
     terminal
-        .draw(|frame| render_ratatui_frame(frame, frame.area(), view, mode))
+        .draw(|frame| {
+            render_ratatui_frame(frame, frame.area(), view, mode, None);
+        })
         .map_err(|error| format!("draw ratatui preview: {error}"))?;
     let buffer = terminal.backend().buffer();
     Ok(buffer_to_string(buffer, width, height))
@@ -943,35 +1164,98 @@ pub(super) fn ratatui_interactive_loop(
     session: &mut ShellSession,
     provider: &mut ProviderConfig,
 ) -> Result<(), String> {
-    let guard = RatatuiTerminalGuard::enter()?;
+    let guard = RatatuiTerminalGuard::enter(session.show_hardware_cursor)?;
     session.terminal_ui_active = true;
     let stdout = io::stdout();
     let backend = CrosstermBackend::<Stdout>::new(stdout);
-    let mut terminal = Terminal::new(backend).map_err(|error| format!("start ratatui: {error}"))?;
+    // A console size query can take 500 ms under Windows ConPTY. Use resize events after startup.
+    let (width, height) =
+        crossterm::terminal::size().map_err(|error| format!("read terminal size: {error}"))?;
+    let mut area = Rect::new(0, 0, width, height);
+    let mut terminal = Terminal::with_options(
+        backend,
+        TerminalOptions {
+            viewport: Viewport::Fixed(area),
+        },
+    )
+    .map_err(|error| format!("start ratatui: {error}"))?;
     terminal
         .clear()
         .map_err(|error| format!("clear ratatui terminal: {error}"))?;
-    let mut state = tui::NativeTuiState::default();
+    let mut state = tui::NativeTuiState::for_session(session, provider);
+    session.refresh_native_usage(provider, false);
+    let mode = session.shell_ui_loop_mode();
+    session.observe_ui_loop_state("ratatui", "entered", mode);
     let mut running = true;
+    let mut scroll_offset: usize = 0;
+    let mut welcome = home::Home::default();
+    let mut intro = intro::Playback::default();
     while running {
         state.spinner_index = state.spinner_index.wrapping_add(1);
         session.sync_ui_docks();
+        state.poll_panel(session, provider);
         let editor_buffer = state.editor.buffer_preview().to_string();
-        let mode = if state.has_overlay() {
+        let mode = if state.has_overlay() && state.panel().is_none() {
             RatatuiFrameMode::Settings
         } else {
-            RatatuiFrameMode::from(live_mode_for_session(session, &editor_buffer))
+            RatatuiFrameMode::from(live_mode_for_session(
+                session,
+                if state.slash_palette_suppressed {
+                    ""
+                } else {
+                    &editor_buffer
+                },
+            ))
         };
-        let mut view =
-            ratatui_view_model_for_editor(session, provider, &editor_buffer, state.slash_selected);
+        let height = usize::from(area.height);
+        let mut view = ratatui_view_model_for_editor(
+            session,
+            provider,
+            &editor_buffer,
+            state.slash_selected,
+            height + scroll_offset,
+        );
+        if !session.quiet_startup
+            && !state.has_overlay()
+            && view.plan.is_none()
+            && view.transcript.is_empty()
+            && mode == RatatuiFrameMode::Idle
+        {
+            view.home = Some(welcome.for_session(session));
+            if view.dock_label == "PgUp/PgDn scroll · /help" {
+                view.dock_label.clear();
+            }
+        }
+        if let Some(hint) = view.plan
+            && !session.is_turn_running()
+        {
+            view.dock_label = hint.into();
+        }
         view.spinner_index = state.spinner_index;
+        view.editor_cursor = Some(state.editor.cursor());
+        view.scroll_offset = scroll_offset;
+        if scroll_offset > 0 {
+            view.dock_label = "PgDn to return to the latest messages".to_string();
+        }
         view.question_selected = state.question_selected;
+        if let Some(preview_theme) = state.theme_preview_name() {
+            view.theme = ratatui_theme_tokens_for_shell(
+                &preview_theme,
+                session.theme_preview_cache.get(&preview_theme),
+            );
+        }
         if !state.footer_hotkeys_visible {
             view.footer_hotkeys.clear();
+        } else if let Some(keys) = state
+            .panel()
+            .and_then(|p| panels::memory_hotkeys(p, area, view.theme))
+        {
+            view.footer_hotkeys = keys.into();
         }
         if let Some(overlay) = state.overlay_view(session, provider) {
             view.overlay_title = overlay.title;
             view.settings_selected = overlay.selected;
+            view.settings_filter = overlay.query;
             view.overlay_items = overlay
                 .items
                 .into_iter()
@@ -982,50 +1266,128 @@ pub(super) fn ratatui_interactive_loop(
                 })
                 .collect();
         }
+        // Use the ordinary poll loop so sign-in, resizes and input keep working.
+        let requested = std::mem::take(&mut session.intro_requested);
+        let allowed = !session.has_pending_pause()
+            && !session.is_turn_running()
+            && !view.theme.plain
+            && view.plan.is_none()
+            && (mode == RatatuiFrameMode::Idle || view.overlay_title.starts_with("setup "));
+        let elapsed = intro.frame(Instant::now(), area, requested, allowed);
         terminal
-            .draw(|frame| render_ratatui_frame(frame, frame.area(), &view, mode))
+            .draw(|frame| {
+                scroll_offset = render_ratatui_frame(frame, frame.area(), &view, mode, elapsed);
+                if let Some(panel) = state.panel() {
+                    soften_background(frame, frame.area(), view.theme);
+                    panels::render(frame, frame.area(), panel, view.theme, state.panel_error());
+                }
+            })
             .map_err(|error| format!("draw ratatui terminal: {error}"))?;
+        let mode_label = if elapsed.is_some() {
+            "intro".to_owned()
+        } else if let Some(panel) = state.panel() {
+            panel.id().to_owned()
+        } else {
+            match (mode, view.overlay_title.as_str()) {
+                (RatatuiFrameMode::Settings, "help") => "help".into(),
+                (RatatuiFrameMode::Settings, t) if t.starts_with("setup ") => "setup".into(),
+                (RatatuiFrameMode::Settings, t)
+                    if t == "memory"
+                        || t.starts_with("memory ›")
+                        || t.starts_with("settings › memory") =>
+                {
+                    "memory".into()
+                }
+                _ => format!("{mode:?}").to_ascii_lowercase(),
+            }
+        };
+        session.observe_ui_loop_state("ratatui", "rendered", &mode_label);
 
-        if event::poll(Duration::from_millis(40))
-            .map_err(|error| format!("poll ratatui terminal input: {error}"))?
-        {
+        let interval = if elapsed.is_some() {
+            33
+        } else if session.is_turn_running() {
+            70
+        } else {
+            200
+        };
+        // Drain a bounded burst of input before the next redraw, including Windows key releases.
+        for index in 0..128 {
+            let wait = if index == 0 {
+                Duration::from_millis(interval)
+            } else {
+                Duration::ZERO
+            };
+            if !event::poll(wait)
+                .map_err(|error| format!("poll ratatui terminal input: {error}"))?
+            {
+                break;
+            }
             match event::read().map_err(|error| format!("read ratatui terminal input: {error}"))? {
                 CrosstermEvent::Key(key) if key.kind != KeyEventKind::Release => {
-                    running = tui::handle_tui_key(session, provider, &mut state, key)?;
-                    if !running {
-                        let editor_buffer = state.editor.buffer_preview().to_string();
-                        let mut view = ratatui_view_model_for_editor(
-                            session,
-                            provider,
-                            &editor_buffer,
-                            state.slash_selected,
-                        );
-                        view.spinner_index = state.spinner_index;
-                        view.question_selected = state.question_selected;
-                        terminal
-                            .draw(|frame| render_ratatui_frame(frame, frame.area(), &view, mode))
-                            .map_err(|error| {
-                                format!("draw final ratatui terminal frame: {error}")
-                            })?;
+                    if intro.key(key.code, key.modifiers) {
+                        break;
+                    }
+                    let page = (height / 2).max(1);
+                    match key.code {
+                        KeyCode::PageUp | KeyCode::PageDown
+                            if !state.has_overlay()
+                                && session.pending_question.is_none()
+                                && !state.editor.buffer_preview().trim_start().starts_with('/') =>
+                        {
+                            scroll_offset = if key.code == KeyCode::PageUp {
+                                scroll_offset.saturating_add(page)
+                            } else {
+                                scroll_offset.saturating_sub(page)
+                            };
+                        }
+                        _ => {
+                            if key.code == KeyCode::Enter {
+                                scroll_offset = 0;
+                            }
+                            running = tui::handle_tui_key(session, provider, &mut state, key);
+                            if !running || key.code == KeyCode::Enter {
+                                break;
+                            }
+                        }
                     }
                 }
-                CrosstermEvent::Resize(_, _) => {
-                    terminal
-                        .clear()
-                        .map_err(|error| format!("clear ratatui resize: {error}"))?;
+                CrosstermEvent::Paste(text) => {
+                    intro.stop();
+                    state.paste(text);
+                }
+                CrosstermEvent::Resize(width, height) if width > 0 && height > 0 => {
+                    let next = Rect::new(0, 0, width, height);
+                    if next != area {
+                        terminal
+                            .resize(next)
+                            .map_err(|error| format!("resize ratatui: {error}"))?;
+                        area = next;
+                    }
                 }
                 _ => {}
             }
         }
+        if !running {
+            break;
+        }
 
+        session.poll_account(provider)?;
+        state.poll_setup(session, provider);
         if let Some(outcome) = session.poll_turn_events_silent()? {
             if matches!(outcome, TurnOutcome::Completed) {
+                session.refresh_native_usage(provider, false);
                 session.start_next_queued_or_goal_continuation(provider, false)?;
             }
+        } else if session.maybe_timeout_pending_question(provider, false)? {
+            session.refresh_native_usage(provider, false);
         } else if !session.is_turn_running() && !session.has_pending_pause() {
             session.start_next_queued_or_goal_continuation(provider, false)?;
         }
+        session.maybe_run_hoppi_background_sync(false)?;
+        session.maybe_offer_compaction(provider, false)?;
     }
+    let mode = session.shell_ui_loop_mode();
+    session.observe_ui_loop_state("ratatui", "exiting", mode);
     let visible_exit_requested = session
         .ui
         .scrollback
@@ -1035,7 +1397,12 @@ pub(super) fn ratatui_interactive_loop(
     session.terminal_ui_active = false;
     drop(guard);
     if visible_exit_requested {
-        println!("{EXIT_COMMAND_ECHO_TEXT}\n{EXIT_REQUESTED_TEXT}");
+        println!(
+            "{EXIT_COMMAND_ECHO_TEXT}\n{EXIT_REQUESTED_TEXT}\n{}",
+            session
+                .projects
+                .resume_command(&session.cwd, &session.thread_id)
+        );
     }
     Ok(())
 }
@@ -1049,7 +1416,7 @@ fn live_mode_for_session(session: &ShellSession, editor_buffer: &str) -> model::
         model::LiveRatatuiMode::Approval
     } else if session.background_summary.is_some() {
         model::LiveRatatuiMode::Background
-    } else if !session.todo_state.todos.is_empty() {
+    } else if !active_todos(&session.todo_state).is_empty() {
         model::LiveRatatuiMode::Todos
     } else if session.suggestion.is_some() {
         model::LiveRatatuiMode::Suggestion
@@ -1060,59 +1427,199 @@ fn live_mode_for_session(session: &ShellSession, editor_buffer: &str) -> model::
     }
 }
 
+fn soften_background(frame: &mut ratatui::Frame<'_>, area: Rect, t: RatatuiThemeTokens) {
+    if t.plain || area.height < 7 {
+        return;
+    }
+    let area = Rect::new(
+        area.x,
+        area.y + 1,
+        area.width,
+        area.height.saturating_sub(3),
+    );
+    frame.buffer_mut().set_style(
+        area,
+        t.bg_style().fg(t.fg_dim).remove_modifier(Modifier::BOLD),
+    );
+}
+
 fn render_ratatui_frame(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
     view: &RatatuiViewModel,
     mode: RatatuiFrameMode,
-) {
+    intro_time: Option<Duration>,
+) -> usize {
     frame.render_widget(Clear, area);
     frame.render_widget(Block::default().style(view.theme.bg_style()), area);
     let area = terminal_body_area(area, TerminalChromePolicy::NoBrowserChrome);
-    let tiny = area.height < 16;
-    let narrow = area.width < 60;
+    let narrow = area.width < 78;
     let header_h = if narrow {
         HEADER_NARROW_HEIGHT
     } else {
         HEADER_NORMAL_HEIGHT
     };
-    let footer_h = if tiny || narrow {
+    let footer_h = if view.footer_hotkeys.is_empty() || area.height < 6 {
         FOOTER_COLLAPSED_HEIGHT
     } else {
         FOOTER_EXPANDED_HEIGHT
     };
-    let dock_h = if tiny {
-        0
-    } else {
-        match mode {
-            RatatuiFrameMode::Question => view.pending_answers.len().min(4) as u16 + 2,
-            RatatuiFrameMode::Approval => view.approval_items.len().min(4) as u16 + 2,
-            RatatuiFrameMode::Background => view.background_items.len().min(3) as u16 + 2,
-            RatatuiFrameMode::Todos => view.todo_items.len().min(5) as u16 + 2,
-            RatatuiFrameMode::Suggestion => view.suggestion_items.len().min(2) as u16 + 2,
-            _ => 1,
-        }
+    let dock_h = match mode {
+        RatatuiFrameMode::Question => view.pending_answers.len().min(4) as u16 + 2,
+        RatatuiFrameMode::Approval => view.approval_items.len().min(4) as u16 + 2,
+        RatatuiFrameMode::Background => view.background_items.len().min(3) as u16 + 2,
+        RatatuiFrameMode::Todos => view.todo_items.len().min(5) as u16 + 2,
+        RatatuiFrameMode::Suggestion => view.suggestion_items.len().min(2) as u16 + 2,
+        _ => 1,
     };
-    let layout = layout::reference_frame_layout(area, header_h, EDITOR_HEIGHT, footer_h, dock_h);
+    let (editor, cursor) = editor_lines(
+        &view.editor_placeholder,
+        area.width.saturating_sub(2) as usize,
+        view.editor_padding_x,
+        view.theme,
+        view.editor_is_placeholder,
+        view.editor_cursor,
+    );
+    let extra_rows = editor.len().saturating_sub(1).min(5) as u16;
+    let available = area
+        .height
+        .saturating_sub(header_h + footer_h + dock_h + EDITOR_HEIGHT + 2);
+    let layout = layout::reference_frame_layout(
+        area,
+        header_h,
+        EDITOR_HEIGHT + extra_rows.min(available),
+        footer_h,
+        dock_h,
+    );
 
-    render_header(frame, layout.header, view, mode, narrow);
-    if !tiny {
-        render_transcript(frame, layout.transcript, view, mode);
-        render_dock_area(frame, layout.dock, view, mode);
+    let destination = view
+        .home
+        .as_ref()
+        .and_then(|_| home::placement(layout.transcript).logo);
+    if let Some(time) = intro_time
+        && intro::draw(frame, destination, time, view.theme)
+    {
+        return view.scroll_offset;
     }
+    render_header(frame, layout.header, view, mode, narrow);
+    let offset = render_transcript(frame, layout.transcript, view);
+    render_dock_area(frame, layout.dock, view, mode);
     render_editor(
         frame,
         layout.editor,
         view,
-        matches!(mode, RatatuiFrameMode::Running),
+        matches!(mode, RatatuiFrameMode::Running) || view.status == "running",
+        editor,
+        cursor,
     );
     render_footer(frame, layout.footer, view, footer_h > 1);
-    if matches!(mode, RatatuiFrameMode::Slash) && !tiny {
+    if matches!(mode, RatatuiFrameMode::Slash)
+        && (!view.slash_items.is_empty()
+            || !view
+                .editor_placeholder
+                .trim_start()
+                .contains(char::is_whitespace))
+    {
         render_slash_overlay(frame, layout.editor, view);
     }
-    if matches!(mode, RatatuiFrameMode::Settings) && !tiny {
-        render_settings_overlay(frame, layout.editor, view);
+    if matches!(mode, RatatuiFrameMode::Settings) {
+        soften_background(frame, area, view.theme);
+        render_settings_overlay(frame, area, view);
     }
+    if let Some(time) = intro_time {
+        intro::reveal(frame, destination, time, view.theme);
+    }
+    offset
+}
+
+fn mode_spans(view: &RatatuiViewModel) -> Vec<Span<'static>> {
+    let theme = view.theme;
+    let Some(effort) = &view.effort else {
+        return Vec::new();
+    };
+    vec![
+        Span::styled(effort.clone(), Style::new().fg(theme.purple).bold()),
+        footer_separator(theme),
+        Span::styled(
+            if view.fast { "Fast" } else { "Standard" },
+            Style::new()
+                .fg(if view.fast { theme.yellow } else { theme.green })
+                .bold(),
+        ),
+    ]
+}
+
+// With enough space, the status line owns the model and both modes. Keep
+// project, session and permissions in sight while the conversation scrolls.
+fn workspace_header(view: &RatatuiViewModel, width: u16) -> bool {
+    width >= 78 && view.project.is_some() && footer_named_part(&view.footer_left, "model").is_some()
+}
+
+fn project_line(
+    view: &RatatuiViewModel,
+    width: usize,
+    spinner: &'static str,
+    running: bool,
+) -> Line<'static> {
+    let theme = view.theme;
+    let mut left = vec![
+        Span::styled(
+            format!("{spinner} OPPi"),
+            Style::new().fg(theme.accent).bold(),
+        ),
+        footer_separator(theme),
+    ];
+    let mut right = Vec::new();
+    if running {
+        left.push(Span::styled("working", Style::new().fg(theme.yellow)));
+        left.push(footer_separator(theme));
+    }
+    if view.plan.is_some() {
+        right.push(Span::styled(
+            "Plan · read only",
+            Style::new().fg(theme.purple).bold(),
+        ));
+        right.push(footer_separator(theme));
+    }
+    if footer_named_part(&view.footer_left, "perm").is_some()
+        || view.permission == "full-access"
+        || view.permission == "read-only"
+    {
+        right.push(Span::styled(
+            view.permission.clone(),
+            permission_style(&view.permission, theme),
+        ));
+        right.push(footer_separator(theme));
+    }
+    right.push(Span::styled(
+        truncate_plain(&view.thread_id, 18),
+        Style::new().fg(theme.fg_muted),
+    ));
+    let space = width.saturating_sub(spans_cell_width(&left) + spans_cell_width(&right) + 3);
+    let secondary = if running {
+        view.goal.as_deref().or(view.session_name.as_deref())
+    } else {
+        view.session_name.as_deref()
+    };
+    let name_width = if secondary.is_some() {
+        space.min((space / 2).max(15))
+    } else {
+        space
+    };
+    let project = truncate_plain(view.project.as_deref().unwrap_or_default(), name_width);
+    let remaining = space.saturating_sub(terminal_cell_width(&project) + 3);
+    left.push(Span::styled(project, Style::new().fg(theme.fg).bold()));
+    if let Some(text) = secondary.filter(|_| remaining >= 5) {
+        left.push(Span::styled(" / ", Style::new().fg(theme.fg_dim)));
+        left.push(Span::styled(
+            truncate_plain(text, remaining),
+            Style::new().fg(theme.accent_soft),
+        ));
+    }
+    let padding = width.saturating_sub(spans_cell_width(&left) + spans_cell_width(&right));
+    left.push(Span::raw(" ".repeat(padding)));
+    left.extend(right);
+    Line::from(left)
 }
 
 fn render_header(
@@ -1122,74 +1629,104 @@ fn render_header(
     mode: RatatuiFrameMode,
     narrow: bool,
 ) {
-    let tokens = view.theme;
-    let spinner = header_spinner(mode, view.status.as_str(), view.spinner_index);
-    if narrow {
-        let provider_model = truncate_plain(&format!("{}/{}", view.provider, view.model), 34);
-        let line_one = Line::from(vec![
-            Span::styled(spinner, Style::new().fg(tokens.accent)),
-            Span::raw(" "),
-            Span::styled("OPPi", Style::new().fg(tokens.accent_soft).bold()),
-            Span::raw(" · "),
-            Span::styled(provider_model, Style::new().fg(tokens.fg_muted)),
-        ]);
-        let line_two = Line::from(vec![
-            Span::styled(
-                format!("perms: {}", view.permission),
-                permission_style(&view.permission, tokens),
-            ),
-            Span::raw(" · "),
-            Span::styled(
-                view.status.clone(),
-                header_status_style(view.status.as_str(), tokens),
-            ),
-        ]);
-        frame.render_widget(Paragraph::new(vec![line_one, line_two]), area);
+    let theme = view.theme;
+    let width = usize::from(area.width);
+    let spinner = header_spinner(mode, &view.status, view.spinner_index);
+    let running = matches!(mode, RatatuiFrameMode::Running) || view.status == "running";
+    if workspace_header(view, area.width) {
+        frame.render_widget(
+            Paragraph::new(project_line(view, width, spinner, running)),
+            area,
+        );
         return;
     }
-
-    let provider_model = format!("{}/{}", view.provider, view.model);
-    let left_plain = format!(
-        "{spinner} OPPi · {provider_model} · perms: {} · {}",
-        view.permission, view.status
-    );
-    let mut spans = vec![
-        Span::styled(spinner, Style::new().fg(tokens.accent)),
-        Span::raw(" "),
-        Span::styled("OPPi", Style::new().fg(tokens.accent_soft).bold()),
-        Span::raw(" · "),
-        Span::styled(provider_model, Style::new().fg(tokens.fg_muted)),
-        Span::raw(" · "),
+    let name = pretty_model_name(&view.provider, &view.model);
+    let mut leading = vec![
         Span::styled(
-            format!("perms: {}", view.permission),
-            permission_style(&view.permission, tokens),
+            format!("{spinner} OPPi"),
+            Style::new().fg(theme.accent).bold(),
         ),
-        Span::raw(" · "),
-        Span::styled(
-            view.status.clone(),
-            header_status_style(view.status.as_str(), tokens),
-        ),
+        footer_separator(theme),
     ];
+    if running && width >= 50 {
+        leading.push(Span::styled("working", Style::new().fg(theme.yellow)));
+        leading.push(footer_separator(theme));
+    }
+    let mut modes = mode_spans(view);
+    let perms = if width < 50 {
+        view.permission.clone()
+    } else {
+        format!("perms: {}", view.permission)
+    };
+    if !modes.is_empty() {
+        modes.push(footer_separator(theme));
+    }
+    modes.push(Span::styled(
+        perms,
+        permission_style(&view.permission, theme),
+    ));
+    let reserved = if narrow {
+        0
+    } else {
+        spans_cell_width(&modes) + 3
+    };
+    let name_width = width.saturating_sub(spans_cell_width(&leading) + reserved);
+    leading.push(Span::styled(
+        truncate_plain(&name, name_width),
+        Style::new().fg(theme.fg).bold(),
+    ));
 
-    let right = if matches!(mode, RatatuiFrameMode::Running) {
+    let mut lines = Vec::new();
+    let mut spans = if narrow {
+        lines.push(Line::from(leading));
+        modes
+    } else {
+        leading.push(footer_separator(theme));
+        leading.extend(modes);
+        leading
+    };
+    if !running && view.project.is_none() {
+        try_push_footer_group(
+            &mut spans,
+            vec![
+                footer_separator(theme),
+                Span::styled(
+                    view.status.clone(),
+                    header_status_style(&view.status, theme),
+                ),
+            ],
+            width,
+        );
+    }
+    let right = if running {
         view.goal
             .as_ref()
             .map(|goal| format!("◎ {}", truncate_plain(goal, 34)))
-    } else if view.thread_id.trim().is_empty() {
-        None
     } else {
-        Some(truncate_plain(&view.thread_id, 22))
+        let label = if let Some(project) = &view.project {
+            let available = width.saturating_sub(spans_cell_width(&spans) + 2);
+            let both = format!("{project}  ·  {}", view.thread_id);
+            if terminal_cell_width(&both) <= available {
+                both
+            } else if terminal_cell_width(project) <= available {
+                project.clone()
+            } else {
+                view.thread_id.clone()
+            }
+        } else {
+            view.thread_id.clone()
+        };
+        Some(label)
     };
-    if let Some(right) = right {
-        let left_width = terminal_cell_width(&left_plain);
-        let right_width = terminal_cell_width(&right);
-        let area_width = area.width as usize;
-        if left_width + right_width + 1 < area_width {
-            spans.push(Span::raw(" ".repeat(area_width - left_width - right_width)));
-            spans.push(Span::styled(right, Style::new().fg(tokens.fg_dim)));
+    if let Some(right) = right.filter(|text| !text.is_empty()) {
+        let space = width.saturating_sub(spans_cell_width(&spans) + terminal_cell_width(&right));
+        if space > 1 {
+            spans.push(Span::raw(" ".repeat(space)));
+            spans.push(Span::styled(right, Style::new().fg(theme.fg_muted)));
         }
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    lines.push(Line::from(spans));
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn header_spinner(mode: RatatuiFrameMode, status: &str, tick: usize) -> &'static str {
@@ -1213,110 +1750,34 @@ fn header_status_style(status: &str, tokens: RatatuiThemeTokens) -> Style {
     }
 }
 
-fn render_transcript(
-    frame: &mut ratatui::Frame<'_>,
-    area: Rect,
-    view: &RatatuiViewModel,
-    mode: RatatuiFrameMode,
-) {
-    if area.height == 0 {
-        return;
+fn render_transcript(frame: &mut ratatui::Frame<'_>, area: Rect, view: &RatatuiViewModel) -> usize {
+    let height = area.height as usize;
+    if height == 0 {
+        return 0;
     }
-    let source_rows = transcript_rows_for_mode(view, mode);
-    let rows = source_rows
+    if let Some(home) = &view.home {
+        home::render(frame, area, view, home);
+        return 0;
+    }
+    let rows = view
+        .transcript
         .iter()
-        .flat_map(|row| {
-            row_lines(
-                row,
-                area.width,
-                matches!(mode, RatatuiFrameMode::Running),
-                view.theme,
-            )
+        .rev()
+        .enumerate()
+        .flat_map(|(index, row)| {
+            let gap = matches!(row.kind, RatatuiRowKind::Assistant | RatatuiRowKind::User)
+                && height >= 11;
+            row_lines(row, area.width, index == 0 && view.streaming, view.theme)
+                .into_iter()
+                .rev()
+                .chain(gap.then(Line::default))
         })
+        .take(height + view.scroll_offset)
         .collect::<Vec<_>>();
-    let visible = rows
-        .into_iter()
-        .rev()
-        .take(area.height as usize)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(visible).wrap(Wrap { trim: false }), area);
-}
-
-fn transcript_rows_for_mode(
-    view: &RatatuiViewModel,
-    mode: RatatuiFrameMode,
-) -> Vec<RatatuiTranscriptRow> {
-    match mode {
-        RatatuiFrameMode::Tools => {
-            let mut rows = view
-                .tool_digest_items
-                .iter()
-                .map(tool_digest_row)
-                .collect::<Vec<_>>();
-            if rows.is_empty() {
-                rows.push(RatatuiTranscriptRow {
-                    kind: RatatuiRowKind::ToolWrite,
-                    label: "write".to_string(),
-                    body: "✓ write_file crates/oppi-shell/src/tui.rs · ok 11ms · +148 / -62"
-                        .to_string(),
-                });
-            }
-            rows.extend([
-                RatatuiTranscriptRow {
-                    kind: RatatuiRowKind::Diff,
-                    label: "diff".to_string(),
-                    body: "+ const SUPPORTS_SYNC: bool = detect_sync_caps();\n- if !sync_supported() { write_unsynchronized(out)?; }".to_string(),
-                },
-                RatatuiTranscriptRow {
-                    kind: RatatuiRowKind::Artifact,
-                    label: "artifact".to_string(),
-                    body: "artifact://run-2f1a/snapshot_narrow.txt · text/plain · 1.2 KB · overwrites prior".to_string(),
-                },
-                RatatuiTranscriptRow {
-                    kind: RatatuiRowKind::Denied,
-                    label: "denied".to_string(),
-                    body: "write blocked: .oppi/auth-store.json is protected — escalate with /permissions full-access or use /approve".to_string(),
-                },
-            ]);
-            rows
-        }
-        RatatuiFrameMode::Question => vec![RatatuiTranscriptRow {
-            kind: RatatuiRowKind::Assistant,
-            label: "oppi".to_string(),
-            body: "I can wire CSI 2026 detection three ways. Which do you want?".to_string(),
-        }],
-        RatatuiFrameMode::Approval => vec![RatatuiTranscriptRow {
-            kind: RatatuiRowKind::Denied,
-            label: "approval".to_string(),
-            body: "write requires approval — choose /approve or /deny".to_string(),
-        }],
-        RatatuiFrameMode::Background => vec![RatatuiTranscriptRow {
-            kind: RatatuiRowKind::Info,
-            label: "background".to_string(),
-            body: "3 background tasks active — Ctrl+Alt+T opens the background sheet".to_string(),
-        }],
-        RatatuiFrameMode::Todos => vec![RatatuiTranscriptRow {
-            kind: RatatuiRowKind::Info,
-            label: "info".to_string(),
-            body: format!("{} todos · active work visible", view.todo_items.len()),
-        }],
-        RatatuiFrameMode::Suggestion => vec![RatatuiTranscriptRow {
-            kind: RatatuiRowKind::Assistant,
-            label: "suggest".to_string(),
-            body: "A suggested next message is ready; Tab can accept once wired.".to_string(),
-        }],
-        RatatuiFrameMode::Settings => vec![RatatuiTranscriptRow {
-            kind: RatatuiRowKind::Info,
-            label: "info".to_string(),
-            body:
-                "overlay anchored above editor — ←/→ tabs · ↑/↓ settings · Enter open · Esc close"
-                    .to_string(),
-        }],
-        _ => view.transcript.clone(),
-    }
+    let offset = rows.len().saturating_sub(height);
+    let visible = rows.into_iter().skip(offset).rev().collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(visible), area);
+    offset
 }
 
 fn render_dock_area(
@@ -1329,7 +1790,13 @@ fn render_dock_area(
         RatatuiFrameMode::Question => render_dock_tray(
             frame,
             area,
-            "question · pending        ↑/↓ select · Enter confirm",
+            &view
+                .question_prompt
+                .as_ref()
+                .map(|prompt| format!("question {prompt} · ↑/↓ select · Enter confirm"))
+                .unwrap_or_else(|| {
+                    "question · pending        ↑/↓ select · Enter confirm".to_string()
+                }),
             &view.pending_answers,
             view.question_selected,
             view.theme.yellow,
@@ -1338,7 +1805,7 @@ fn render_dock_area(
         RatatuiFrameMode::Approval => render_dock_tray(
             frame,
             area,
-            "approval · required      A approve · D deny · /approve · /deny",
+            "approval · required      A approve · D deny · Enter confirm",
             &view.approval_items,
             0,
             view.theme.orange,
@@ -1347,7 +1814,7 @@ fn render_dock_area(
         RatatuiFrameMode::Background => render_dock_tray(
             frame,
             area,
-            "background · tasks        L list · R read · K kill draft",
+            "background · tasks · /background list · Esc close",
             &view.background_items,
             0,
             view.theme.green,
@@ -1371,6 +1838,7 @@ fn render_dock_area(
             view.theme.purple,
             view.theme,
         ),
+        _ if view.dock_label.is_empty() => {}
         _ => render_dock_sep(frame, area, &view.dock_label, view.theme),
     }
 }
@@ -1418,8 +1886,13 @@ fn render_dock_tray(
     frame.render_widget(block, area);
     let lines = items
         .iter()
-        .take(inner.height as usize)
         .enumerate()
+        .skip(
+            selected_index
+                .saturating_add(1)
+                .saturating_sub(inner.height as usize),
+        )
+        .take(inner.height as usize)
         .map(|(index, item)| {
             let selected = index == selected_index;
             let marker_style = if selected {
@@ -1442,7 +1915,7 @@ fn render_dock_tray(
             )
         })
         .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn render_dock_sep(
@@ -1454,12 +1927,15 @@ fn render_dock_sep(
     if area.height == 0 {
         return;
     }
-    let label_width = label.chars().count();
+    let label_width = terminal_cell_width(label);
     let rule_width = (area.width as usize).saturating_sub(label_width + 1);
     let line = Line::from(vec![
         Span::styled("─".repeat(rule_width), Style::new().fg(tokens.border_muted)),
         Span::raw(" "),
-        Span::styled(label.to_string(), Style::new().fg(tokens.fg_dim)),
+        Span::styled(
+            truncate_plain(label, area.width.saturating_sub(1) as usize),
+            Style::new().fg(tokens.fg_muted),
+        ),
     ]);
     frame.render_widget(Paragraph::new(line), area);
 }
@@ -1469,73 +1945,112 @@ fn render_editor(
     area: Rect,
     view: &RatatuiViewModel,
     running: bool,
+    lines: Vec<Line<'static>>,
+    cursor: (usize, usize),
 ) {
-    let border = if running {
-        view.theme.accent
+    let t = view.theme;
+    let border = if view.plan.is_some() {
+        t.purple
+    } else if running || !view.editor_is_placeholder {
+        t.accent
     } else {
-        view.theme.border_muted
+        t.accent_dim
+    };
+    let label = match (running, view.plan.is_some(), area.width) {
+        (true, true, _) => " Planning · read only · Esc stops ",
+        (true, _, 0..=50) => " Working · Esc stops ",
+        (true, _, 51..=74) => " turn running · Enter queues · Ctrl+Enter steers ",
+        (true, _, _) => {
+            " turn running · Enter queues follow-up · Ctrl+Enter steers · Esc interrupts "
+        }
+        (false, true, _) => " Plan · read only ",
+        (false, false, _) => " Ask OPPi ",
     };
     let block = Block::default()
-        .title(if running {
-            " turn running · Enter queues follow-up · Ctrl+Enter steers · Esc interrupts "
-        } else {
-            ""
-        })
+        .title(Span::styled(
+            label,
+            Style::new()
+                .fg(if view.plan.is_some() {
+                    t.purple
+                } else {
+                    t.accent_soft
+                })
+                .bold(),
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(border));
-    let inner_width = area.width.saturating_sub(4).max(8) as usize;
-    let lines = editor_lines(
-        &view.editor_placeholder,
-        inner_width,
-        view.theme,
-        view.editor_is_placeholder,
-    );
-    let lines = lines.into_iter().take(1).collect::<Vec<_>>();
+    let height = area.height.saturating_sub(2) as usize;
+    let first = (cursor.0 + 1).saturating_sub(height);
+    let lines = lines
+        .into_iter()
+        .skip(first)
+        .take(height)
+        .collect::<Vec<_>>();
+    if view.hardware_cursor && height > 0 && cursor.1 + 2 < area.width as usize {
+        frame.set_cursor_position((
+            area.x + 1 + cursor.1 as u16,
+            area.y + 1 + (cursor.0 - first) as u16,
+        ));
+    }
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn editor_lines(
     buffer: &str,
     width: usize,
+    padding_x: usize,
     tokens: RatatuiThemeTokens,
     is_placeholder: bool,
-) -> Vec<Line<'static>> {
+    cursor: Option<usize>,
+) -> (Vec<Line<'static>>, (usize, usize)) {
+    let padding_x = padding_x.min(width.saturating_sub(3));
+    let wrap_width = width.saturating_sub(3 + padding_x).max(1);
+    let cursor = if is_placeholder {
+        0
+    } else {
+        cursor.unwrap_or(buffer.len()).min(buffer.len())
+    };
+    let fg = Style::new().fg(tokens.fg);
+    let dim = Style::new().fg(tokens.fg_muted);
     let mut lines = Vec::new();
-    for (line_index, raw_line) in buffer.lines().enumerate() {
-        let wrapped = wrap_plain(raw_line, width.saturating_sub(2).max(1));
-        for (wrap_index, chunk) in wrapped.into_iter().enumerate() {
-            let prefix = if line_index == 0 && wrap_index == 0 {
-                "› "
+    let mut position = (0, 0);
+    let mut start = 0;
+    for raw in buffer.split('\n') {
+        let chunks = wrap_plain(raw, wrap_width);
+        let last = chunks.len() - 1;
+        for (index, chunk) in chunks.into_iter().enumerate() {
+            let prefix = if lines.is_empty() { "› " } else { "  " };
+            let mut spans = vec![Span::styled(prefix, Style::new().fg(tokens.accent).bold())];
+            if padding_x > 0 {
+                spans.push(Span::styled(" ".repeat(padding_x), fg));
+            }
+            let end = start + chunk.len();
+            if cursor >= start && (cursor < end || (cursor == end && index == last)) {
+                let (left, right) = chunk.split_at(cursor - start);
+                position = (lines.len(), 2 + padding_x + terminal_cell_width(left));
+                if !left.is_empty() {
+                    spans.push(Span::styled(left.to_string(), fg));
+                }
+                spans.push(Span::styled("█", Style::new().fg(tokens.accent)));
+                if !right.is_empty() {
+                    spans.push(Span::styled(
+                        right.to_string(),
+                        if is_placeholder { dim } else { fg },
+                    ));
+                }
             } else {
-                "  "
-            };
-            if is_placeholder && line_index == 0 && wrap_index == 0 {
-                lines.push(Line::from(vec![
-                    Span::styled(prefix, Style::new().fg(tokens.fg_dim)),
-                    Span::styled("█", Style::new().fg(tokens.fg)),
-                    Span::styled(chunk, Style::new().fg(tokens.fg_dim)),
-                ]));
-            } else {
-                lines.push(Line::from(vec![
-                    Span::styled(prefix, Style::new().fg(tokens.fg_dim)),
-                    Span::styled(chunk, Style::new().fg(tokens.fg_dim)),
-                    Span::styled("█", Style::new().fg(tokens.fg)),
-                ]));
+                spans.push(Span::styled(chunk, fg));
+            }
+            lines.push(Line::from(spans));
+            start = end;
+            if is_placeholder {
+                return (lines, position);
             }
         }
+        start += 1;
     }
-    if lines.is_empty() {
-        lines.push(Line::from(vec![
-            Span::styled("› ", Style::new().fg(tokens.fg_dim)),
-            Span::styled("█", Style::new().fg(tokens.fg)),
-            Span::styled(
-                "Ask, build, or type / for commands…",
-                Style::new().fg(tokens.fg_dim),
-            ),
-        ]));
-    }
-    lines
+    (lines, position)
 }
 
 fn render_footer(
@@ -1549,10 +2064,32 @@ fn render_footer(
     }
     let mut lines = vec![Line::from(footer_status_spans(view, area.width))];
     if show_hotkeys && !view.footer_hotkeys.trim().is_empty() {
-        lines.push(Line::from(Span::styled(
-            footer_hotkey_line(&view.footer_hotkeys),
-            Style::new().fg(view.theme.fg_dim),
-        )));
+        let text = footer_hotkey_line(&view.footer_hotkeys, area.width as usize);
+        let mut spans = Vec::new();
+        for hint in text.split("  ·  ") {
+            if !spans.is_empty() {
+                spans.push(Span::styled(
+                    "  ·  ",
+                    Style::new().fg(view.theme.accent_dim),
+                ));
+            }
+            if let Some((key, action)) = hint.split_once(' ') {
+                spans.push(Span::styled(
+                    key.to_string(),
+                    Style::new().fg(view.theme.accent_soft).bold(),
+                ));
+                spans.push(Span::styled(
+                    format!(" {action}"),
+                    Style::new().fg(view.theme.fg_muted),
+                ));
+            } else {
+                spans.push(Span::styled(
+                    hint.to_string(),
+                    Style::new().fg(view.theme.fg),
+                ));
+            }
+        }
+        lines.push(Line::from(spans));
     }
     frame.render_widget(Paragraph::new(lines), area);
 }
@@ -1568,77 +2105,140 @@ fn footer_status_spans(view: &RatatuiViewModel, width: u16) -> Vec<Span<'static>
         _ => tokens.green,
     };
     let (todos, queued) = footer_counts(&view.footer_left);
+    let configured = view.footer_left.contains("footer configured");
+    let usage = footer_named_part(&view.footer_left, "usage")
+        .or_else(|| (!configured).then(|| "session 0".to_string()));
+    let weekly = footer_named_part(&view.footer_left, "week");
+    let context = footer_named_part(&view.footer_left, "ctx")
+        .or_else(|| (!configured).then(|| "pending".to_string()));
+    let model = footer_named_part(&view.footer_left, "model")
+        .or_else(|| (!configured).then(|| pretty_model_name(&view.provider, &view.model)));
+    let permission = footer_named_part(&view.footer_left, "perm")
+        .or_else(|| (!configured).then(|| view.permission.clone()));
+    let memory = footer_named_part(&view.footer_left, "memory");
+    let workspace = footer_named_part(&view.footer_left, "workspace");
+    let split = workspace_header(view, width);
+    let hint = vec![
+        Span::styled("Alt+K", Style::new().fg(tokens.accent)),
+        Span::styled(
+            if view.footer_hotkeys.is_empty() {
+                " show help"
+            } else {
+                " hide help"
+            },
+            Style::new().fg(tokens.fg),
+        ),
+    ];
     let mut spans = vec![
         Span::styled(status_dot, Style::new().fg(status_color)),
         Span::styled(format!(" {status}"), Style::new().fg(status_color)),
-        footer_separator(tokens),
-        Span::styled("Alt+K", Style::new().fg(tokens.accent)),
-        Span::styled(" hide help", Style::new().fg(tokens.fg_muted)),
     ];
+    let max_width = if split {
+        let available = max_width.saturating_sub(spans_cell_width(&hint) + 2);
+        let mut detail = mode_spans(view);
+        if !detail.is_empty() {
+            detail.insert(0, footer_separator(tokens));
+        }
+        let room =
+            available.saturating_sub(spans_cell_width(&spans) + spans_cell_width(&detail) + 3);
+        spans.push(footer_separator(tokens));
+        spans.push(Span::styled(
+            truncate_plain(model.as_deref().unwrap_or_default(), room.min(42)),
+            Style::new().fg(tokens.fg).bold(),
+        ));
+        spans.extend(detail);
+        available
+    } else {
+        spans.push(footer_separator(tokens));
+        spans.extend(hint.clone());
+        max_width
+    };
 
-    if width >= 56 {
+    if width >= 56
+        && let Some(usage) = usage.as_ref().filter(|s| s.as_str() != "session 0")
+    {
         try_push_footer_group(
             &mut spans,
             vec![
                 footer_separator(tokens),
-                Span::styled("sess ", Style::new().fg(tokens.fg_dim)),
-                Span::styled("3k", Style::new().fg(tokens.fg)),
-                Span::styled(" 1% ", Style::new().fg(tokens.fg_muted)),
-                Span::styled(FOOTER_SESSION_BAR, Style::new().fg(tokens.green)),
+                Span::styled("usage ", Style::new().fg(tokens.fg_dim)),
+                Span::styled(usage.clone(), Style::new().fg(tokens.fg_muted)),
+                Span::raw(" "),
+                footer_bar_span(footer_used_percent(&usage), tokens.green),
             ],
             max_width,
         );
     }
-    if width >= 132 {
+    if (width >= 128
+        || usage
+            .as_deref()
+            .is_none_or(|value| value.starts_with("session ")))
+        && let Some(weekly) = weekly
+    {
         try_push_footer_group(
             &mut spans,
             vec![
                 footer_separator(tokens),
-                Span::styled("wk ", Style::new().fg(tokens.fg_dim)),
-                Span::styled("7M", Style::new().fg(tokens.fg)),
-                Span::styled(" 1% ", Style::new().fg(tokens.fg_muted)),
-                Span::styled(FOOTER_WEEK_BAR, Style::new().fg(tokens.blue)),
+                Span::styled("week ", Style::new().fg(tokens.fg_dim)),
+                Span::styled(weekly.clone(), Style::new().fg(tokens.fg_muted)),
+                Span::raw(" "),
+                footer_bar_span(footer_used_percent(&weekly), tokens.blue),
             ],
             max_width,
         );
     }
-    if width >= 100 {
-        try_push_footer_group(
+    // On compact layouts the header is responsible for both modes.
+    let mut deferred_modes = None;
+    if !split
+        && width >= 100
+        && let Some(model) = model.as_ref()
+    {
+        let shown = try_push_footer_group(
             &mut spans,
             vec![
                 footer_separator(tokens),
                 Span::styled("model ", Style::new().fg(tokens.fg_dim)),
                 Span::styled(
-                    truncate_plain(&view.model, 18),
+                    truncate_plain(model, 24),
                     Style::new().fg(tokens.accent_soft),
                 ),
             ],
             max_width,
         );
+        if shown && view.effort.is_some() {
+            let mut modes = vec![footer_separator(tokens)];
+            modes.extend(mode_spans(view));
+            if view.fast || view.effort.as_deref() == Some("Persistent") {
+                try_push_footer_group(&mut spans, modes, max_width);
+            } else {
+                deferred_modes = Some((spans.len(), modes));
+            }
+        }
     }
-    if width >= 80 {
+    if !split
+        && width >= 80
+        && let Some(permission) = permission.as_ref()
+    {
         try_push_footer_group(
             &mut spans,
             vec![
                 footer_separator(tokens),
                 Span::styled("perm ".to_string(), Style::new().fg(tokens.fg_dim)),
-                Span::styled(
-                    view.permission.clone(),
-                    permission_style(&view.permission, tokens),
-                ),
+                Span::styled(permission.clone(), permission_style(permission, tokens)),
             ],
             max_width,
         );
     }
     if width >= 70
+        && let Some(context) = context.as_ref().filter(|s| s.as_str() != "pending")
         && !try_push_footer_group(
             &mut spans,
             vec![
                 footer_separator(tokens),
                 Span::styled("ctx ", Style::new().fg(tokens.fg_dim)),
-                Span::styled("100k/272k", Style::new().fg(tokens.fg)),
-                Span::styled(" 37% ", Style::new().fg(tokens.fg_muted)),
-                Span::styled(FOOTER_CONTEXT_BAR, Style::new().fg(tokens.purple)),
+                Span::styled(context.clone(), Style::new().fg(tokens.fg_muted)),
+                Span::raw(" "),
+                footer_bar_span(footer_used_percent(&context), tokens.purple),
             ],
             max_width,
         )
@@ -1648,8 +2248,46 @@ fn footer_status_spans(view: &RatatuiViewModel, width: u16) -> Vec<Span<'static>
             vec![
                 footer_separator(tokens),
                 Span::styled("ctx ", Style::new().fg(tokens.fg_dim)),
-                Span::styled("37% ", Style::new().fg(tokens.fg_muted)),
-                Span::styled(FOOTER_CONTEXT_BAR, Style::new().fg(tokens.purple)),
+                Span::styled(context.clone(), Style::new().fg(tokens.fg_muted)),
+                Span::raw(" "),
+                footer_bar_span(None, tokens.purple),
+            ],
+            max_width,
+        );
+    }
+    if (split || width >= 108)
+        && let Some(memory) = memory.as_ref()
+    {
+        try_push_footer_group(
+            &mut spans,
+            vec![
+                footer_separator(tokens),
+                Span::styled("memory ", Style::new().fg(tokens.fg_dim)),
+                Span::styled(
+                    truncate_plain(memory, 18),
+                    Style::new().fg(match memory.as_str() {
+                        "Setup" => tokens.orange,
+                        "Off" => tokens.fg_muted,
+                        _ => tokens.accent_soft,
+                    }),
+                ),
+            ],
+            max_width,
+        );
+    }
+    if !split
+        && width >= 132
+        && let Some(workspace) = workspace.as_ref()
+    {
+        try_push_footer_group(
+            &mut spans,
+            vec![
+                footer_separator(tokens),
+                Span::styled("path ", Style::new().fg(tokens.fg_dim)),
+                Span::styled(
+                    truncate_plain(workspace, 28),
+                    Style::new().fg(tokens.fg_muted),
+                ),
             ],
             max_width,
         );
@@ -1678,7 +2316,47 @@ fn footer_status_spans(view: &RatatuiViewModel, width: u16) -> Vec<Span<'static>
             );
         }
     }
+    if let Some((after_model, modes)) = deferred_modes
+        && spans_cell_width(&spans) + spans_cell_width(&modes) <= max_width
+    {
+        spans.splice(after_model..after_model, modes);
+    }
+    if split {
+        let padding =
+            usize::from(width).saturating_sub(spans_cell_width(&spans) + spans_cell_width(&hint));
+        spans.push(Span::raw(" ".repeat(padding)));
+        spans.extend(hint);
+    }
     spans
+}
+
+fn footer_used_percent(text: &str) -> Option<u8> {
+    let percent = text.split_whitespace().find_map(|part| {
+        part.strip_suffix('%')
+            .and_then(|value| value.parse::<u8>().ok())
+            .map(|value| value.min(100))
+    })?;
+    if text.split_whitespace().any(|part| part == "left") {
+        Some(100_u8.saturating_sub(percent))
+    } else {
+        Some(percent)
+    }
+}
+
+fn footer_bar_span(percent: Option<u8>, color: Color) -> Span<'static> {
+    let filled = percent
+        .map(|percent| ((percent as usize * FOOTER_BAR_WIDTH) + 50) / 100)
+        .unwrap_or(0)
+        .min(FOOTER_BAR_WIDTH);
+    let empty = FOOTER_BAR_WIDTH.saturating_sub(filled);
+    Span::styled(
+        format!(
+            "{}{}",
+            FOOTER_FILLED_BAR.to_string().repeat(filled),
+            FOOTER_EMPTY_BAR.to_string().repeat(empty)
+        ),
+        Style::new().fg(color),
+    )
 }
 
 fn try_push_footer_group(
@@ -1705,13 +2383,23 @@ fn footer_separator(tokens: RatatuiThemeTokens) -> Span<'static> {
     Span::styled(" · ", Style::new().fg(tokens.fg_dim))
 }
 
-fn footer_hotkey_line(hotkeys: &str) -> String {
-    hotkeys
+fn footer_hotkey_line(hotkeys: &str, width: usize) -> String {
+    let mut line = String::new();
+    for part in hotkeys
         .split("  ")
         .map(str::trim)
         .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("  ·  ")
+    {
+        let separator = if line.is_empty() { "" } else { "  ·  " };
+        if terminal_cell_width(&line) + terminal_cell_width(separator) + terminal_cell_width(part)
+            > width
+        {
+            break;
+        }
+        line.push_str(separator);
+        line.push_str(part);
+    }
+    line
 }
 
 fn footer_counts(text: &str) -> (usize, usize) {
@@ -1726,6 +2414,14 @@ fn footer_counts(text: &str) -> (usize, usize) {
         }
     }
     (todos, queued)
+}
+
+fn footer_named_part(text: &str, name: &str) -> Option<String> {
+    text.split(" · ").find_map(|part| {
+        let part = part.trim();
+        let value = part.strip_prefix(name)?.trim_start();
+        (!value.is_empty()).then(|| value.to_string())
+    })
 }
 
 fn permission_style(permission: &str, tokens: RatatuiThemeTokens) -> Style {
@@ -1751,23 +2447,58 @@ fn render_slash_overlay(
     editor_area: Rect,
     view: &RatatuiViewModel,
 ) {
-    let items = view.slash_items.iter().take(7).cloned().collect::<Vec<_>>();
-    let rows = items.len().min(7) as u16;
-    let height = rows.saturating_add(2).max(3);
+    let max_visible = view
+        .slash_max_visible
+        .max(1)
+        .min(MAX_AUTOCOMPLETE_MAX_VISIBLE)
+        .min(usize::from(editor_area.y.saturating_sub(2)).max(1));
+    let items = &view.slash_items;
+    let first = view
+        .slash_selected
+        .saturating_add(1)
+        .saturating_sub(max_visible);
+    let rows = items.len().min(max_visible) as u16;
+    let height = rows.saturating_add(2).max(3).min(editor_area.y);
     let popup = Rect {
         x: editor_area.x,
         y: editor_area.y.saturating_sub(height),
         width: editor_area.width,
         height,
     };
+    let title = if items.is_empty() {
+        " commands ".to_owned()
+    } else {
+        format!(" commands  {}/{} ", view.slash_selected + 1, items.len())
+    };
     let block = Block::default()
-        .title(" commands ")
+        .title(Span::styled(
+            title,
+            Style::new().fg(view.theme.accent).bold(),
+        ))
+        .title_bottom(Span::styled(
+            if popup.width >= 61 {
+                " ↑↓ choose   Tab complete   Enter use   Esc hide "
+            } else {
+                " Tab complete   Esc hide "
+            },
+            Style::new().fg(view.theme.fg_muted),
+        ))
+        .style(view.theme.bg_style())
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(view.theme.border_muted));
+        .border_style(Style::new().fg(view.theme.accent_dim));
     let inner = block.inner(popup);
     frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
+    let column = items
+        .iter()
+        .skip(first)
+        .take(max_visible)
+        .map(|item| terminal_cell_width(item.insert.trim()))
+        .max()
+        .unwrap_or(0)
+        .clamp(14, 32)
+        .min(usize::from(inner.width) / 2);
     let lines = if items.is_empty() {
         vec![Line::from(Span::styled(
             "no commands match",
@@ -1776,8 +2507,9 @@ fn render_slash_overlay(
     } else {
         items
             .iter()
-            .take(7)
             .enumerate()
+            .skip(first)
+            .take(max_visible)
             .map(|(index, item)| {
                 let selected = index == view.slash_selected;
                 let marker_style = if selected {
@@ -1791,9 +2523,9 @@ fn render_slash_overlay(
                     Style::new().fg(view.theme.accent)
                 };
                 let detail_style = if selected {
-                    view.theme.selected_style().fg(view.theme.fg_dim)
+                    view.theme.selected_style().fg(view.theme.fg)
                 } else {
-                    Style::new().fg(view.theme.fg_dim)
+                    Style::new().fg(view.theme.fg_muted)
                 };
                 let space_style = if selected {
                     view.theme.selected_style()
@@ -1805,12 +2537,18 @@ fn render_slash_overlay(
                         (if selected { "›" } else { " " }.to_string(), marker_style),
                         (" ".to_string(), space_style),
                         (
-                            format!("{:<14}", truncate_plain(&item.insert, 14)),
+                            format!("{:<column$}", truncate_plain(item.insert.trim(), column)),
                             command_style,
                         ),
                         (" ".to_string(), space_style),
                         (
-                            truncate_plain(&item.detail, inner.width.saturating_sub(18) as usize),
+                            truncate_plain(
+                                item.detail
+                                    .split(" aliases: ")
+                                    .next()
+                                    .unwrap_or(&item.detail),
+                                usize::from(inner.width).saturating_sub(column + 4),
+                            ),
                             detail_style,
                         ),
                     ],
@@ -1831,7 +2569,7 @@ fn slash_essential_items(view: &RatatuiViewModel) -> Vec<SlashPaletteItem> {
         ("/sessions", "resume or inspect sessions"),
         ("/background", "show background tasks"),
         ("/todos", "show active todos"),
-        ("/effort", "model-aware thinking slider"),
+        ("/effort", "default thinking slider"),
         ("/exit", "restore terminal and exit"),
     ];
     let mut ordered = Vec::new();
@@ -1884,115 +2622,6 @@ fn slash_key_action_name(key: &str) -> SlashKeyAction {
     }
 }
 
-fn render_settings_overlay(frame: &mut ratatui::Frame<'_>, anchor: Rect, view: &RatatuiViewModel) {
-    let width = anchor.width;
-    let root_sections = settings_root_overlay_sections(&view.overlay_items);
-    let selected = view
-        .settings_selected
-        .min(view.overlay_items.len().saturating_sub(1));
-    let active_section = root_sections
-        .iter()
-        .find(|section| section.indices.contains(&selected))
-        .or_else(|| root_sections.first());
-    let tab_line_count = if root_sections.len() > 1 {
-        settings_horizontal_tab_line_count(&root_sections, width.saturating_sub(2))
-    } else {
-        0
-    };
-    let desired_height = if root_sections.len() > 1 {
-        active_section
-            .map(|section| {
-                (section.indices.len() as u16)
-                    .saturating_mul(2)
-                    .saturating_add(tab_line_count)
-                    .saturating_add(7)
-            })
-            .unwrap_or_else(|| view.overlay_items.len() as u16 + 4)
-    } else {
-        active_section
-            .map(|section| (section.indices.len() as u16).saturating_mul(2) + 7)
-            .unwrap_or_else(|| view.overlay_items.len() as u16 + 4)
-    };
-    let height = overlay_height(anchor.y, desired_height);
-    let popup = Rect {
-        x: anchor.x,
-        y: anchor.y.saturating_sub(height),
-        width,
-        height,
-    };
-    let block = Block::default()
-        .title(format!(" {} ", view.overlay_title))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(view.theme.accent));
-    let inner = block.inner(popup);
-    frame.render_widget(Clear, popup);
-    frame.render_widget(block, popup);
-    let mut lines = Vec::new();
-    if root_sections.len() > 1 {
-        let active_section = active_section.expect("root settings section exists");
-        let content_width = inner.width.max(20);
-        lines.extend(settings_horizontal_tab_lines(
-            view,
-            &root_sections,
-            &active_section.name,
-            inner.width,
-        ));
-        lines.push(Line::from(""));
-        let mut content_lines = Vec::<Line<'_>>::new();
-        content_lines.push(Line::from(Span::styled(
-            "←/→ tabs  ↑/↓ settings  Enter/Space open  Esc close",
-            Style::new().fg(view.theme.fg_dim),
-        )));
-        content_lines.push(Line::from(""));
-        for index in &active_section.indices {
-            let item = &view.overlay_items[*index];
-            let selected = *index == selected;
-            content_lines.push(settings_overlay_item_line(
-                view,
-                item,
-                selected,
-                content_width,
-            ));
-            content_lines.push(settings_overlay_detail_line(
-                view,
-                item,
-                selected,
-                content_width,
-            ));
-        }
-        content_lines.push(Line::from(""));
-        let summary = format!(
-            "{} · {} settings · active: {}",
-            view.overlay_title,
-            view.overlay_items.len(),
-            settings_section_display_label(&active_section.name)
-        );
-        content_lines.push(Line::from(Span::styled(
-            truncate_plain(&summary, content_width as usize),
-            Style::new().fg(view.theme.fg_dim),
-        )));
-        lines.extend(content_lines);
-    } else {
-        lines = view
-            .overlay_items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                settings_overlay_item_line(view, item, index == view.settings_selected, inner.width)
-            })
-            .collect::<Vec<_>>();
-        lines.push(Line::from(vec![
-            Span::styled("─ ", Style::new().fg(view.theme.border_muted)),
-            Span::styled(
-                "↑↓ select  Enter open  Space change  Esc close",
-                Style::new().fg(view.theme.fg_dim),
-            ),
-        ]));
-    }
-    frame.render_widget(Paragraph::new(lines), inner);
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SettingsOverlaySection {
     name: String,
@@ -2001,76 +2630,10 @@ struct SettingsOverlaySection {
 
 fn settings_section_display_label(section: &str) -> String {
     match section {
-        "General" => "⚙️ General".to_string(),
-        "Pi" => "🧩 Pi".to_string(),
-        "AI" => "🤖 AI".to_string(),
-        "Account" => "🔑 Account".to_string(),
-        "Permissions" | "Safety" => "🔐 Permissions".to_string(),
-        "Theme" | "Appearance" => "🎨 Theme".to_string(),
-        "Footer" => "🧭 Footer".to_string(),
-        "Compaction" => "🗜️ Compaction".to_string(),
-        "Memory" => "🧠 Memory".to_string(),
-        "Workspace" => "🗂️ Workspace".to_string(),
+        "Safety" => "Permissions".to_string(),
+        "Appearance" => "Theme".to_string(),
         other => other.to_string(),
     }
-}
-
-fn settings_horizontal_tab_line_count(sections: &[SettingsOverlaySection], width: u16) -> u16 {
-    if sections.is_empty() {
-        return 0;
-    }
-    let width = usize::from(width.max(1));
-    let mut lines = 1;
-    let mut used = 0usize;
-    for section in sections {
-        let label = format!(" {} ", settings_section_display_label(&section.name));
-        let segment_width = terminal_cell_width(&label);
-        let separator_width = usize::from(used > 0) * 2;
-        if used > 0 && used + separator_width + segment_width > width {
-            lines += 1;
-            used = segment_width;
-        } else {
-            used += separator_width + segment_width;
-        }
-    }
-    lines
-}
-
-fn settings_horizontal_tab_lines<'a>(
-    view: &RatatuiViewModel,
-    sections: &[SettingsOverlaySection],
-    active_section: &str,
-    width: u16,
-) -> Vec<Line<'a>> {
-    let width = usize::from(width.max(1));
-    let mut lines = Vec::<Line<'a>>::new();
-    let mut spans = Vec::<Span<'a>>::new();
-    let mut used = 0usize;
-    for section in sections {
-        let active = section.name == active_section;
-        let label = format!(" {} ", settings_section_display_label(&section.name));
-        let segment_width = terminal_cell_width(&label);
-        let separator_width = usize::from(!spans.is_empty()) * 2;
-        if !spans.is_empty() && used + separator_width + segment_width > width {
-            lines.push(Line::from(std::mem::take(&mut spans)));
-            used = 0;
-        }
-        if !spans.is_empty() {
-            spans.push(Span::raw("  "));
-            used += 2;
-        }
-        let style = if active {
-            view.theme.selected_style().fg(view.theme.accent)
-        } else {
-            Style::new().fg(view.theme.fg_muted)
-        };
-        spans.push(Span::styled(label, style));
-        used += segment_width;
-    }
-    if !spans.is_empty() {
-        lines.push(Line::from(spans));
-    }
-    lines
 }
 
 fn settings_root_overlay_sections(items: &[RatatuiOverlayItem]) -> Vec<SettingsOverlaySection> {
@@ -2092,87 +2655,35 @@ fn settings_root_overlay_sections(items: &[RatatuiOverlayItem]) -> Vec<SettingsO
     sections
 }
 
-fn settings_overlay_item_line<'a>(
-    view: &RatatuiViewModel,
-    item: &'a RatatuiOverlayItem,
-    selected: bool,
-    width: u16,
-) -> Line<'a> {
-    let marker_style = if selected {
-        view.theme.selected_style().fg(view.theme.accent)
-    } else {
-        Style::new().fg(view.theme.accent)
-    };
-    let label_style = if selected {
-        view.theme.selected_style().fg(view.theme.fg)
-    } else {
-        Style::new().fg(view.theme.fg)
-    };
-    let value_style = if selected {
-        view.theme.selected_style().fg(view.theme.fg_muted)
-    } else {
-        Style::new().fg(view.theme.fg_muted)
-    };
-    let label = item
-        .label
-        .split_once(" › ")
-        .map(|(_, label)| label)
-        .unwrap_or(item.label.as_str());
-    let value_width = width
-        .saturating_sub(6)
-        .saturating_sub(label.chars().count() as u16) as usize;
-    let space_style = if selected {
-        view.theme.selected_style()
-    } else {
-        Style::new()
-    };
-    let separator_style = if selected {
-        view.theme.selected_style().fg(view.theme.fg_dim)
-    } else {
-        Style::new().fg(view.theme.fg_dim)
-    };
-    styled_line_with_fill(
-        vec![
-            (if selected { "›" } else { " " }.to_string(), marker_style),
-            (" ".to_string(), space_style),
-            (label.to_string(), label_style),
-            (" — ".to_string(), separator_style),
-            (truncate_plain(&item.value, value_width), value_style),
-        ],
-        width,
-        selected.then_some(view.theme.selected_style()),
-    )
+fn filtered_settings_overlay_indices(items: &[RatatuiOverlayItem], query: &str) -> Vec<usize> {
+    let query = query.trim().to_ascii_lowercase();
+    let mut ranked = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| settings_overlay_item_matches_query(item, &query).then_some(i))
+        .collect::<Vec<_>>();
+    if !query.is_empty() {
+        ranked.sort_by_key(|i| workspace::search_rank(&items[*i].label, &query));
+    }
+    ranked
 }
 
-fn settings_overlay_detail_line<'a>(
-    view: &RatatuiViewModel,
-    item: &'a RatatuiOverlayItem,
-    selected: bool,
-    width: u16,
-) -> Line<'a> {
-    let detail_style = if selected {
-        view.theme.selected_style().fg(view.theme.fg_dim)
-    } else {
-        Style::new().fg(view.theme.fg_dim)
-    };
-    let indent_style = if selected {
-        view.theme.selected_style()
-    } else {
-        Style::new()
-    };
-    styled_line_with_fill(
-        vec![
-            ("    ".to_string(), indent_style),
-            (
-                truncate_plain(&item.detail, width.saturating_sub(4) as usize),
-                detail_style,
-            ),
-        ],
-        width,
-        selected.then_some(view.theme.selected_style()),
+fn settings_overlay_item_matches_query(item: &RatatuiOverlayItem, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let haystack = format!(
+        "{} {} {} {}",
+        item.label,
+        item.value,
+        item.detail,
+        command_search_terms(&item.label)
     )
+    .to_ascii_lowercase();
+    query.split_whitespace().all(|term| haystack.contains(term))
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OverlayItem {
     label: &'static str,
@@ -2180,6 +2691,7 @@ struct OverlayItem {
     detail: &'static str,
 }
 
+#[cfg(test)]
 fn default_settings_overlay_items() -> Vec<RatatuiOverlayItem> {
     settings_overlay_items()
         .into_iter()
@@ -2191,23 +2703,13 @@ fn default_settings_overlay_items() -> Vec<RatatuiOverlayItem> {
         .collect()
 }
 
-fn settings_overlay_items_for_session(session: &ShellSession) -> Vec<RatatuiOverlayItem> {
-    let mut items = default_settings_overlay_items();
-    if let Some(item) = items
-        .iter_mut()
-        .find(|item| item.label == "General › Goal mode")
-    {
-        item.value = session.goal_status_label();
-    }
-    items
-}
-
+#[cfg(test)]
 fn settings_overlay_items() -> Vec<OverlayItem> {
     vec![
         OverlayItem {
-            label: "General › Status shortcuts",
+            label: "General › Status & usage",
             value: "/usage",
-            detail: "Usage/status, keybindings, and debug surfaces",
+            detail: "Usage/status, footer, and debug surfaces",
         },
         OverlayItem {
             label: "General › Goal mode",
@@ -2220,14 +2722,19 @@ fn settings_overlay_items() -> Vec<OverlayItem> {
             detail: "Browse and resume prior sessions",
         },
         OverlayItem {
+            label: "General › Question timeout",
+            value: "5m",
+            detail: "ask_user timeout before recommended/default answers",
+        },
+        OverlayItem {
             label: "Pi › Main model",
-            value: "gpt-5-codex",
+            value: "gpt-5.5",
             detail: "Select the default model for OPPi turns",
         },
         OverlayItem {
-            label: "Pi › Effort",
+            label: "Pi › Default thinking",
             value: "auto",
-            detail: "Model-aware thinking slider for the main model",
+            detail: "Pi defaultThinkingLevel for the main model",
         },
         OverlayItem {
             label: "Pi › Scoped models",
@@ -2250,19 +2757,274 @@ fn settings_overlay_items() -> Vec<OverlayItem> {
             detail: "Subscription and API authentication",
         },
         OverlayItem {
-            label: "Footer › Status bar",
-            value: "live",
-            detail: "Footer help, usage, todos, model, permission, and memory chips",
+            label: "Pi › MCP",
+            value: "unchecked",
+            detail: "Broker status, tools, and diagnostics",
+        },
+        OverlayItem {
+            label: "Pi › Follow-up mode",
+            value: "all",
+            detail: "Alt+Enter queue delivery mode",
+        },
+        OverlayItem {
+            label: "Pi › Steering mode",
+            value: "all",
+            detail: "Ctrl+Enter active-turn delivery mode",
+        },
+        OverlayItem {
+            label: "Pi › Quiet startup",
+            value: "disabled",
+            detail: "Suppress the non-critical ready banner",
+        },
+        OverlayItem {
+            label: "Pi › Double escape",
+            value: "tree",
+            detail: "Action for empty-editor double Escape",
+        },
+        OverlayItem {
+            label: "Pi › Tree filter",
+            value: "default",
+            detail: "Default entries and sessions filter",
+        },
+        OverlayItem {
+            label: "Pi › Skill commands",
+            value: "enabled",
+            detail: "Register skills as /skill:name commands",
+        },
+        OverlayItem {
+            label: "Pi › Autocomplete items",
+            value: "5",
+            detail: "Maximum visible command suggestions",
+        },
+        OverlayItem {
+            label: "Pi › Hardware cursor",
+            value: "disabled",
+            detail: "Keep the terminal cursor visible for IME support",
+        },
+        OverlayItem {
+            label: "Pi › Editor padding",
+            value: "0",
+            detail: "Horizontal input padding",
+        },
+        OverlayItem {
+            label: "Pi › Terminal progress",
+            value: "disabled",
+            detail: "Show OSC 9;4 progress indicators",
+        },
+        OverlayItem {
+            label: "Pi › Clear on shrink",
+            value: "disabled",
+            detail: "Clear stale terminal rows after shrink",
+        },
+        OverlayItem {
+            label: "Pi › Collapse changelog",
+            value: "stable Pi",
+            detail: "Stable Pi update UI only; no native toggle",
+        },
+        OverlayItem {
+            label: "Pi › Install telemetry",
+            value: "stable Pi",
+            detail: "Stable Pi install/update ping only; no native toggle",
+        },
+        OverlayItem {
+            label: "Pi › Show images",
+            value: "shown",
+            detail: "Render supported images inline in capable terminals",
+        },
+        OverlayItem {
+            label: "Pi › Image width",
+            value: "80",
+            detail: "Preferred inline image width in terminal cells",
+        },
+        OverlayItem {
+            label: "Pi › Auto-resize images",
+            value: "enabled",
+            detail: "Resize large images before providers",
+        },
+        OverlayItem {
+            label: "Pi › Block images",
+            value: "allowed",
+            detail: "Prevent images from being sent to providers",
+        },
+        OverlayItem {
+            label: "Pi › Preview capability",
+            value: "detect",
+            detail: "Show terminal image preview support",
+        },
+        OverlayItem {
+            label: "Footer › Workspace path",
+            value: "shown",
+            detail: "Show current project path in the footer area",
+        },
+        OverlayItem {
+            label: "Footer › Hotkey help",
+            value: "shown",
+            detail: "Show the Alt+K help row below the footer",
+        },
+        OverlayItem {
+            label: "Footer › Usage display",
+            value: "session + weekly",
+            detail: "Session and weekly usage chip visibility",
+        },
+        OverlayItem {
+            label: "Footer › Model chip",
+            value: "shown",
+            detail: "Show active provider/model in footer",
+        },
+        OverlayItem {
+            label: "Footer › Permission chip",
+            value: "shown",
+            detail: "Show active permission mode in footer",
+        },
+        OverlayItem {
+            label: "Footer › Memory chip",
+            value: "shown",
+            detail: "Show memory status in footer",
+        },
+        OverlayItem {
+            label: "Footer › Context chip",
+            value: "shown",
+            detail: "Show context usage in footer",
         },
         OverlayItem {
             label: "Memory › Hoppi",
-            value: "client-hosted",
+            value: "runtime-backed",
             detail: "Recall, dashboard, and maintenance",
         },
         OverlayItem {
-            label: "Compaction › Context handoff",
+            label: "Memory › Enabled",
+            value: "enabled",
+            detail: "Enable runtime-backed Hoppi memory recall/write behavior",
+        },
+        OverlayItem {
+            label: "Memory › Backend package",
+            value: HOPPI_PACKAGE_NAME,
+            detail: "Install or update Hoppi backend",
+        },
+        OverlayItem {
+            label: "Memory › Agent model",
+            value: "auto",
+            detail: "Memory distillation model preference",
+        },
+        OverlayItem {
+            label: "Memory › Deep dream model",
+            value: "auto",
+            detail: "Deep memory reconciliation model",
+        },
+        OverlayItem {
+            label: "Memory › Startup recall",
+            value: "enabled",
+            detail: "Inject startup memory context",
+        },
+        OverlayItem {
+            label: "Memory › Task-start recall",
+            value: "enabled",
+            detail: "Recall relevant memories at task start",
+        },
+        OverlayItem {
+            label: "Memory › Turn summaries",
+            value: "enabled",
+            detail: "Save bounded turn summaries",
+        },
+        OverlayItem {
+            label: "Memory › Idle dream mode",
+            value: "enabled",
+            detail: "Consolidate dirty memory while idle",
+        },
+        OverlayItem {
+            label: "Memory › First-start install offer",
+            value: "ask",
+            detail: "Ask once before installing Hoppi",
+        },
+        OverlayItem {
+            label: "Memory › Sync",
+            value: "disabled",
+            detail: "Enable opt-in Hoppi sync",
+        },
+        OverlayItem {
+            label: "Memory › Sync now",
             value: "manual",
-            detail: "Manual memory compaction and maintenance shortcuts",
+            detail: "Run pull and push now",
+        },
+        OverlayItem {
+            label: "Memory › Pull now",
+            value: "manual",
+            detail: "Pull shared memory now",
+        },
+        OverlayItem {
+            label: "Memory › Push now",
+            value: "manual",
+            detail: "Push shared memory now",
+        },
+        OverlayItem {
+            label: "Memory › Sync repo",
+            value: "not configured",
+            detail: "Local Hoppi sync repository path",
+        },
+        OverlayItem {
+            label: "Memory › Sync remote",
+            value: "not configured",
+            detail: "Git remote URL for shared memory",
+        },
+        OverlayItem {
+            label: "Memory › Sync startup pull",
+            value: "enabled",
+            detail: "Pull shared memory when native OPPi starts",
+        },
+        OverlayItem {
+            label: "Memory › Sync exit push",
+            value: "enabled",
+            detail: "Push shared memory when native OPPi exits",
+        },
+        OverlayItem {
+            label: "Memory › Sync background",
+            value: "off",
+            detail: "Background sync interval",
+        },
+        OverlayItem {
+            label: "Memory › Sync encryption",
+            value: "none/env",
+            detail: "Sync encryption source",
+        },
+        OverlayItem {
+            label: "Memory › Sync passphrase env",
+            value: DEFAULT_SYNC_PASSPHRASE_ENV,
+            detail: "Environment variable for sync passphrase",
+        },
+        OverlayItem {
+            label: "Memory › Sync passphrase file",
+            value: "not configured",
+            detail: "File path for sync passphrase",
+        },
+        OverlayItem {
+            label: "Memory › Sync conflict mode",
+            value: "keep-both",
+            detail: "Sync conflict handling",
+        },
+        OverlayItem {
+            label: "Compaction › Idle compaction",
+            value: "enabled",
+            detail: "Compact after idle time and context threshold",
+        },
+        OverlayItem {
+            label: "Compaction › Idle time",
+            value: "5m",
+            detail: "Minutes idle before automatic compaction",
+        },
+        OverlayItem {
+            label: "Compaction › Idle context threshold",
+            value: "70%",
+            detail: "Context usage required for idle compaction",
+        },
+        OverlayItem {
+            label: "Compaction › Smart compact threshold",
+            value: "65%",
+            detail: "Todo checkpoint context threshold",
+        },
+        OverlayItem {
+            label: "Compaction › Compact now",
+            value: "handoff",
+            detail: "Create a todo-aware memory handoff now",
         },
         OverlayItem {
             label: "Permissions › Mode",
@@ -2270,9 +3032,114 @@ fn settings_overlay_items() -> Vec<OverlayItem> {
             detail: "Read/write/network approval policy",
         },
         OverlayItem {
+            label: "Permissions › Auto-review timeout",
+            value: "45s",
+            detail: "Guardian reviewer timeout before fail-closed",
+        },
+        OverlayItem {
+            label: "Permissions › Reviewer model",
+            value: "auto",
+            detail: "Non-Meridian reviewer model or auto",
+        },
+        OverlayItem {
+            label: "Permissions › Sandbox validation",
+            value: "check",
+            detail: "Preview effective roots and path issues",
+        },
+        OverlayItem {
+            label: "Permissions › Use workspace roots",
+            value: "current",
+            detail: "Set project/read/write roots to the current workspace",
+        },
+        OverlayItem {
+            label: "Permissions › Reset sandbox roots",
+            value: "default",
+            detail: "Restore project/read/write root fallback behavior",
+        },
+        OverlayItem {
+            label: "Permissions › Browse project root",
+            value: "picker",
+            detail: "Choose a project root from directories on disk",
+        },
+        OverlayItem {
+            label: "Permissions › Add project root",
+            value: "add",
+            detail: "Append a project root from directories on disk",
+        },
+        OverlayItem {
+            label: "Permissions › Remove project root",
+            value: "remove",
+            detail: "Remove a configured project root",
+        },
+        OverlayItem {
+            label: "Permissions › Browse readable root",
+            value: "picker",
+            detail: "Choose a readable root from directories on disk",
+        },
+        OverlayItem {
+            label: "Permissions › Add readable root",
+            value: "add",
+            detail: "Append a readable root from directories on disk",
+        },
+        OverlayItem {
+            label: "Permissions › Remove readable root",
+            value: "remove",
+            detail: "Remove a configured readable root",
+        },
+        OverlayItem {
+            label: "Permissions › Browse writable root",
+            value: "picker",
+            detail: "Choose a writable root from directories on disk",
+        },
+        OverlayItem {
+            label: "Permissions › Add writable root",
+            value: "add",
+            detail: "Append a writable root from directories on disk",
+        },
+        OverlayItem {
+            label: "Permissions › Remove writable root",
+            value: "remove",
+            detail: "Remove a configured writable root",
+        },
+        OverlayItem {
+            label: "Permissions › Sandbox internet",
+            value: "blocked",
+            detail: "Network access for sandboxed tools",
+        },
+        OverlayItem {
+            label: "Permissions › Sandbox SSH",
+            value: "blocked",
+            detail: "SSH/network access for sandboxed tools",
+        },
+        OverlayItem {
+            label: "Permissions › Project roots",
+            value: "default",
+            detail: "Default root set for sandbox read/write",
+        },
+        OverlayItem {
+            label: "Permissions › Readable roots",
+            value: "project roots",
+            detail: "Sandbox paths readable by tools",
+        },
+        OverlayItem {
+            label: "Permissions › Writable roots",
+            value: "project roots",
+            detail: "Sandbox paths writable by tools",
+        },
+        OverlayItem {
+            label: "Permissions › Protected patterns",
+            value: "default",
+            detail: "Extra sandbox protected path patterns",
+        },
+        OverlayItem {
             label: "Theme › OPPi theme",
             value: "oppi (dark)",
             detail: "Colors and terminal-safe rendering",
+        },
+        OverlayItem {
+            label: "Theme › Preview picker",
+            value: "open",
+            detail: "Preview available themes before applying one",
         },
     ]
 }
@@ -2299,6 +3166,11 @@ fn theme_panel_items() -> Vec<OverlayItem> {
             label: "Plain",
             value: "plain",
             detail: "no-color safe mode",
+        },
+        OverlayItem {
+            label: "Preview picker",
+            value: "open",
+            detail: "preview available themes before applying",
         },
     ]
 }
@@ -2382,7 +3254,7 @@ fn memory_panel_items() -> Vec<OverlayItem> {
         OverlayItem {
             label: "Dashboard",
             value: "Hoppi",
-            detail: "open client-hosted memory controls",
+            detail: "open runtime-backed memory controls",
         },
         OverlayItem {
             label: "On/off",
@@ -2418,7 +3290,7 @@ fn model_role_picker_items() -> Vec<OverlayItem> {
     vec![
         OverlayItem {
             label: "executor",
-            value: "gpt-5-codex",
+            value: "gpt-5.5",
             detail: "current role model",
         },
         OverlayItem {
@@ -2440,7 +3312,7 @@ fn overlay_width(width: u16) -> u16 {
 }
 
 fn overlay_height(height: u16, desired: u16) -> u16 {
-    desired.min(height.saturating_sub(4).max(6))
+    desired.min(height.saturating_sub(4).max(6)).min(height)
 }
 
 #[cfg(test)]
@@ -2454,11 +3326,10 @@ fn row_lines(
     streaming: bool,
     tokens: RatatuiThemeTokens,
 ) -> Vec<Line<'static>> {
-    let body_width = width.saturating_sub(TRANSCRIPT_PREFIX_WIDTH as u16).max(8) as usize;
-    let mut chunks = wrap_plain(&row.body, body_width);
-    if chunks.is_empty() {
-        chunks.push(String::new());
-    }
+    let body_width = width
+        .saturating_sub(TRANSCRIPT_PREFIX_WIDTH as u16 + u16::from(streaming))
+        .max(1) as usize;
+    let chunks = markdown::lines(row.kind, &row.body, body_width, tokens);
     let last_index = chunks.len().saturating_sub(1);
     chunks
         .into_iter()
@@ -2468,7 +3339,7 @@ fn row_lines(
             if index == 0 {
                 spans.push(Span::styled(
                     format!("{:<TRANSCRIPT_GUTTER_WIDTH$}", row.kind.gutter()),
-                    row.kind.style(tokens),
+                    row.kind.style(tokens).bold(),
                 ));
                 spans.push(Span::raw(" "));
                 spans.push(Span::styled(
@@ -2476,13 +3347,18 @@ fn row_lines(
                         "{:<TRANSCRIPT_LABEL_WIDTH$}",
                         truncate_plain(&row.label, TRANSCRIPT_LABEL_WIDTH)
                     ),
-                    Style::new().fg(tokens.fg_dim),
+                    match row.kind {
+                        RatatuiRowKind::User => Style::new().fg(tokens.fg).bold(),
+                        RatatuiRowKind::Assistant => Style::new().fg(tokens.accent).bold(),
+                        RatatuiRowKind::Info => Style::new().fg(tokens.fg_muted),
+                        _ => row.kind.style(tokens).bold(),
+                    },
                 ));
                 spans.push(Span::raw(" "));
             } else {
                 spans.push(Span::raw(" ".repeat(TRANSCRIPT_PREFIX_WIDTH)));
             }
-            spans.extend(body_spans_for_chunk(row.kind, &chunk, tokens));
+            spans.extend(chunk);
             if streaming && index == last_index && matches!(row.kind, RatatuiRowKind::Assistant) {
                 spans.push(Span::styled("▍", Style::new().fg(tokens.accent)));
             }
@@ -2491,75 +3367,8 @@ fn row_lines(
         .collect()
 }
 
-fn body_spans_for_chunk(
-    kind: RatatuiRowKind,
-    chunk: &str,
-    tokens: RatatuiThemeTokens,
-) -> Vec<Span<'static>> {
-    if matches!(kind, RatatuiRowKind::Diff) || chunk.starts_with('+') || chunk.starts_with('-') {
-        let fg = if chunk.starts_with('+') {
-            tokens.green
-        } else if chunk.starts_with('-') {
-            tokens.red
-        } else {
-            tokens.fg_muted
-        };
-        return vec![Span::styled(chunk.to_string(), Style::new().fg(fg))];
-    }
-    let trimmed = chunk.trim_start();
-    if trimmed.starts_with("```") {
-        return vec![Span::styled(
-            chunk.to_string(),
-            Style::new().fg(tokens.green).add_modifier(Modifier::DIM),
-        )];
-    }
-    if trimmed.starts_with('#') {
-        return vec![Span::styled(
-            chunk.to_string(),
-            Style::new().fg(tokens.accent_soft).bold(),
-        )];
-    }
-    if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
-        return vec![Span::styled(
-            chunk.to_string(),
-            Style::new().fg(tokens.accent),
-        )];
-    }
-    if trimmed.starts_with('>') {
-        return vec![Span::styled(
-            chunk.to_string(),
-            Style::new().fg(tokens.fg_muted),
-        )];
-    }
-    inline_code_spans(chunk, kind.body_style(tokens), tokens)
-}
-
-fn inline_code_spans(
-    chunk: &str,
-    base_style: Style,
-    tokens: RatatuiThemeTokens,
-) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    for (index, part) in chunk.split('`').enumerate() {
-        if part.is_empty() {
-            continue;
-        }
-        let style = if index % 2 == 1 {
-            Style::new().fg(tokens.accent_soft).bg(if tokens.plain {
-                Color::Reset
-            } else {
-                tokens.bg_custom_msg
-            })
-        } else {
-            base_style
-        };
-        spans.push(Span::styled(part.to_string(), style));
-    }
-    if spans.is_empty() {
-        spans.push(Span::styled(String::new(), base_style));
-    }
-    spans
-}
+#[cfg(test)]
+use markdown::fragments as body_spans_for_chunk;
 
 fn permission_label(mode: PermissionMode) -> &'static str {
     match mode {
@@ -2640,18 +3449,29 @@ fn buffer_to_string(buffer: &ratatui::buffer::Buffer, width: u16, height: u16) -
 fn wrap_plain(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut lines = Vec::new();
-    for raw_line in text.lines() {
+    for raw in text.split('\n') {
         let mut current = String::new();
-        for word in raw_line.split_whitespace() {
-            let sep = usize::from(!current.is_empty());
-            if current.chars().count() + sep + word.chars().count() > width && !current.is_empty() {
-                lines.push(current);
-                current = String::new();
+        let mut used = 0;
+        for part in raw.split_inclusive(char::is_whitespace) {
+            let cells = terminal_cell_width(part);
+            if used > 0 && cells <= width && used + cells > width {
+                lines.push(std::mem::take(&mut current));
+                used = 0;
             }
-            if !current.is_empty() {
-                current.push(' ');
+            if cells <= width {
+                current.push_str(part);
+                used += cells;
+            } else {
+                for ch in part.graphemes(true) {
+                    let cells = terminal_cell_width(ch);
+                    if used > 0 && used + cells > width {
+                        lines.push(std::mem::take(&mut current));
+                        used = 0;
+                    }
+                    current.push_str(ch);
+                    used += cells;
+                }
             }
-            current.push_str(word);
         }
         lines.push(current);
     }
@@ -2724,17 +3544,61 @@ fn default_ratatui_gate_status() -> &'static str {
 }
 
 fn truncate_plain(text: &str, width: usize) -> String {
-    let mut out = text.chars().take(width).collect::<String>();
-    if text.chars().count() > width && width > 0 {
-        out.pop();
-        out.push('…');
+    if terminal_cell_width(text) <= width {
+        return text.to_string();
     }
+    if width == 0 {
+        return String::new();
+    }
+    let mut used = 0;
+    let mut out = String::new();
+    for ch in text.graphemes(true) {
+        used += terminal_cell_width(ch);
+        if used >= width {
+            break;
+        }
+        out.push_str(ch);
+    }
+    out.push('…');
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn assistant_markdown_keeps_bullets_out_of_diffs_and_code_literal() {
+        let t = RatatuiThemeTokens::dark();
+        let row=RatatuiTranscriptRow{kind:RatatuiRowKind::Assistant,label:"oppi".into(),
+            body:"## Why\n- **Preserve** the `id`\n```rust\nlet raw = \"**example**\";\n```\n```diff\n- gone\n+ added\n```".into()};
+        let rows = row_lines(&row, 70, false, t);
+        let line = |needle: &str| {
+            rows.iter()
+                .find(|line| line.to_string().contains(needle))
+                .unwrap()
+        };
+        assert!(
+            !line("Preserve")
+                .spans
+                .iter()
+                .any(|s| s.style.fg == Some(t.red))
+        );
+        assert!(
+            line("Preserve")
+                .spans
+                .iter()
+                .any(|s| s.content == "Preserve" && s.style.add_modifier.contains(Modifier::BOLD))
+        );
+        assert!(line("example").to_string().contains("**example**"));
+        assert!(line("gone").spans.iter().any(|s| s.style.fg == Some(t.red)));
+        assert!(
+            line("added")
+                .spans
+                .iter()
+                .any(|s| s.style.fg == Some(t.green))
+        );
+        assert!(rows.iter().all(|l| l.width() <= 70));
+    }
 
     #[test]
     fn ratatui_lifecycle_exit_paths_share_cleanup_contract() {
@@ -2826,10 +3690,16 @@ mod tests {
         assert!(cleanup.ends_with("\r\n"), "finishes outside raw TUI region");
     }
 
-    fn sample_view() -> RatatuiViewModel {
+    pub(super) fn sample_view() -> RatatuiViewModel {
         RatatuiViewModel {
+            home: None,
+            project: None,
+            session_name: None,
+            plan: None,
             provider: "openai-codex".to_string(),
-            model: "gpt-5-codex".to_string(),
+            model: "gpt-5.5".to_string(),
+            effort: Some("High".into()),
+            fast: false,
             permission: "auto-review".to_string(),
             status: "ready".to_string(),
             thread_id: "thread-123456".to_string(),
@@ -2838,6 +3708,10 @@ mod tests {
             todo_total: 4,
             spinner_index: 2,
             theme: RatatuiThemeTokens::dark(),
+            scroll_offset: 0,
+            streaming: false,
+            editor_cursor: None,
+            hardware_cursor: false,
             transcript_metadata: Vec::new(),
             transcript: vec![
                 RatatuiTranscriptRow {
@@ -2854,18 +3728,23 @@ mod tests {
             dock_label: "docks: idle".to_string(),
             editor_placeholder: "Ask, build, or type / for commands…".to_string(),
             editor_is_placeholder: true,
+            editor_padding_x: 0,
             footer_left: "ready · openai-codex · perm auto-review · todos 0 · queued 0".to_string(),
-            footer_hotkeys: "Alt+Enter follow-up  Ctrl+Enter steer  / commands".to_string(),
+            footer_hotkeys: "Alt+Enter follow-up  Ctrl+Enter steer  /thinking effort  / commands"
+                .to_string(),
             slash_items: vec![SlashPaletteItem {
                 label: "/settings".to_string(),
                 insert: "/settings".to_string(),
                 detail: "open settings overlay".to_string(),
             }],
+            slash_max_visible: 7,
             slash_selected: 0,
             overlay_title: "settings".to_string(),
             overlay_items: default_settings_overlay_items(),
             settings_selected: 1,
+            settings_filter: String::new(),
             question_selected: 0,
+            question_prompt: None,
             pending_answers: vec![
                 "1. probe at startup via DA1 response".to_string(),
                 "2. assume on, fall back".to_string(),
@@ -2925,6 +3804,42 @@ mod tests {
         let rest = &fixture[start..];
         let end = rest.find("\n-- ").unwrap_or(rest.len());
         rest[..end].trim_matches(['\r', '\n']).to_string()
+    }
+
+    fn sample_tools() -> RatatuiViewModel {
+        let mut view = sample_view();
+        let mut rows = view
+            .tool_digest_items
+            .iter()
+            .map(tool_digest_row)
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
+            rows.push(RatatuiTranscriptRow {
+                kind: RatatuiRowKind::ToolWrite,
+                label: "write".to_string(),
+                body: "✓ write_file crates/oppi-shell/src/tui.rs · ok 11ms · +148 / -62"
+                    .to_string(),
+            });
+        }
+        rows.extend([
+                RatatuiTranscriptRow {
+                    kind: RatatuiRowKind::Diff,
+                    label: "diff".to_string(),
+                    body: "+ const SUPPORTS_SYNC: bool = detect_sync_caps();\n- if !sync_supported() { write_unsynchronized(out)?; }".to_string(),
+                },
+                RatatuiTranscriptRow {
+                    kind: RatatuiRowKind::Artifact,
+                    label: "artifact".to_string(),
+                    body: "artifact://run-2f1a/snapshot_narrow.txt · text/plain · 1.2 KB · overwrites prior".to_string(),
+                },
+                RatatuiTranscriptRow {
+                    kind: RatatuiRowKind::Denied,
+                    label: "denied".to_string(),
+                    body: "write blocked: .oppi/auth-store.json is protected — escalate with /permissions full-access or use /approve".to_string(),
+                },
+            ]);
+        view.transcript = rows;
+        view
     }
 
     fn design_frame_section(kind: model::DesignFrameKind) -> &'static str {
@@ -3034,6 +3949,14 @@ mod tests {
                     .collect();
             }
             model::DesignFrameKind::Settings => {
+                view.overlay_items = tui::sample_settings_rows()
+                    .into_iter()
+                    .map(|row| RatatuiOverlayItem {
+                        label: row.label,
+                        value: row.value,
+                        detail: row.detail,
+                    })
+                    .collect();
                 view.settings_selected = content
                     .overlay
                     .as_ref()
@@ -3133,7 +4056,7 @@ mod tests {
 
     fn render_exact_reference_r2_running() -> String {
         [
-            "◐ OPPi · anthropic/claude-sonnet-4.5 · running╭───────────────────────────╮",
+            "⠋ OPPi · working · anthropic/claude-sonnet-4.5 · running╭─────────────────╮",
             "                                              │ ◎ refactor auth middleware │",
             "                                              ╰───────────────────────────╯",
             " ›  refactor auth middleware to use the new SessionGuard",
@@ -3163,7 +4086,7 @@ mod tests {
             "│   /sessions    browse session history                                      │",
             "│   /background  send to background runner                                  │",
             "│   /todos       show task list                                              │",
-            "│   /effort      model-aware thinking slider                                 │",
+            "│   /effort      default thinking slider                                    │",
             "│   /exit        quit OPPi                                                   │",
             "╰────────────────────────────────────────────────────────────────────────────╯",
             "╭────────────────────────────────────────────────────────────────────────────╮",
@@ -3277,6 +4200,42 @@ mod tests {
     }
 
     #[test]
+    fn settings_text_has_contrast_on_both_normal_and_selected_rows() {
+        fn luminance(color: Color) -> f64 {
+            let Color::Rgb(r, g, b) = color else {
+                panic!("expected RGB")
+            };
+            let linear = |channel: u8| {
+                let v = f64::from(channel) / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        for theme in [RatatuiThemeTokens::dark(), RatatuiThemeTokens::light()] {
+            for color in [
+                theme.fg,
+                theme.accent,
+                theme.yellow,
+                theme.green,
+                theme.blue,
+                theme.red,
+                theme.purple,
+            ] {
+                for background in [theme.bg, theme.bg_selected] {
+                    let a = luminance(color);
+                    let b = luminance(background);
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(ratio >= 4.5, "{color:?} on {background:?} is {ratio:.2}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn ratatui_theme_tokens_match_design_palettes_and_plain_variant() {
         let dark = RatatuiThemeTokens::dark();
         assert_eq!(dark.accent, rgb(0x39, 0xd7, 0xe5));
@@ -3291,6 +4250,95 @@ mod tests {
     }
 
     #[test]
+    fn ratatui_theme_tokens_map_resolved_pi_theme_colors() {
+        let colors = serde_json::json!({
+            "accent": "#123abc",
+            "border": "#112233",
+            "borderAccent": "#456def",
+            "borderMuted": "#222222",
+            "text": "",
+            "muted": 242,
+            "dim": "#444444",
+            "warning": 220,
+            "success": "#00aa55",
+            "error": "#cc0033",
+            "mdLink": "#3377ff",
+            "bashMode": "#ff9900",
+            "syntaxNumber": "#b36bff",
+            "selectedBg": "#101820",
+            "userMessageBg": "#111111",
+            "customMessageBg": "#222222",
+            "toolPendingBg": "#333333",
+            "toolSuccessBg": "#003311",
+            "toolErrorBg": "#330011",
+            "permissionAutoReviewingBg": "#001133",
+            "permissionAutoApprovedBg": "#002200",
+            "permissionAutoDeniedBg": "#220000"
+        });
+        let export = serde_json::json!({ "pageBg": "#010203" });
+        let tokens = RatatuiThemeTokens::from_pi_theme_values(
+            &colors,
+            Some(&export),
+            theme::ThemeVariant::Dark,
+        )
+        .unwrap();
+        assert_eq!(tokens.accent, rgb(0x12, 0x3a, 0xbc));
+        assert_eq!(tokens.accent_soft, rgb(0x45, 0x6d, 0xef));
+        assert_eq!(tokens.accent_dim, rgb(0x11, 0x22, 0x33));
+        assert_eq!(tokens.fg, RatatuiThemeTokens::dark().fg);
+        assert_eq!(tokens.fg_muted, Color::Indexed(242));
+        assert_eq!(tokens.bg, rgb(0x01, 0x02, 0x03));
+        assert_eq!(tokens.yellow, Color::Indexed(220));
+        assert_eq!(tokens.green, rgb(0x00, 0xaa, 0x55));
+        assert_eq!(tokens.red, rgb(0xcc, 0x00, 0x33));
+        assert_eq!(tokens.blue, rgb(0x33, 0x77, 0xff));
+        assert_eq!(tokens.orange, rgb(0xff, 0x99, 0x00));
+        assert_eq!(tokens.purple, rgb(0xb3, 0x6b, 0xff));
+        assert_eq!(tokens.bg_perm_review, rgb(0x00, 0x11, 0x33));
+        assert_eq!(tokens.bg_perm_approved, rgb(0x00, 0x22, 0x00));
+        assert_eq!(tokens.bg_perm_denied, rgb(0x22, 0x00, 0x00));
+    }
+
+    #[test]
+    fn ratatui_theme_tokens_prefer_loaded_shell_theme() {
+        let loaded = LoadedShellTheme {
+            name: "solarized-pro".to_string(),
+            source: "plugin".to_string(),
+            colors: serde_json::json!({
+                "accent": "#123456",
+                "border": "#112233",
+                "borderAccent": "#456def",
+                "borderMuted": "#222222",
+                "text": "#ddeeff",
+                "muted": "#8899aa",
+                "dim": "#445566",
+                "warning": 220,
+                "success": "#00aa55",
+                "error": "#cc0033",
+                "mdLink": "#3377ff",
+                "bashMode": "#ff9900",
+                "syntaxNumber": "#b36bff",
+                "selectedBg": "#101820",
+                "userMessageBg": "#111111",
+                "customMessageBg": "#222222",
+                "toolPendingBg": "#333333",
+                "toolSuccessBg": "#003311",
+                "toolErrorBg": "#330011",
+                "permissionAutoReviewingBg": "#001133",
+                "permissionAutoApprovedBg": "#002200",
+                "permissionAutoDeniedBg": "#220000"
+            }),
+            export: Some(serde_json::json!({ "pageBg": "#010203" })),
+            line_tokens: plain_theme_tokens(),
+        };
+        let tokens = ratatui_theme_tokens_for_shell("light", Some(&loaded));
+
+        assert_eq!(tokens.accent, rgb(0x12, 0x34, 0x56));
+        assert_eq!(tokens.bg, rgb(0x01, 0x02, 0x03));
+        assert!(!tokens.plain);
+    }
+
+    #[test]
     fn ratatui_exact_fixture_preserves_requested_size() {
         let rendered =
             render_ratatui_exact_fixture(&sample_view(), 58, 22, RatatuiFrameMode::Idle).unwrap();
@@ -3302,13 +4350,186 @@ mod tests {
     }
 
     #[test]
+    fn fast_comparison_keeps_both_prices_examples_and_plan_note_visible() {
+        for title in ["speed", "settings › speed", "setup 4/8 · Speed"] {
+            for (width, height) in [(40, 14), (80, 20), (120, 35)] {
+                let mut view = sample_view();
+                view.overlay_title = title.to_string();
+                view.overlay_items = [
+                    ("Standard ✓", "1× plan · 1× credits"),
+                    ("Fast", "2.5× plan · 2× credits"),
+                ].into_iter().map(|(label, value)| RatatuiOverlayItem {
+                    label: label.into(),
+                    value: value.into(),
+                    detail: "ChatGPT · Sol 6.1 · Same work\nPlan limit 1% Standard → 2.5% Fast\nor credits 10 Standard → 20 Fast\nBusiness · 1× through 31 Dec 2026\nPriority service. Speed varies.".into(),
+                }).collect();
+                for selected in 0..=1 {
+                    view.settings_selected = selected;
+                    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                    terminal
+                        .draw(|frame| overlay::render_settings_overlay(frame, frame.area(), &view))
+                        .unwrap();
+                    let text = buffer_to_string(terminal.backend().buffer(), width, height);
+                    for needle in [
+                        "Standard ✓",
+                        "1× plan · 1× credits",
+                        "2.5× plan · 2× credits",
+                        "2.5%",
+                        "20 Fast",
+                        "Business · 1× through 31 Dec 2026",
+                        "varies.",
+                        "Esc",
+                    ] {
+                        assert!(
+                            text.contains(needle),
+                            "missing {needle} at {width} in {title}\n{text}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wide_details_keep_their_own_value_and_example_colours() {
+        for theme in [RatatuiThemeTokens::dark(), RatatuiThemeTokens::light()] {
+            for (title, token, color) in [
+                ("memory", "Connected", theme.purple),
+                ("help", "/plan Improve", theme.green),
+            ] {
+                let mut view = sample_view();
+                view.theme = theme;
+                view.overlay_title = title.to_string();
+                view.overlay_items = vec![RatatuiOverlayItem {
+                    label: if title == "help" { "Work › /plan" } else { "Hindsight setup" }.to_string(),
+                    value: "Connected".to_string(),
+                    detail: "Draft a proposal · Enter opens this panel\n/plan Improve receipts\nReview the plan.".to_string(),
+                }];
+                view.settings_selected = 0;
+                let mut terminal = Terminal::new(TestBackend::new(120, 35)).unwrap();
+                terminal
+                    .draw(|frame| overlay::render_settings_overlay(frame, frame.area(), &view))
+                    .unwrap();
+                let buf = terminal.backend().buffer();
+                let found = (0..35u16).any(|y| {
+                    (60..100u16).any(|x| {
+                        token.chars().enumerate().all(|(i, ch)| {
+                            let cell = &buf[(x + i as u16, y)];
+                            cell.symbol() == ch.to_string() && cell.fg == color
+                        })
+                    })
+                });
+                assert!(found, "lost {token} highlight in {title}");
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_keeps_identity_and_model_readable_without_duplicate_status() {
+        let mut view = sample_view();
+        view.project = Some("atelier-indigo".into());
+        view.session_name = Some("Receipt formatter".into());
+        view.model = "gpt-6.3-astra".into();
+        view.effort = Some("Persistent".into());
+        view.fast = true;
+        view.footer_left="ready · footer configured · model OpenAI - Astra 6.3 · perm auto-review · usage 5h 86% left · ctx 13% · memory Hoppi 2".into();
+        for width in [78, 80, 90, 100, 112, 132, 180] {
+            let frame = render_ratatui_preview(&view, width, 22, RatatuiFrameMode::Idle).unwrap();
+            let top = frame.lines().next().unwrap();
+            assert!(
+                top.contains("atelier-indigo / Receipt formatter") && top.contains("auto-review"),
+                "{top}"
+            );
+            assert_eq!(frame.matches("OpenAI - Astra 6.3").count(), 1, "{frame}");
+            assert!(
+                frame.contains("OpenAI - Astra 6.3 · Persistent · Fast"),
+                "{frame}"
+            );
+            assert!(frame.contains("Alt+K hide help"), "{frame}");
+        }
+    }
+
+    #[test]
+    fn weekly_only_usage_remains_visible_on_a_laptop() {
+        let mut view = sample_view();
+        view.footer_left =
+            "ready · footer configured · model Astra 6.3 · usage session 0 · week 9% left".into();
+        for width in [96, 112, 132, 180] {
+            let line: String = footer_status_spans(&view, width)
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect();
+            assert_eq!(line.matches("week 9% left").count(), 1, "{line}");
+            assert!(terminal_cell_width(&line) <= width as usize);
+        }
+    }
+
+    #[test]
+    fn wide_status_bar_pairs_the_model_with_active_effort_and_speed() {
+        let mut view = sample_view();
+        view.model = "gpt-6.3-astra".into();
+        view.footer_left =
+            "ready · footer configured · model OpenAI - Astra 6.3 · usage session 0".into();
+        for (fast, level, speed) in [(true, "Persistent", "Fast"), (false, "Medium", "Standard")] {
+            view.fast = fast;
+            view.effort = Some(level.to_string());
+            for width in [100, 120, 160] {
+                let footer = footer_status_spans(&view, width)
+                    .into_iter()
+                    .map(|span| span.content.to_string())
+                    .collect::<String>();
+                assert!(
+                    footer.contains(&format!("OpenAI - Astra 6.3 · {level} · {speed}")),
+                    "{footer}"
+                );
+                assert!(terminal_cell_width(&footer) <= usize::from(width));
+            }
+        }
+        view.footer_left = "ready · footer configured · perm auto-review".into();
+        let hidden = footer_status_spans(&view, 160)
+            .into_iter()
+            .map(|span| span.content.to_string())
+            .collect::<String>();
+        assert!(
+            !hidden.contains("Astra") && !hidden.contains("Medium"),
+            "{hidden}"
+        );
+    }
+
+    #[test]
+    fn header_uses_a_short_model_name_and_reserves_space_for_speed_and_effort() {
+        let mut view = sample_view();
+        view.model = "gpt-6.3-astra".into();
+        for width in [40, 56, 70, 80, 110] {
+            let frame = render_ratatui_preview(&view, width, 16, RatatuiFrameMode::Idle).unwrap();
+            let header = frame.lines().take(2).collect::<Vec<_>>().join(" ");
+            assert!(header.contains("OpenAI - Astra 6.3"), "{header}");
+            assert!(
+                header.contains("Standard") && header.contains("High"),
+                "{header}"
+            );
+            assert!(!header.contains("openai-codex/"));
+            let mut active = view.clone();
+            active.fast = true;
+            active.effort = Some("Persistent".into());
+            let frame =
+                render_ratatui_preview(&active, width, 16, RatatuiFrameMode::Running).unwrap();
+            let header = frame.lines().take(2).collect::<Vec<_>>().join(" ");
+            assert!(
+                header.contains("Astra 6.3") && header.contains("Persistent · Fast"),
+                "{header}"
+            );
+        }
+    }
+
+    #[test]
     fn ratatui_header_matches_design_reference_identity_policy() {
         let mut running = sample_view();
         running.status = "running".to_string();
         running.spinner_index = 0;
         let rendered = render_ratatui_preview(&running, 90, 16, RatatuiFrameMode::Running).unwrap();
         assert!(rendered.contains(widgets::header::HEADER_VISUAL_CONTRACT.running_spinner));
-        assert!(rendered.contains("◐ OPPi · openai-codex/gpt-5-codex"));
+        assert!(rendered.contains("⠋ OPPi · working · OpenAI - GPT 5.5"));
         assert!(rendered.contains("perms: auto-review"));
         assert!(rendered.contains("running"));
         assert!(!rendered.contains("implement ThemeTokens"));
@@ -3317,13 +4538,13 @@ mod tests {
         waiting.status = "waiting".to_string();
         let rendered =
             render_ratatui_preview(&waiting, 90, 16, RatatuiFrameMode::Question).unwrap();
-        assert!(rendered.contains("⏸ OPPi · openai-codex/gpt-5-codex"));
+        assert!(rendered.contains("⏸ OPPi · OpenAI - GPT 5.5"));
         let header_line = rendered.lines().next().unwrap_or_default();
         assert!(header_line.contains("waiting"));
 
         let rendered =
             render_ratatui_preview(&sample_view(), 56, 16, RatatuiFrameMode::Idle).unwrap();
-        assert!(rendered.contains("• OPPi · openai-codex/gpt-5-codex"));
+        assert!(rendered.contains("• OPPi · OpenAI - GPT 5.5"));
         assert!(rendered.contains("perms: auto-review"));
     }
 
@@ -3336,6 +4557,46 @@ mod tests {
         let rendered = render_ratatui_preview(&view, 120, 24, RatatuiFrameMode::Running).unwrap();
 
         assert!(rendered.contains("◎ Ship native goal mode"));
+    }
+
+    #[test]
+    fn ratatui_running_header_has_obvious_work_indicator() {
+        let mut running = sample_view();
+        running.status = "running".to_string();
+        running.spinner_index = 0;
+
+        let rendered =
+            render_ratatui_preview(&running, 100, 18, RatatuiFrameMode::Running).unwrap();
+
+        assert!(rendered.contains("⠋ OPPi · working"));
+        assert!(rendered.contains("turn running"));
+    }
+
+    #[test]
+    fn shortcut_row_and_alt_k_hint_agree_in_short_narrow_and_normal_terminals() {
+        for (width, height) in [(42, 10), (80, 13), (104, 24)] {
+            let mut view = sample_view();
+            view.footer_hotkeys = "F1 help  / commands  Ctrl+L model".into();
+            let shown =
+                render_ratatui_preview(&view, width, height, RatatuiFrameMode::Idle).unwrap();
+            assert!(
+                shown.contains("F1 help") && shown.contains("Alt+K hide help"),
+                "{shown}"
+            );
+            view.footer_hotkeys.clear();
+            let hidden =
+                render_ratatui_preview(&view, width, height, RatatuiFrameMode::Idle).unwrap();
+            assert!(hidden.contains("Alt+K show help"), "{hidden}");
+            assert!(!hidden.contains("F1 help") && !hidden.contains("hide help"));
+        }
+    }
+
+    #[test]
+    fn ratatui_footer_advertises_thinking_control() {
+        let rendered =
+            render_ratatui_preview(&sample_view(), 100, 18, RatatuiFrameMode::Idle).unwrap();
+
+        assert!(rendered.contains("/thinking effort"));
     }
 
     #[test]
@@ -3440,7 +4701,7 @@ mod tests {
         assert_eq!(tool_digest_row(&error).kind, RatatuiRowKind::Error);
 
         let rendered =
-            render_ratatui_preview(&sample_view(), 90, 22, RatatuiFrameMode::Tools).unwrap();
+            render_ratatui_preview(&sample_tools(), 90, 22, RatatuiFrameMode::Tools).unwrap();
         assert!(rendered.contains("ratatui_ui.rs"));
         assert!(rendered.contains("artifact://run-2f1a"));
         assert!(rendered.contains("/approve"));
@@ -3471,7 +4732,7 @@ mod tests {
         let background =
             render_ratatui_preview(&view, 90, 22, RatatuiFrameMode::Background).unwrap();
         assert!(background.contains("background"));
-        assert!(background.contains("K kill draft"));
+        assert!(background.contains("/background list"));
         assert!(background.contains("watch:cargo-check"));
         let todos = render_ratatui_preview(&view, 90, 22, RatatuiFrameMode::Todos).unwrap();
         assert!(todos.contains("todos"));
@@ -3499,9 +4760,38 @@ mod tests {
         assert!(!slash.contains("/exit"));
 
         view.slash_items.clear();
+        view.editor_placeholder = "/unknown".into();
         let empty = render_ratatui_preview(&view, 78, 16, RatatuiFrameMode::Slash).unwrap();
         assert!(empty.contains("no commands match"));
         assert!(!empty.contains("/settings"));
+    }
+
+    #[test]
+    fn ratatui_slash_overlay_respects_pi_autocomplete_max_visible() {
+        let mut view = sample_view();
+        view.slash_max_visible = 10;
+        view.slash_items = (0..12)
+            .map(|index| SlashPaletteItem {
+                label: format!("/cmd{index:02}"),
+                insert: format!("/cmd{index:02}"),
+                detail: format!("command detail {index:02}"),
+            })
+            .collect();
+        view.slash_selected = 0;
+
+        let slash = render_ratatui_preview(&view, 100, 20, RatatuiFrameMode::Slash).unwrap();
+        assert!(
+            slash.contains("/cmd09"),
+            "expected tenth visible row: {slash}"
+        );
+        assert!(
+            !slash.contains("/cmd10"),
+            "expected eleventh row to remain hidden: {slash}"
+        );
+        view.slash_selected = 11;
+        let scrolled = render_ratatui_preview(&view, 100, 20, RatatuiFrameMode::Slash).unwrap();
+        assert!(scrolled.contains("› /cmd11"), "{scrolled}");
+        assert!(!scrolled.contains("/cmd00"));
     }
 
     #[test]
@@ -3509,24 +4799,30 @@ mod tests {
         let mut view = sample_view();
         view.editor_placeholder =
             "first line\nsecond line wraps around the editor width".to_string();
-        let editor_lines = editor_lines(&view.editor_placeholder, 18, view.theme, false);
+        let (editor_lines, _) =
+            editor_lines(&view.editor_placeholder, 18, 0, view.theme, false, None);
         assert!(editor_lines.len() >= 2);
+        assert_eq!(editor_lines[0].spans[1].content, "first line");
+        assert_eq!(editor_lines[0].spans[1].style.fg, Some(view.theme.fg));
         let running = render_ratatui_preview(&view, 90, 16, RatatuiFrameMode::Running).unwrap();
         assert!(running.contains("turn running"));
         assert!(running.contains("Ctrl+Enter steers"));
 
         view.footer_left =
-            "running · openai-codex · perm auto-review · todos 3 · queued 2".to_string();
+            "running · openai-codex · perm auto-review · usage 5h 84% left · week 47% left · ctx 8k · todos 3 · queued 2".to_string();
         let footer = footer_status_spans(&view, 120)
             .into_iter()
             .map(|span| span.content.to_string())
             .collect::<String>();
-        assert!(footer.contains("sess"));
-        assert!(!footer.contains("weekly"));
+        assert!(footer.contains("usage 5h 84% left"));
+        assert!(footer.contains("▮▯▯▯▯"));
+        assert!(!footer.contains("▮▮▮▮▯"));
+        assert!(!footer.contains("sess "));
+        assert!(!footer.contains("wk "));
         assert!(footer.contains("model"));
-        assert!(footer.contains("gpt-5-codex"));
+        assert!(footer.contains("GPT 5.5"));
         assert!(footer.contains("perm"));
-        assert!(footer.contains("ctx"));
+        assert!(footer.contains("ctx 8k"));
         assert!(footer.contains("todos 3"));
         assert!(terminal_cell_width(&footer) <= 120);
         view.status = "waiting".to_string();
@@ -3541,7 +4837,7 @@ mod tests {
             .into_iter()
             .map(|span| span.content.to_string())
             .collect::<String>();
-        assert!(wide_footer.contains("wk"));
+        assert!(!wide_footer.contains("wk "));
         assert!(terminal_cell_width(&wide_footer) <= 140);
         let wider_footer = footer_status_spans(&view, 160)
             .into_iter()
@@ -3553,7 +4849,7 @@ mod tests {
             .into_iter()
             .map(|span| span.content.to_string())
             .collect::<String>();
-        assert!(!collapsed.contains("weekly"));
+        assert!(!collapsed.contains("wk "));
 
         let essentials = slash_essential_items(&view)
             .into_iter()
@@ -3597,27 +4893,28 @@ mod tests {
         let settings = render_ratatui_preview(&view, 90, 22, RatatuiFrameMode::Settings).unwrap();
         assert!(settings.contains("sessions"));
         assert!(settings.contains("Feature branch"));
-        assert!(settings.contains("↑↓ select  Enter open  Space change  Esc close"));
+        assert!(settings.contains("↑↓ select  Type to search  Enter resume  Esc back"));
         assert_eq!(
             settings_overlay_items()[0].label,
-            "General › Status shortcuts"
+            "General › Status & usage"
         );
-        assert_eq!(settings_overlay_items()[3].label, "Pi › Main model");
+        assert_eq!(settings_overlay_items()[4].label, "Pi › Main model");
         assert_eq!(theme_panel_items()[3].value, "plain");
         assert_eq!(permission_panel_items()[2].value, "auto-review");
         assert_eq!(provider_panel_items()[3].value, "Meridian");
         assert_eq!(login_panel_items()[0].label, "Subscription");
         assert_eq!(memory_panel_items()[0].value, "Hoppi");
+        assert!(memory_panel_items()[0].detail.contains("runtime-backed"));
         assert_eq!(session_picker_items()[0].label, "current");
         assert_eq!(model_role_picker_items()[0].label, "executor");
         assert!(overlay_clears_and_adapts(Rect::new(0, 0, 90, 22)));
         assert!(!overlay_clears_and_adapts(Rect::new(0, 0, 39, 12)));
 
         let medium = render_ratatui_exact_fixture(&view, 78, 22, RatatuiFrameMode::Idle).unwrap();
-        assert!(medium.contains("• OPPi · openai-codex/gpt-5-codex"));
+        assert!(medium.contains("• OPPi · OpenAI - GPT 5.5"));
         assert!(medium.contains("perms: auto-review"));
         let narrow = render_ratatui_exact_fixture(&view, 58, 22, RatatuiFrameMode::Idle).unwrap();
-        assert!(narrow.contains("• OPPi · openai-codex/gpt-5-codex"));
+        assert!(narrow.contains("• OPPi · OpenAI - GPT 5.5"));
         assert!(narrow.contains("perms: auto-review"));
         let tiny = render_ratatui_exact_fixture(&view, 90, 14, RatatuiFrameMode::Running).unwrap();
         assert!(tiny.contains("turn running"));
@@ -3759,7 +5056,7 @@ mod tests {
     fn ratatui_header_transcript_tool_contracts_match_reference_visuals() {
         assert_eq!(widgets::header::HEADER_VISUAL_CONTRACT.separator, " · ");
         assert_eq!(widgets::header::HEADER_VISUAL_CONTRACT.ready_spinner, "•");
-        assert_eq!(widgets::header::HEADER_VISUAL_CONTRACT.running_spinner, "◐");
+        assert_eq!(widgets::header::HEADER_VISUAL_CONTRACT.running_spinner, "⠋");
         assert_eq!(widgets::header::HEADER_VISUAL_CONTRACT.waiting_spinner, "⏸");
         assert_eq!(widgets::header::HEADER_VISUAL_CONTRACT.goal_prefix, "◎ ");
         assert_eq!(
@@ -3771,7 +5068,7 @@ mod tests {
             HEADER_NARROW_HEIGHT
         );
         assert_eq!(header_spinner(RatatuiFrameMode::Idle, "ready", 0), "•");
-        assert_eq!(header_spinner(RatatuiFrameMode::Running, "running", 0), "◐");
+        assert_eq!(header_spinner(RatatuiFrameMode::Running, "running", 0), "⠋");
         assert_eq!(
             header_spinner(RatatuiFrameMode::Question, "waiting", 0),
             "⏸"
@@ -3825,7 +5122,7 @@ mod tests {
         assert_eq!(contract.denial_prefix, "write blocked:");
         assert_eq!(contract.approval_hint, "/approve");
 
-        let tools = transcript_rows_for_mode(&sample_view(), RatatuiFrameMode::Tools);
+        let tools = sample_tools().transcript;
         let diff = tools
             .iter()
             .find(|row| row.kind == RatatuiRowKind::Diff)
@@ -3895,14 +5192,22 @@ mod tests {
         assert_eq!(editor.border_bottom_left, "╰");
         assert_eq!(editor.prompt_gutter, "› ");
         assert_eq!(editor.cursor, "█");
-        let typed_lines = editor_lines("hello", 20, RatatuiThemeTokens::plain(), false);
+        let (typed_lines, _) =
+            editor_lines("hello", 20, 0, RatatuiThemeTokens::plain(), false, None);
         assert_eq!(typed_lines[0].spans[0].content, editor.prompt_gutter);
         assert_eq!(typed_lines[0].spans[2].content, editor.cursor);
-        let placeholder_lines = editor_lines(
+        let (padded_lines, _) =
+            editor_lines("hello", 20, 2, RatatuiThemeTokens::plain(), false, None);
+        assert_eq!(padded_lines[0].spans[0].content, editor.prompt_gutter);
+        assert_eq!(padded_lines[0].spans[1].content, "  ");
+        assert_eq!(padded_lines[0].spans[3].content, editor.cursor);
+        let (placeholder_lines, _) = editor_lines(
             "Ask, build, or type / for commands…",
             80,
+            0,
             RatatuiThemeTokens::plain(),
             true,
+            None,
         );
         assert_eq!(placeholder_lines[0].spans[1].content, editor.cursor);
         assert_eq!(
@@ -3930,29 +5235,31 @@ mod tests {
         assert_eq!(footer.collapsed_height, FOOTER_COLLAPSED_HEIGHT);
         assert_eq!(footer.ready_dot, "•");
         assert_eq!(footer.running_dot, "●");
-        assert_eq!(footer.session_bar, FOOTER_SESSION_BAR);
-        assert_eq!(footer.week_bar, FOOTER_WEEK_BAR);
-        assert_eq!(footer.context_bar, FOOTER_CONTEXT_BAR);
         let mut footer_view = sample_view();
         footer_view.footer_left =
-            "ready · openai-codex · perm auto-review · todos 2 · queued 1".to_string();
+            "ready · openai-codex · perm auto-review · usage session 4k · ctx 2k · todos 2 · queued 1".to_string();
         let footer_text = footer_status_spans(&footer_view, 120)
             .into_iter()
             .map(|span| span.content.to_string())
             .collect::<String>();
-        assert!(footer_text.contains(&format!("sess 3k 1% {FOOTER_SESSION_BAR}")));
-        assert!(!footer_text.contains(FOOTER_WEEK_BAR));
-        assert!(footer_text.contains(&format!("ctx 100k/272k 37% {FOOTER_CONTEXT_BAR}")));
+        assert!(footer_text.contains("usage session 4k"));
+        assert!(footer_text.contains("▯▯▯▯▯"));
+        assert!(footer_text.contains("ctx 2k"));
+        assert!(!footer_text.contains("sess "));
+        assert!(!footer_text.contains("wk "));
         assert!(footer_text.contains("Alt+K"));
         assert!(footer_text.contains(footer.todos_prefix));
         let collapsed_footer = footer_status_spans(&sample_view(), 58)
             .into_iter()
             .map(|span| span.content.to_string())
             .collect::<String>();
-        assert!(!collapsed_footer.contains(FOOTER_WEEK_BAR));
+        assert!(!collapsed_footer.contains("wk "));
         assert_eq!(
-            footer_hotkey_line("Alt+Enter follow-up  Ctrl+Enter steer  / commands"),
-            "Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  / commands"
+            footer_hotkey_line(
+                "Alt+Enter follow-up  Ctrl+Enter steer  /thinking effort",
+                100
+            ),
+            "Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  /thinking effort"
         );
 
         let slash = widgets::slash_palette::SLASH_PALETTE_VISUAL_CONTRACT;
@@ -3981,13 +5288,13 @@ mod tests {
         assert_eq!(overlay_width(120), 82);
         assert_eq!(overlay_width(52), 40);
         let items = settings_overlay_items();
-        assert_eq!(items[0].label, "General › Status shortcuts");
+        assert_eq!(items[0].label, "General › Status & usage");
         assert_eq!(
             items
                 .iter()
                 .filter(|item| item.label.starts_with("Pi ›"))
                 .count(),
-            6
+            25
         );
         assert_eq!(
             format!("{:<18}", items[1].value).chars().count(),
@@ -3997,8 +5304,80 @@ mod tests {
             render_ratatui_preview(&sample_view(), 90, 22, RatatuiFrameMode::Settings).unwrap();
         assert!(rendered.contains("settings"));
         assert!(rendered.contains("General"));
-        assert!(rendered.contains("Status shortcuts"));
-        assert!(rendered.contains("Usage/status"));
+        assert!(rendered.contains("Status & usage"));
+        assert!(rendered.contains("Track and continue one thread objective"));
+    }
+
+    #[test]
+    fn settings_scrolls_active_row_and_shows_value_and_description_in_small_terminals() {
+        let mut view = sample_view();
+        view.overlay_title = "memory › Sync".into();
+        view.overlay_items = (1..=28)
+            .map(|i| RatatuiOverlayItem {
+                label: format!("Option {i}"),
+                value: if i == 28 { "On" } else { "Off" }.into(),
+                detail: format!("Details for row {i}"),
+            })
+            .collect();
+        view.settings_selected = 27;
+        for (width, height) in [(44, 10), (64, 13), (80, 24), (120, 35)] {
+            let frame =
+                render_ratatui_preview(&view, width, height, RatatuiFrameMode::Settings).unwrap();
+            assert!(
+                frame
+                    .lines()
+                    .any(|line| line.contains("› Option 28") && line.contains("On")),
+                "{frame}"
+            );
+            assert!(frame.contains("Details for row 28"), "{frame}");
+            assert!(frame.contains("Esc"), "{frame}");
+            assert!(!frame.contains("› Option 1 "), "{frame}");
+        }
+    }
+
+    #[test]
+    fn settings_keeps_active_tab_on_screen_when_all_sections_cannot_fit() {
+        let mut view = sample_view();
+        view.settings_selected = view
+            .overlay_items
+            .iter()
+            .position(|row| row.label.starts_with("Memory ›"))
+            .unwrap();
+        let frame = render_ratatui_preview(&view, 48, 12, RatatuiFrameMode::Settings).unwrap();
+        assert!(frame.contains("[Memory]"), "{frame}");
+    }
+
+    #[test]
+    fn settings_overlay_uses_stable_top_and_arrow_only_copy() {
+        let mut general = sample_view();
+        general.settings_selected = 1;
+        let mut pi = sample_view();
+        pi.settings_selected = 4;
+
+        let general_rendered =
+            render_ratatui_preview(&general, 120, 32, RatatuiFrameMode::Settings).unwrap();
+        let pi_rendered = render_ratatui_preview(&pi, 120, 32, RatatuiFrameMode::Settings).unwrap();
+
+        let general_top = general_rendered
+            .lines()
+            .position(|line| line.contains('╭') && line.contains(" settings "))
+            .expect("general settings top border");
+        let pi_top = pi_rendered
+            .lines()
+            .position(|line| line.contains('╭') && line.contains(" settings "))
+            .expect("pi settings top border");
+
+        assert_eq!(general_top, pi_top);
+        assert!(general_rendered.contains("Status & usage"));
+        assert!(!general_rendered.contains("Status shortcuts"));
+        assert!(general_rendered.contains("[General]  Pi"));
+        assert!(pi_rendered.contains("General  [Pi]"));
+        assert!(!general_rendered.contains("⚙️"));
+        assert!(!general_rendered.contains("🧩"));
+        assert!(
+            general_rendered
+                .contains("←/→ sections  ↑/↓ settings  Type to search  Enter/Space open")
+        );
     }
 
     #[test]
@@ -4204,18 +5583,18 @@ mod tests {
         let settings = frames::design_frame_fixture_content(model::DesignFrameKind::Settings);
         assert_eq!(settings.title, "oppi-native · /settings");
         assert_eq!(settings.meta, Some("overlay"));
-        assert!(settings.transcript[0].body.contains("←/→ tabs"));
+        assert!(settings.transcript[0].body.contains("←/→ sections"));
         let overlay = settings.overlay.as_ref().expect("settings overlay fixture");
         assert_eq!(overlay.title, "settings");
         assert_eq!(
             overlay.help,
-            "←/→ tabs · ↑/↓ settings · Enter open · Esc close"
+            "←/→ sections · ↑/↓ settings · Type to search · Enter open · Esc close"
         );
         assert_eq!(overlay.selected, 1);
         assert_eq!(overlay.items.len(), 14);
         assert!(overlay.items[1].current);
         assert_eq!(overlay.items[1].label, "General › Goal mode");
-        assert_eq!(overlay.items[10].value, "client-hosted");
+        assert_eq!(overlay.items[10].value, "runtime-backed");
 
         let narrow_meta = frames::design_frame_fixture(model::DesignFrameKind::Narrow);
         let narrow = frames::design_frame_fixture_content(model::DesignFrameKind::Narrow);
@@ -4243,6 +5622,88 @@ mod tests {
                 .iter()
                 .any(|row| row.body.contains("cargo test --quiet"))
         );
+    }
+
+    #[test]
+    fn editor_wraps_wide_text_and_tracks_the_real_cursor() {
+        let (lines, cursor) = editor_lines(
+            "界界a\nend",
+            7,
+            0,
+            RatatuiThemeTokens::plain(),
+            false,
+            Some(6),
+        );
+        assert_eq!(cursor, (1, 2));
+        assert_eq!(lines[1].to_string(), "  █a");
+        assert!(lines.iter().all(|line| line.width() <= 7));
+        let (lines, cursor) =
+            editor_lines("first\n", 12, 0, RatatuiThemeTokens::plain(), false, None);
+        assert_eq!(cursor, (1, 2));
+        assert_eq!(lines[1].to_string(), "  █");
+    }
+
+    #[test]
+    fn transcript_paging_reaches_old_rows_and_clamps_at_the_top() {
+        let mut view = sample_view();
+        view.transcript[1].body = (1..=35)
+            .map(|id| format!("row {id:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let latest = render_ratatui_preview(&view, 70, 20, RatatuiFrameMode::Idle).unwrap();
+        assert!(latest.contains("row 35") && !latest.contains("row 01"));
+        view.scroll_offset = 100;
+        let oldest = render_ratatui_preview(&view, 70, 20, RatatuiFrameMode::Idle).unwrap();
+        assert!(oldest.contains("row 01") && !oldest.contains("row 35"));
+    }
+
+    #[test]
+    fn compact_terminal_keeps_the_conversation_and_pending_choices() {
+        let view = sample_view();
+        let frame = render_ratatui_preview(&view, 60, 14, RatatuiFrameMode::Question).unwrap();
+        assert!(frame.contains("Ratatui layout"), "{frame}");
+        assert!(frame.contains("probe at startup"), "{frame}");
+    }
+
+    #[test]
+    fn live_footer_uses_whole_shortcuts_at_normal_terminal_width() {
+        let mut view = sample_view();
+        view.footer_hotkeys = "Alt+Enter follow-up  Ctrl+Enter steer  /thinking effort  Shift+Enter newline  / commands".into();
+        let frame = render_ratatui_preview(&view, 80, 24, RatatuiFrameMode::Idle).unwrap();
+        assert!(frame.contains("Ctrl+Enter steer"));
+        assert!(!frame.contains("Shift+Enter"), "{frame}");
+        view.slash_items.clear();
+        view.editor_placeholder = "/review my changes".into();
+        view.editor_is_placeholder = false;
+        let command = render_ratatui_preview(&view, 80, 24, RatatuiFrameMode::Slash).unwrap();
+        assert!(!command.contains("no commands match"), "{command}");
+    }
+
+    #[test]
+    fn live_docks_keep_real_history_visible() {
+        let mut view = sample_view();
+        view.transcript[1].body = "actual conversation".into();
+        for mode in [
+            RatatuiFrameMode::Question,
+            RatatuiFrameMode::Approval,
+            RatatuiFrameMode::Background,
+            RatatuiFrameMode::Todos,
+            RatatuiFrameMode::Suggestion,
+        ] {
+            let frame = render_ratatui_preview(&view, 92, 24, mode).unwrap();
+            assert!(frame.contains("actual conversation"), "{mode:?}: {frame}");
+            assert!(!frame.contains("3 background tasks active"));
+            assert!(!frame.contains("I can wire CSI"));
+        }
+    }
+
+    #[test]
+    fn live_editor_shows_end_of_multiline_input() {
+        let mut view = sample_view();
+        view.editor_is_placeholder = false;
+        view.editor_placeholder = format!("{}\nlast line", "test ".repeat(30));
+        let frame = render_ratatui_preview(&view, 65, 20, RatatuiFrameMode::Idle).unwrap();
+        assert!(frame.contains("last line█"), "{frame}");
     }
 
     #[test]
@@ -4283,6 +5744,27 @@ mod tests {
     }
 
     #[test]
+    fn ratatui_preview_renders_running_and_waiting_state_indicators() {
+        let mut running = sample_view();
+        running.status = "running".to_string();
+        running.spinner_index = 0;
+        let rendered_running =
+            render_ratatui_preview(&running, 90, 16, RatatuiFrameMode::Running).unwrap();
+        assert!(rendered_running.contains("⠋ OPPi"));
+        assert!(rendered_running.contains("working"));
+        assert!(rendered_running.contains("running"));
+
+        let mut waiting = sample_view();
+        waiting.status = "waiting".to_string();
+        waiting.dock_label = "question · pending".to_string();
+        let rendered_waiting =
+            render_ratatui_preview(&waiting, 90, 22, RatatuiFrameMode::Question).unwrap();
+        assert!(rendered_waiting.contains("⏸ OPPi"));
+        assert!(rendered_waiting.contains("waiting"));
+        assert!(rendered_waiting.contains("question · pending"));
+    }
+
+    #[test]
     fn ratatui_preview_renders_slash_overlay() {
         let rendered =
             render_ratatui_preview(&sample_view(), 78, 16, RatatuiFrameMode::Slash).unwrap();
@@ -4306,7 +5788,7 @@ mod tests {
     #[test]
     fn ratatui_preview_covers_design_reference_frames() {
         let tools =
-            render_ratatui_preview(&sample_view(), 90, 22, RatatuiFrameMode::Tools).unwrap();
+            render_ratatui_preview(&sample_tools(), 90, 22, RatatuiFrameMode::Tools).unwrap();
         assert!(tools.contains("artifact://run-2f1a"));
         assert!(tools.contains("write blocked"));
 
@@ -4329,36 +5811,113 @@ mod tests {
             render_ratatui_preview(&sample_view(), 90, 22, RatatuiFrameMode::Settings).unwrap();
         assert!(settings.contains("settings"));
         assert!(settings.contains("General"));
-        assert!(settings.contains("Status shortcuts"));
+        assert!(settings.contains("Status & usage"));
     }
 
     #[test]
-    fn ratatui_settings_overlay_uses_horizontal_top_tabs() {
+    fn ratatui_settings_overlay_uses_horizontal_section_bar() {
         let settings =
             render_ratatui_preview(&sample_view(), 120, 24, RatatuiFrameMode::Settings).unwrap();
-        let tab_line = settings
+        let section_bar = settings
             .lines()
-            .find(|line| {
-                line.contains("General")
-                    && line.contains("Pi")
-                    && line.contains("Footer")
-                    && line.contains("Memory")
-            })
-            .expect("settings groups should render as one horizontal tab row");
-        assert!(
-            tab_line.find("General") < tab_line.find("Pi")
-                && tab_line.find("Pi") < tab_line.find("Footer")
-                && tab_line.find("Footer") < tab_line.find("Memory")
-        );
-        assert!(
-            !settings
-                .lines()
-                .any(|line| line.contains("General") && line.contains(" │ ")),
-            "settings root tabs should not render as a vertical left rail"
-        );
+            .find(|line| line.contains("[General]") && line.contains("Pi"))
+            .expect("settings groups should render a visible horizontal section bar");
+        assert!(section_bar.contains("Footer"));
+        assert!(section_bar.contains("Memory"));
+        assert!(!settings.contains("⚙️"));
+        assert!(!settings.contains("🧩"));
         let roomy_settings =
             render_ratatui_preview(&sample_view(), 120, 32, RatatuiFrameMode::Settings).unwrap();
-        assert!(roomy_settings.contains("settings · 14 settings · active: ⚙️  General"));
+        assert!(
+            roomy_settings.contains("[General]") && roomy_settings.contains("Enter/Space open")
+        );
+        assert!(default_settings_overlay_items().iter().any(|item| {
+            item.label == "Pi › Quiet startup"
+                && item.value == "disabled"
+                && item.detail == "Suppress the non-critical ready banner"
+        }));
+        assert!(default_settings_overlay_items().iter().any(|item| {
+            item.label == "Pi › Double escape"
+                && item.value == "tree"
+                && item.detail == "Action for empty-editor double Escape"
+        }));
+        assert!(default_settings_overlay_items().iter().any(|item| {
+            item.label == "Pi › Tree filter"
+                && item.value == "default"
+                && item.detail == "Default entries and sessions filter"
+        }));
+        assert!(default_settings_overlay_items().iter().any(|item| {
+            item.label == "Pi › Skill commands"
+                && item.value == "enabled"
+                && item.detail == "Register skills as /skill:name commands"
+        }));
+        assert!(default_settings_overlay_items().iter().any(|item| {
+            item.label == "Pi › Autocomplete items"
+                && item.value == "5"
+                && item.detail == "Maximum visible command suggestions"
+        }));
+        assert!(default_settings_overlay_items().iter().any(|item| {
+            item.label == "Pi › Hardware cursor"
+                && item.value == "disabled"
+                && item.detail == "Keep the terminal cursor visible for IME support"
+        }));
+        assert!(default_settings_overlay_items().iter().any(|item| {
+            item.label == "Pi › Editor padding"
+                && item.value == "0"
+                && item.detail == "Horizontal input padding"
+        }));
+        assert!(default_settings_overlay_items().iter().any(|item| {
+            item.label == "Pi › Terminal progress"
+                && item.value == "disabled"
+                && item.detail == "Show OSC 9;4 progress indicators"
+        }));
+        assert!(default_settings_overlay_items().iter().any(|item| {
+            item.label == "Pi › Clear on shrink"
+                && item.value == "disabled"
+                && item.detail == "Clear stale terminal rows after shrink"
+        }));
+        assert!(default_settings_overlay_items().iter().any(|item| {
+            item.label == "Pi › Collapse changelog"
+                && item.value == "stable Pi"
+                && item.detail == "Stable Pi update UI only; no native toggle"
+        }));
+        assert!(default_settings_overlay_items().iter().any(|item| {
+            item.label == "Pi › Install telemetry"
+                && item.value == "stable Pi"
+                && item.detail == "Stable Pi install/update ping only; no native toggle"
+        }));
+    }
+
+    #[test]
+    fn ratatui_settings_overlay_filters_rows_by_search_query() {
+        let mut view = sample_view();
+        view.settings_filter = "image".to_string();
+        view.settings_selected = view
+            .overlay_items
+            .iter()
+            .position(|item| item.label == "Pi › Show images")
+            .expect("image settings row");
+
+        let rendered = render_ratatui_preview(&view, 120, 32, RatatuiFrameMode::Settings).unwrap();
+
+        assert!(rendered.contains("filter: image"));
+        assert!(rendered.contains("Show images"));
+        assert!(rendered.contains("Image width"));
+        assert!(rendered.contains("Preview capability"));
+        assert!(rendered.contains("Type to search"));
+        assert!(!rendered.contains("Status & usage"));
+        assert!(!rendered.contains("Main model"));
+    }
+
+    #[test]
+    fn ratatui_settings_overlay_filter_empty_state_is_visible() {
+        let mut view = sample_view();
+        view.settings_filter = "zzzz-nope".to_string();
+
+        let rendered = render_ratatui_preview(&view, 100, 24, RatatuiFrameMode::Settings).unwrap();
+
+        assert!(rendered.contains("filter: zzzz-nope"));
+        assert!(rendered.contains("No settings match"));
     }
 
     #[test]
@@ -4369,6 +5928,404 @@ mod tests {
             item.label == "General › Goal mode"
                 && item.value == "none"
                 && item.detail == "Track and continue one thread objective"
+        }));
+    }
+
+    #[test]
+    fn settings_overlay_exposes_question_timeout() {
+        let items = default_settings_overlay_items();
+
+        assert!(items.iter().any(|item| {
+            item.label == "General › Question timeout"
+                && item.value == "5m"
+                && item.detail.contains("ask_user timeout")
+        }));
+    }
+
+    #[test]
+    fn settings_overlay_exposes_mcp_status_row() {
+        let items = default_settings_overlay_items();
+
+        assert!(items.iter().any(|item| {
+            item.label == "Pi › MCP"
+                && item.value == "unchecked"
+                && item.detail == "Broker status, tools, and diagnostics"
+        }));
+    }
+
+    #[test]
+    fn settings_overlay_exposes_follow_up_mode() {
+        let items = default_settings_overlay_items();
+
+        assert!(items.iter().any(|item| {
+            item.label == "Pi › Follow-up mode"
+                && item.value == "all"
+                && item.detail == "Alt+Enter queue delivery mode"
+        }));
+    }
+
+    #[test]
+    fn settings_overlay_exposes_steering_mode() {
+        let items = default_settings_overlay_items();
+
+        assert!(items.iter().any(|item| {
+            item.label == "Pi › Steering mode"
+                && item.value == "all"
+                && item.detail == "Ctrl+Enter active-turn delivery mode"
+        }));
+    }
+
+    #[test]
+    fn settings_overlay_exposes_footer_visibility_controls() {
+        let items = default_settings_overlay_items();
+
+        for (label, value, detail) in [
+            (
+                "Footer › Workspace path",
+                "shown",
+                "Show current project path in the footer area",
+            ),
+            (
+                "Footer › Hotkey help",
+                "shown",
+                "Show the Alt+K help row below the footer",
+            ),
+            (
+                "Footer › Usage display",
+                "session + weekly",
+                "Session and weekly usage chip visibility",
+            ),
+            (
+                "Footer › Model chip",
+                "shown",
+                "Show active provider/model in footer",
+            ),
+            (
+                "Footer › Permission chip",
+                "shown",
+                "Show active permission mode in footer",
+            ),
+            (
+                "Footer › Memory chip",
+                "shown",
+                "Show memory status in footer",
+            ),
+            (
+                "Footer › Context chip",
+                "shown",
+                "Show context usage in footer",
+            ),
+        ] {
+            assert!(
+                items.iter().any(|item| {
+                    item.label == label && item.value == value && item.detail == detail
+                }),
+                "missing footer settings row {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_overlay_exposes_compaction_threshold_controls() {
+        let items = default_settings_overlay_items();
+
+        for (label, value, detail) in [
+            (
+                "Compaction › Idle compaction",
+                "enabled",
+                "Compact after idle time and context threshold",
+            ),
+            (
+                "Compaction › Idle time",
+                "5m",
+                "Minutes idle before automatic compaction",
+            ),
+            (
+                "Compaction › Idle context threshold",
+                "70%",
+                "Context usage required for idle compaction",
+            ),
+            (
+                "Compaction › Smart compact threshold",
+                "65%",
+                "Todo checkpoint context threshold",
+            ),
+        ] {
+            assert!(
+                items.iter().any(|item| {
+                    item.label == label && item.value == value && item.detail == detail
+                }),
+                "missing compaction settings row {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_overlay_exposes_theme_preview_picker() {
+        let items = default_settings_overlay_items();
+        let preview = items
+            .iter()
+            .find(|item| item.label == "Theme › Preview picker")
+            .expect("theme preview row");
+
+        assert_eq!(preview.value, "open");
+        assert!(preview.detail.to_ascii_lowercase().contains("preview"));
+    }
+
+    #[test]
+    fn settings_overlay_exposes_image_controls() {
+        let items = default_settings_overlay_items();
+        for (label, value, detail) in [
+            (
+                "Pi › Show images",
+                "shown",
+                "Render supported images inline",
+            ),
+            ("Pi › Image width", "80", "Preferred inline image width"),
+            (
+                "Pi › Auto-resize images",
+                "enabled",
+                "Resize large images before providers",
+            ),
+            (
+                "Pi › Block images",
+                "allowed",
+                "Prevent images from being sent",
+            ),
+            (
+                "Pi › Preview capability",
+                "detect",
+                "Show terminal image preview support",
+            ),
+        ] {
+            let item = items
+                .iter()
+                .find(|item| item.label == label)
+                .unwrap_or_else(|| panic!("missing image settings row {label}"));
+            assert_eq!(item.value, value);
+            assert!(
+                item.detail.to_ascii_lowercase().contains(
+                    &detail
+                        .split_whitespace()
+                        .next()
+                        .unwrap()
+                        .to_ascii_lowercase()
+                ),
+                "{label} detail should mention {detail}: {}",
+                item.detail
+            );
+        }
+    }
+
+    #[test]
+    fn settings_overlay_exposes_memory_behavior_controls() {
+        let items = default_settings_overlay_items();
+        for (label, value, detail) in [
+            ("Memory › Enabled", "enabled", "Enable Hoppi memory"),
+            ("Memory › Agent model", "auto", "Memory distillation model"),
+            (
+                "Memory › Deep dream model",
+                "auto",
+                "Deep memory reconciliation model",
+            ),
+            (
+                "Memory › Startup recall",
+                "enabled",
+                "Inject startup memory",
+            ),
+            (
+                "Memory › Task-start recall",
+                "enabled",
+                "Recall relevant memories",
+            ),
+            (
+                "Memory › Turn summaries",
+                "enabled",
+                "Save bounded turn summaries",
+            ),
+            (
+                "Memory › Idle dream mode",
+                "enabled",
+                "Consolidate dirty memory",
+            ),
+            (
+                "Memory › First-start install offer",
+                "ask",
+                "Ask once before installing Hoppi",
+            ),
+            (
+                "Memory › Backend package",
+                "@oppiai/hoppi-memory",
+                "Install or update Hoppi",
+            ),
+            ("Memory › Sync", "disabled", "Enable opt-in Hoppi sync"),
+            (
+                "Memory › Sync repo",
+                "not configured",
+                "Local Hoppi sync repository path",
+            ),
+            (
+                "Memory › Sync remote",
+                "not configured",
+                "Git remote URL for shared memory",
+            ),
+            (
+                "Memory › Sync startup pull",
+                "enabled",
+                "Pull shared memory",
+            ),
+            ("Memory › Sync exit push", "enabled", "Push shared memory"),
+            (
+                "Memory › Sync background",
+                "off",
+                "Background sync interval",
+            ),
+            (
+                "Memory › Sync encryption",
+                "none/env",
+                "Sync encryption source",
+            ),
+            (
+                "Memory › Sync passphrase env",
+                "OPPI_HOPPI_SYNC_PASSPHRASE",
+                "Environment variable",
+            ),
+            (
+                "Memory › Sync passphrase file",
+                "not configured",
+                "File path",
+            ),
+            (
+                "Memory › Sync conflict mode",
+                "keep-both",
+                "Sync conflict handling",
+            ),
+            ("Memory › Sync now", "manual", "Run pull and push"),
+            ("Memory › Pull now", "manual", "Pull shared memory"),
+            ("Memory › Push now", "manual", "Push shared memory"),
+        ] {
+            let item = items
+                .iter()
+                .find(|item| item.label == label)
+                .unwrap_or_else(|| panic!("missing memory settings row {label}"));
+            assert_eq!(item.value, value);
+            assert!(
+                item.detail.to_ascii_lowercase().contains(
+                    &detail
+                        .split_whitespace()
+                        .next()
+                        .unwrap()
+                        .to_ascii_lowercase()
+                ),
+                "{label} detail should mention {detail}: {}",
+                item.detail
+            );
+        }
+    }
+
+    #[test]
+    fn settings_overlay_exposes_guardian_review_controls() {
+        let items = default_settings_overlay_items();
+
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Auto-review timeout"
+                && item.value == "45s"
+                && item.detail == "Guardian reviewer timeout before fail-closed"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Reviewer model"
+                && item.value == "auto"
+                && item.detail == "Non-Meridian reviewer model or auto"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Sandbox validation"
+                && item.value == "check"
+                && item.detail == "Preview effective roots and path issues"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Use workspace roots"
+                && item.value == "current"
+                && item.detail == "Set project/read/write roots to the current workspace"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Reset sandbox roots"
+                && item.value == "default"
+                && item.detail == "Restore project/read/write root fallback behavior"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Browse project root"
+                && item.value == "picker"
+                && item.detail == "Choose a project root from directories on disk"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Add project root"
+                && item.value == "add"
+                && item.detail == "Append a project root from directories on disk"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Remove project root"
+                && item.value == "remove"
+                && item.detail == "Remove a configured project root"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Browse readable root"
+                && item.value == "picker"
+                && item.detail == "Choose a readable root from directories on disk"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Add readable root"
+                && item.value == "add"
+                && item.detail == "Append a readable root from directories on disk"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Remove readable root"
+                && item.value == "remove"
+                && item.detail == "Remove a configured readable root"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Browse writable root"
+                && item.value == "picker"
+                && item.detail == "Choose a writable root from directories on disk"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Add writable root"
+                && item.value == "add"
+                && item.detail == "Append a writable root from directories on disk"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Remove writable root"
+                && item.value == "remove"
+                && item.detail == "Remove a configured writable root"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Protected patterns"
+                && item.value == "default"
+                && item.detail == "Extra sandbox protected path patterns"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Sandbox internet"
+                && item.value == "blocked"
+                && item.detail == "Network access for sandboxed tools"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Sandbox SSH"
+                && item.value == "blocked"
+                && item.detail == "SSH/network access for sandboxed tools"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Project roots"
+                && item.value == "default"
+                && item.detail == "Default root set for sandbox read/write"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Readable roots"
+                && item.value == "project roots"
+                && item.detail == "Sandbox paths readable by tools"
+        }));
+        assert!(items.iter().any(|item| {
+            item.label == "Permissions › Writable roots"
+                && item.value == "project roots"
+                && item.detail == "Sandbox paths writable by tools"
         }));
     }
 }

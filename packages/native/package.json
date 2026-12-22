@@ -1,8 +1,8 @@
 {
   "name": "@oppiai/native",
-  "version": "0.2.11",
+  "version": "1.0.0-rc.8",
   "type": "module",
-  "description": "Rust-first OPPi preview launcher with bundled oppi-shell and oppi-server binaries.",
+  "description": "OPPi terminal launcher with bundled oppi-shell and oppi-server binaries.",
   "license": "MIT",
   "keywords": [
     "oppi",
@@ -34,20 +34,27 @@
   },
   "files": [
     "dist",
+    "!dist/*.test.*",
     "bin",
     "README.md"
   ],
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "os": ["win32"],
+    "cpu": ["x64"]
   },
   "bin": {
     "oppi-native": "./dist/main.js",
     "oppi-rs": "./dist/main.js"
   },
+  "dependencies": {
+    "@oppiai/cli": "workspace:1.0.0-rc.8"
+  },
   "scripts": {
     "check": "tsc --noEmit",
     "build": "tsc && node -e \"try{require('fs').chmodSync('dist/main.js',0o755)}catch{}\"",
     "build:binaries": "node scripts/build-binaries.mjs",
+    "verify:pack": "node scripts/verify-pack.mjs",
     "test": "pnpm run build && node --test dist/main.test.js",
     "prepack": "pnpm run build && pnpm run build:binaries"
   },

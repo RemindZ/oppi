@@ -33,7 +33,7 @@ pub(in super::super) struct HeaderVisualContract {
 pub(in super::super) const HEADER_VISUAL_CONTRACT: HeaderVisualContract = HeaderVisualContract {
     separator: " · ",
     ready_spinner: "•",
-    running_spinner: "◐",
+    running_spinner: "⠋",
     waiting_spinner: "⏸",
     goal_prefix: "◎ ",
     normal_height: 1,

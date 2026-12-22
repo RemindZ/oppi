@@ -5,10 +5,10 @@ import { basename, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const repoRoot = resolve(import.meta.dirname, "..");
-const defaultPlanPath = join(repoRoot, ".oppi-plans", "50-standalone-oppi-finish-line.md");
+const defaultPlanPath = join(repoRoot, ".oppi-plans", "completed", "done_50-standalone-oppi-finish-line.md");
 const defaultWorkflowPath = join(repoRoot, ".github", "workflows", "native-shell.yml");
 const defaultManifestWriterPath = join(repoRoot, "scripts", "plan50-write-evidence-manifest.mjs");
-const ciEvidencePublishSetReviewPath = ".oppi-plans/50-ci-evidence-publish-set-review.md";
+const ciEvidencePublishSetReviewPath = ".oppi-plans/completed/done_50-ci-evidence-publish-set-review.md";
 const sandboxLibPath = join(repoRoot, "crates", "oppi-sandbox", "src", "lib.rs");
 const windowsProcessPath = join(repoRoot, "crates", "oppi-sandbox", "src", "windows_process.rs");
 const ciEvidenceInputPaths = [
@@ -96,6 +96,9 @@ function gitRemoteUrl(remote = "origin") {
 }
 
 function githubCliStatus() {
+  if (process.env.OPPI_PLAN50_TEST_GITHUB_AUTH === "0") {
+    return { installed: true, authenticated: false, status: "not-authenticated", diagnostics: [] };
+  }
   const version = spawnSync("gh", ["--version"], { encoding: "utf8", windowsHide: true, timeout: 5_000 });
   if (version.error || version.status !== 0) {
     return {
@@ -231,6 +234,7 @@ function wslHasDistribution() {
 
 function unixEvidenceRunnerAvailable() {
   if (process.env.OPPI_PLAN50_TEST_UNIX_RUNNER_AVAILABLE === "1") return true;
+  if (process.env.OPPI_PLAN50_TEST_UNIX_RUNNER_AVAILABLE === "0") return false;
   return process.platform !== "win32" || wslHasDistribution() === true;
 }
 
@@ -621,11 +625,11 @@ const PLAN50_WORKFLOW_PATH_FILTERS = [
   "packages/cli/**",
   "packages/native/**",
   "packages/natives/**",
-  "packages/pi-package/skills/graphify/**",
-  "systemprompts/goals/**",
-  "systemprompts/main/oppi-feature-routing-system-append.md",
-  "systemprompts/experiments/promptname_a/oppi-feature-routing-system-append.md",
-  "systemprompts/experiments/promptname_b/oppi-feature-routing-system-append.md",
+  "packages/pi-package/**",
+  "scripts/pi-session.test.mjs",
+  "scripts/package-prompts.mjs",
+  "systemprompts/**",
+  "scripts/native-session.test.mjs",
   "scripts/plan50-*.mjs",
   ".github/workflows/native-shell.yml",
 ];
@@ -771,7 +775,7 @@ function workflowDefinesRustWorkspaceTest(workflow) {
     workflow,
     "Test native Rust workspace",
     "run",
-    /^cargo test --workspace$/,
+    /^cargo test --workspace --locked$/,
   );
 }
 
@@ -798,7 +802,7 @@ function workflowDefinesNativeShellBinaryBuild(workflow) {
     workflow,
     "Build native shell and server",
     "run",
-    /^cargo build -p oppi-server -p oppi-shell$/,
+    /^cargo build --locked -p oppi-server -p oppi-shell$/,
   );
 }
 

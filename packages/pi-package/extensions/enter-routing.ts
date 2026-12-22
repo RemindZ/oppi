@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { Key, matchesKey } from "@mariozechner/pi-tui";
+import { promptVariantAppend } from "./prompt-variant";
 
 const ALT_ENTER_SEQUENCE = "\x1b\r";
 const FOLLOW_UP_CONTEXT_TYPE = "oppi-follow-up-chain-context";
@@ -125,7 +126,7 @@ function followUpGuidance(chain: FollowUpChain, current: FollowUpItem): string {
     followUpLedger(chain, current),
     finalInstruction,
     "Do not dump this ledger verbatim. Use it to make the final user-facing answer cover the initial request plus all completed follow-ups.",
-  ].join("\n");
+  ].join("\n") + promptVariantAppend("follow-up-chain-system-append.md");
 }
 
 function resetForNewStandalone(prompt: string): void {
@@ -143,6 +144,30 @@ export default function enterRoutingExtension(pi: ExtensionAPI) {
     publishFollowUpStatus(ctx);
 
     if (!ctx.hasUI) return;
+
+    // Pi owns fuzzy matches, file completion and insertion. Order only
+    // literal slash prefixes, keeping its order for ties and empty menus.
+    ctx.ui.addAutocompleteProvider((current) => ({
+      async getSuggestions(lines, line, col, options) {
+        const result = await current.getSuggestions(lines, line, col, options);
+        const before = (lines[line] ?? "").slice(0, col);
+        if (!result || result.items.length < 2 || options.force || !before.startsWith("/")) return result;
+        const space = before.indexOf(" ");
+        const prefix = space < 0 ? before : before.slice(space + 1);
+        if (result.prefix !== prefix || prefix.startsWith("@")) return result;
+        const needle = (space < 0 ? prefix.slice(1) : prefix).trimStart().toLowerCase();
+        if (!needle) return result;
+        const length = (value: string) => value.toLowerCase().startsWith(needle)
+          ? Array.from(value.trimEnd()).length : Number.MAX_SAFE_INTEGER;
+        return { ...result, items: [...result.items].sort((a, b) => length(a.value) - length(b.value)) };
+      },
+      applyCompletion(lines, line, col, item, prefix) {
+        return current.applyCompletion(lines, line, col, item, prefix);
+      },
+      shouldTriggerFileCompletion(lines, line, col) {
+        return current.shouldTriggerFileCompletion?.(lines, line, col) ?? true;
+      },
+    }));
 
     ctx.ui.onTerminalInput((data) => {
       // OPPi wants Claude Code-style message routing:
@@ -200,8 +225,9 @@ export default function enterRoutingExtension(pi: ExtensionAPI) {
   });
 
   pi.on("agent_end", async (_event, ctx) => {
-    if (activePrompt?.kind === "follow-up" && activeChain?.id === activePrompt.chainId) {
-      const followUp = activeChain.followUps.find((item) => item.id === activePrompt?.followUpId);
+    const prompt = activePrompt;
+    if (prompt?.kind === "follow-up" && activeChain?.id === prompt.chainId) {
+      const followUp = activeChain.followUps.find((item) => item.id === prompt.followUpId);
       if (followUp) {
         followUp.status = "completed";
         followUp.completedAt = nowIso();

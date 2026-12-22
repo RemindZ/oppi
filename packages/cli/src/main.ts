@@ -1,9 +1,12 @@
 #!/usr/bin/env node
+import { cargoTargets, nativeManifestIssue, nativeShellArgs, shellSmokeError } from "../native-shell.mjs";
+import { HindsightSession, connectionId, endpointLabel, manageHindsight, memoryBackend } from "@oppiai/pi-package/extensions/lib/hindsight.mjs";
+import { fastUsage } from "@oppiai/pi-package/extensions/lib/fast-usage.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
@@ -27,7 +30,11 @@ const HOPPI_LEGACY_PACKAGE_NAME = "hoppi-memory";
 const HOPPI_PACKAGE_SPEC = `${HOPPI_PACKAGE_NAME}@^0.1.0`;
 const RUNTIME_WORKER_MEMORY_CONTEXT_MAX_BYTES = 12_000;
 const RUNTIME_WORKER_MEMORY_QUERY_MAX_CHARS = 4_000;
-const OPPI_CLI_PACKAGE_NAME = "@oppiai/cli";
+function updateTarget(env: Env) {
+  return env.OPPI_NATIVE_LAUNCHER === "1"
+    ? { packageName: "@oppiai/native", command: "oppi-native update", cache: "native-update-check.json" }
+    : { packageName: "@oppiai/cli", command: "oppi update", cache: "update-check.json" };
+}
 const OPPI_CHANGELOG_URL = "https://github.com/RemindZ/oppi/blob/main/CHANGELOG.md";
 const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const UPDATE_NOTICE_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -35,8 +42,8 @@ const UPDATE_CHECK_TIMEOUT_MS = 1200;
 const OPPI_PROTOCOL_VERSION = "0.1.0";
 
 export type RuntimeWorkerMemoryMode = "auto" | "on" | "off";
-export type RuntimeWorkerEffort = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
-export type RuntimeWorkerProvider = "openai-compatible" | "openai-codex";
+export type RuntimeWorkerEffort = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
+export type RuntimeWorkerProvider = "openai-compatible" | "openai-codex" | "github-copilot";
 export type PromptVariant = "off" | "promptname_a" | "promptname_b";
 type RuntimeWorkerFollowUpStatus = "queued" | "running" | "completed";
 type RuntimeWorkerFollowUpChain = {
@@ -65,7 +72,7 @@ export type OppiCommand =
   | { type: "version" }
   | { type: "doctor"; json: boolean; agentDir?: string }
   | { type: "update"; check: boolean; json: boolean }
-  | { type: "mem"; subcommand: "status" | "setup" | "install" | "dashboard" | "open"; json: boolean }
+  | { type: "mem"; subcommand: "status" | "setup" | "install" | "update" | "rollback" | "dashboard" | "open"; json: boolean; yes?: boolean; version?: string }
   | { type: "natives"; subcommand: "status" | "benchmark"; json: boolean }
   | { type: "sandbox"; subcommand: "status" | "setup-windows"; json: boolean; yes: boolean; account?: string; persistEnv: boolean; dryRun: boolean }
   | { type: "server"; stdio: boolean; experimental: boolean; json: boolean }
@@ -85,6 +92,7 @@ export type OppiCommand =
     systemPrompt?: string;
     maxOutputTokens?: number;
     effort?: RuntimeWorkerEffort;
+    fast?: boolean;
     stream: boolean;
     mock: boolean;
     autoApprove: boolean;
@@ -167,7 +175,7 @@ function managedPackagesDir(env: Env = process.env, cwd = process.cwd()): string
 }
 
 function updateCheckCachePath(env: Env = process.env, cwd = process.cwd()): string {
-  return join(resolveOppiHome(env, cwd), "update-check.json");
+  return join(resolveOppiHome(env, cwd), updateTarget(env).cache);
 }
 
 function readUpdateCheckCache(path: string): UpdateCheckCache {
@@ -297,12 +305,6 @@ function resolveHoppiModulePath(env: Env = process.env, cwd = process.cwd()): st
     }
   }
 
-  candidates.push(
-    resolve(cwd, "..", "hoppi-memory", "dist", "index.js"),
-    resolve(cwd, "hoppi-memory", "dist", "index.js"),
-    resolve(__dirname, "..", "..", "..", "hoppi-memory", "dist", "index.js"),
-  );
-
   for (const candidate of candidates) {
     const resolved = resolveModuleCandidateFile(candidate, cwd);
     if (resolved) return resolved;
@@ -322,6 +324,19 @@ export function compareVersions(left: string, right: string): number {
   for (let i = 0; i < 3; i += 1) {
     if (a[i] > b[i]) return 1;
     if (a[i] < b[i]) return -1;
+  }
+  const prerelease = (version: string) => version.match(/^\d+\.\d+\.\d+-([^+]+)/)?.[1].split(".");
+  const l = prerelease(left);
+  const r = prerelease(right);
+  if (!l || !r) return l ? -1 : r ? 1 : 0;
+  for (let i = 0; i < Math.max(l.length, r.length); i++) {
+    if (l[i] === r[i]) continue;
+    if (l[i] === undefined || r[i] === undefined) return l[i] === undefined ? -1 : 1;
+    const ln = /^\d+$/.test(l[i]);
+    const rn = /^\d+$/.test(r[i]);
+    if (ln !== rn) return ln ? -1 : 1;
+    if (ln && l[i].length !== r[i].length) return l[i].length < r[i].length ? -1 : 1;
+    return l[i] < r[i] ? -1 : 1;
   }
   return 0;
 }
@@ -355,7 +370,7 @@ function isDue(timestamp: string | undefined, now: Date, intervalMs: number): bo
 function npmRegistryLatestUrl(env: Env): string {
   const registry = (env.npm_config_registry || env.NPM_CONFIG_REGISTRY || "https://registry.npmjs.org/").trim() || "https://registry.npmjs.org/";
   const normalized = registry.endsWith("/") ? registry : `${registry}/`;
-  return `${normalized}${encodeURIComponent(OPPI_CLI_PACKAGE_NAME).replace("%2F", "%2f")}/latest`;
+  return `${normalized}${encodeURIComponent(updateTarget(env).packageName).replace("%2F", "%2f")}/latest`;
 }
 
 async function fetchLatestCliVersion(env: Env, timeoutMs: number): Promise<string | undefined> {
@@ -421,7 +436,7 @@ export async function checkForUpdateInfo(options: { env?: Env; cwd?: string; cur
 
   nextCache = { ...nextCache, lastShownAt: now.toISOString(), latestVersion };
   writeUpdateCheckCache(path, nextCache);
-  return { currentVersion, latestVersion, updateCommand: "oppi update", changelogUrl: OPPI_CHANGELOG_URL };
+  return { currentVersion, latestVersion, updateCommand: updateTarget(env).command, changelogUrl: OPPI_CHANGELOG_URL };
 }
 
 export async function checkForUpdateNotice(options: { env?: Env; cwd?: string; currentVersion?: string; now?: Date; timeoutMs?: number } = {}): Promise<string | undefined> {
@@ -465,8 +480,7 @@ export function parseRuntimeWorkerEffort(value: string | undefined, throwOnInval
   if (normalized === "none" || normalized === "default") return "off";
   if (normalized === "min") return "minimal";
   if (normalized === "med") return "medium";
-  if (normalized === "max") return "xhigh";
-  if (["off", "minimal", "low", "medium", "high", "xhigh"].includes(normalized)) return normalized as RuntimeWorkerEffort;
+  if (["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"].includes(normalized)) return normalized as RuntimeWorkerEffort;
   if (throwOnInvalid) throw new Error(`Unknown runtime-worker effort: ${value}`);
   return undefined;
 }
@@ -476,8 +490,20 @@ export function parseRuntimeWorkerProvider(value: string | undefined, throwOnInv
   if (!normalized) return undefined;
   if (["openai-compatible", "openai", "api", "api-key"].includes(normalized)) return "openai-compatible";
   if (["openai-codex", "codex", "chatgpt", "subscription"].includes(normalized)) return "openai-codex";
+  if (["github-copilot", "copilot", "github"].includes(normalized)) return "github-copilot";
   if (throwOnInvalid) throw new Error(`Unknown runtime-worker provider: ${value}`);
   return undefined;
+}
+
+export function defaultRuntimeWorkerModelForProvider(provider: RuntimeWorkerProvider): string {
+  switch (provider) {
+    case "github-copilot":
+      return "gpt-5.3-codex";
+    case "openai-compatible":
+      return "gpt-5.5";
+    case "openai-codex":
+      return "gpt-6.2-sol";
+  }
 }
 
 function openAiCompatibleReasoningEffort(effort: RuntimeWorkerEffort | undefined, diagnostics: string[] = []): string | undefined {
@@ -506,6 +532,7 @@ function parseRuntimeWorkerCommand(rest: string[]): Extract<OppiCommand, { type:
   let systemPrompt: string | undefined;
   let maxOutputTokens: number | undefined;
   let effort: RuntimeWorkerEffort | undefined;
+  let fast: boolean | undefined;
   let stream = true;
   let mock = false;
   let autoApprove = false;
@@ -531,6 +558,10 @@ function parseRuntimeWorkerCommand(rest: string[]): Extract<OppiCommand, { type:
     }
     if (arg === "--mock") {
       mock = true;
+      continue;
+    }
+    if (arg === "--fast" || arg === "--no-fast") {
+      fast = arg === "--fast";
       continue;
     }
     if (arg === "--auto-approve" || arg === "--approve-all") {
@@ -633,29 +664,35 @@ function parseRuntimeWorkerCommand(rest: string[]): Extract<OppiCommand, { type:
     mock,
     autoApprove,
     memory,
-    ...(effort ? { effort } : {}),
+    ...(effort ? { effort: mock && effort === "max" ? "xhigh" : effort } : {}),
+    ...(fast !== undefined ? { fast } : {}),
     ...(promptVariant ? { promptVariant } : {}),
   };
 }
 
+function shellOptions(args: string[]): string[] {
+  const end = args.indexOf("--");
+  return end < 0 ? args : args.slice(0, end);
+}
+
 function parseTuiCommand(rest: string[], agentDir?: string): Extract<OppiCommand, { type: "tui" }> {
-  const json = rest.includes("--json");
-  const experimental = rest.includes("--experimental");
-  const firstPositional = rest.find((item) => !item.startsWith("-"));
-  const subcommand = firstPositional === "smoke" || firstPositional === "dogfood" ? firstPositional : "run";
-  const shellArgs = rest.filter((item, index) => {
-    if (item === "--experimental") return false;
-    if (subcommand !== "run" && item === subcommand && rest.findIndex((candidate) => !candidate.startsWith("-")) === index) return false;
-    return true;
-  });
+  const options = shellOptions(rest);
+  const json = options.includes("--json");
+  const experimental = options.includes("--experimental");
+  const index = options.findIndex(item => !["--experimental", "--json", "--mock"].includes(item));
+  const first = options[index];
+  const subcommand = first === "smoke" || first === "dogfood" ? first : "run";
+  const shellArgs = rest.filter((item, i) => i >= options.length ||
+    (item !== "--experimental" && (subcommand === "run" || i !== index)));
   return { type: "tui", subcommand, experimental, json, shellArgs, agentDir };
 }
 
 function parseResumeCommand(rest: string[], agentDir?: string): Extract<OppiCommand, { type: "resume" }> {
-  const json = rest.includes("--json");
-  const threadId = rest.find((item) => !item.startsWith("-"));
-  const shellArgs = threadId ? ["--resume", threadId] : ["--list-sessions"];
-  if (json) shellArgs.push("--json");
+  const json = shellOptions(rest).includes("--json");
+  const index = rest.findIndex(arg => !["--json", "--mock", "--line", "--interactive", "-i", "--no-ratatui"].includes(arg));
+  const threadId = rest[index];
+  if (threadId?.startsWith("-")) throw new Error("Usage: oppi resume [thread-id] [shell options] [prompt]. Put the thread id before provider options.");
+  const shellArgs = threadId ? ["--resume", threadId, ...rest.filter((_, i) => i !== index)] : ["--list-sessions", ...rest];
   return { type: "resume", threadId, json, shellArgs, agentDir };
 }
 
@@ -666,6 +703,10 @@ export function parseOppiArgs(argv: string[]): OppiCommand {
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === "--") {
+      remaining.push(...argv.slice(i));
+      break;
+    }
     if (arg === "--agent-dir") {
       const value = argv[i + 1];
       if (!value) throw new Error("--agent-dir requires a directory path");
@@ -719,9 +760,17 @@ export function parseOppiArgs(argv: string[]): OppiCommand {
   }
   if (first === "mem") {
     const json = rest.includes("--json");
-    const sub = rest.find((item) => !item.startsWith("-")) ?? "status";
-    if (sub === "status" || sub === "setup" || sub === "install" || sub === "dashboard" || sub === "open") {
-      return { type: "mem", subcommand: sub, json };
+    const args = rest.filter(item => item !== "--json" && item !== "--yes");
+    const [sub = "status", version] = args;
+    const yes = rest.includes("--yes");
+    if (args.some(item => item.startsWith("-")) || args.length > (sub === "update" ? 2 : 1)
+      || rest.filter(item => item === "--yes").length > 1) throw new Error("Unknown oppi mem arguments");
+    if (version !== undefined && !/^1\.3\.[1-9]\d{0,4}$/.test(version)) {
+      throw new Error("Use oppi mem update with one exact 1.3.x release or omit the version.");
+    }
+    if (yes && !["install", "update", "rollback"].includes(sub)) throw new Error("Use --yes only with oppi mem install, update or rollback.");
+    if (sub === "status" || sub === "setup" || sub === "install" || sub === "update" || sub === "rollback" || sub === "dashboard" || sub === "open") {
+      return { type: "mem", subcommand: sub, json, ...(yes ? { yes } : {}), ...(version ? { version } : {}) };
     }
     throw new Error(`Unknown oppi mem command: ${sub}`);
   }
@@ -736,6 +785,22 @@ export function buildPiArgs(command: Extract<OppiCommand, { type: "launch" }>, p
   for (const source of pluginSources) args.push("-e", source);
   args.push(...command.piArgs);
   return args;
+}
+
+// Pi 0.70 can silently choose a different account or a retired default.
+function piSubscriptionFallback(args: string[], agentDir: string): string[] {
+  const options = args.slice(0, args.includes("--") ? args.indexOf("--") : args.length);
+  if (options.some(arg => /^(--models?|--session|--continue|--resume|--fork|--api-key|-c|-r)(=|$)/.test(arg))) return [];
+  const settings = { ...readPackageJson(join(agentDir, "settings.json")), ...readPackageJson(join(".pi", "settings.json")) };
+  const index = options.lastIndexOf("--provider");
+  const provider = index < 0 ? settings.defaultProvider : options[index + 1];
+  if ((provider !== "openai-codex" && provider !== "github-copilot") || options.some(arg => arg.startsWith("--provider="))) return [];
+  const model = settings.defaultProvider === provider ? settings.defaultModel : undefined;
+  if (model && (provider === "github-copilot" || !/^gpt-5\.[1-5](?:-codex(?:-mini|-max|-spark)?)?(?:-mini)?$/.test(model))) return [];
+  const path = join(agentDir, "models.json");
+  const config = readPackageJson(path);
+  if ((existsSync(path) && !config) || config?.providers?.[provider]) return [];
+  return ["--model", `${provider}/${defaultRuntimeWorkerModelForProvider(provider)}`];
 }
 
 async function launchPi(command: Extract<OppiCommand, { type: "launch" }>): Promise<number> {
@@ -756,7 +821,8 @@ async function launchPi(command: Extract<OppiCommand, { type: "launch" }>): Prom
   const updateNoticeEnv = await resolveUpdateNoticeEnv(command);
 
   const pluginSources = resolveEnabledPluginSources();
-  const child = spawn(process.execPath, [piCli, ...buildPiArgs(command, piPackage, pluginSources)], {
+  const fallback = piSubscriptionFallback(command.piArgs, agentDir);
+  const child = spawn(process.execPath, [piCli, ...fallback, ...buildPiArgs(command, piPackage, pluginSources)], {
     stdio: "inherit",
     env: {
       ...process.env,
@@ -764,6 +830,8 @@ async function launchPi(command: Extract<OppiCommand, { type: "launch" }>): Prom
       OPPI_CLI: "1",
       OPPI_AGENT_DIR: agentDir,
       PI_CODING_AGENT_DIR: agentDir,
+      OPPI_SERVER_BIN: resolveOppiServerBin(),
+      OPPI_SHELL_BIN: resolveOppiShellBin(),
     },
   });
 
@@ -928,17 +996,11 @@ function hasDirectWorkerProviderAuth(env: Env = process.env, apiKeyEnv = directW
   return Boolean(env.OPPI_OPENAI_API_KEY?.trim() || env.OPENAI_API_KEY?.trim());
 }
 
-function runtimeWorkerCodexAuthPath(env: Env = process.env): string {
-  const explicit = env.OPPI_OPENAI_CODEX_AUTH_PATH?.trim();
-  return explicit ? resolve(expandHome(explicit)) : join(resolveAgentDir(undefined, env), "auth.json");
-}
-
-function hasRuntimeWorkerCodexAuth(env: Env = process.env): boolean {
-  const path = runtimeWorkerCodexAuthPath(env);
+function hasRuntimeWorkerOAuth(path: string, provider: RuntimeWorkerProvider): boolean {
   try {
-    const raw = JSON.parse(readFileSync(path, "utf8"));
-    const credential = raw?.["openai-codex"];
-    return credential?.type === "oauth" && typeof credential.access === "string" && typeof credential.refresh === "string";
+    const credential = JSON.parse(readFileSync(path, "utf8"))?.[provider];
+    return credential?.type === "oauth" && typeof credential.access === "string" && !!credential.access.trim()
+      && typeof credential.refresh === "string" && !!credential.refresh.trim() && Number.isSafeInteger(credential.expires);
   } catch {
     return false;
   }
@@ -1038,11 +1100,10 @@ Use OPPi's extra capabilities when they fit the user's request, not as theater.
 
 function promptCatalogPathCandidates(relativePath: string, env: Env = process.env, cwd = process.cwd()): string[] {
   const explicitBase = env.OPPI_PROMPT_CATALOG_DIR?.trim();
-  const bases = [
-    explicitBase,
-    cwd,
-    resolve(__dirname, "..", "..", ".."),
-  ].filter((value): value is string => Boolean(value));
+  const pkg = resolvePiPackagePath(env, cwd);
+  const source = resolve(__dirname, "..", "..", "..");
+  const bases = [explicitBase, pkg === resolve(source, "packages/pi-package") ? source : pkg]
+    .filter((value): value is string => Boolean(value));
   const candidates: string[] = [];
   for (const base of bases) {
     const expanded = expandHome(base);
@@ -1373,7 +1434,6 @@ export function collectDoctorDiagnostics(options: { agentDir?: string; env?: Env
   const piCli = resolvePiCliPath();
   const piPackage = resolvePiPackagePath();
   const writable = checkWritableDir(agentDir);
-  const hoppiModule = resolveHoppiModulePath(env, cwd);
   const nativesPackage = packageDirFromResolvedMain("@oppiai/natives");
   const feedbackConfig = join(homedir(), ".oppi", "feedback.json");
 
@@ -1406,9 +1466,23 @@ export function collectDoctorDiagnostics(options: { agentDir?: string; env?: Env
     ? { status: "pass", name: "Auth", message: "auth.json exists (contents not inspected)" }
     : { status: "warn", name: "Auth", message: "auth.json not found; configure provider auth if needed" });
 
-  diagnostics.push(hoppiModule
-    ? { status: "pass", name: "Hoppi", message: hoppiModule }
-    : { status: "warn", name: "Hoppi", message: `Hoppi module not found; memory is optional. Run \`oppi mem install\`, accept the first-start prompt, install from /settings:oppi → Memory, or set OPPI_HOPPI_MODULE.` });
+  switch (memoryBackend(env)) {
+    case "node": {
+      const module = resolveHoppiModulePath(env, cwd);
+      diagnostics.push({ status: module ? "pass" : "warn", name: "Hoppi (legacy)", message: module || "Legacy Node backend is unavailable. Use OPPI_MEMORY_BACKEND=hindsight or install the legacy module." });
+      break;
+    }
+    case "hindsight": {
+      const server = resolveOppiServerBin(env, cwd);
+      const ready = !!server && existsSync(server);
+      diagnostics.push({ status: ready ? "pass" : "warn", name: "Hindsight", message: ready
+        ? "Adapter available. Run oppi mem setup to check the service at " + endpointLabel(env) + "."
+        : "Optional project memory needs @oppiai/native or OPPI_SERVER_BIN. Then run oppi mem setup." });
+      break;
+    }
+    default:
+      diagnostics.push({ status: "warn", name: "Memory", message: "Use OPPI_MEMORY_BACKEND=hindsight or open native OPPi for embedded memory." });
+  }
 
   diagnostics.push(nativesPackage
     ? { status: "pass", name: "Natives", message: `${nativesPackage} available; run \`oppi natives status\` for Rust/N-API probe details` }
@@ -1490,13 +1564,14 @@ function npmSpawnCommand(args: string[]): { command: string; args: string[] } {
 
 async function runUpdateCommand(command: Extract<OppiCommand, { type: "update" }>): Promise<number> {
   const currentVersion = cliVersion();
+  const target = updateTarget(process.env);
   const latestVersion = await fetchLatestCliVersion(process.env, 10_000);
   const updateAvailable = latestVersion ? compareVersions(latestVersion, currentVersion) > 0 : null;
   const payload = {
     currentVersion,
     latestVersion,
     updateAvailable,
-    updateCommand: "oppi update",
+    updateCommand: target.command,
     changelogUrl: OPPI_CHANGELOG_URL,
   };
 
@@ -1507,22 +1582,24 @@ async function runUpdateCommand(command: Extract<OppiCommand, { type: "update" }
 
   if (command.check) {
     if (!latestVersion) console.log(`Could not check the npm registry for OPPi updates.\nChangelog: ${OPPI_CHANGELOG_URL}`);
-    else if (updateAvailable) console.log(formatUpdateNotice({ currentVersion, latestVersion, updateCommand: "oppi update", changelogUrl: OPPI_CHANGELOG_URL }));
+    else if (updateAvailable) console.log(formatUpdateNotice({ ...payload, latestVersion }));
     else console.log(`OPPi ${currentVersion} is current.\nChangelog: ${OPPI_CHANGELOG_URL}`);
     return 0;
   }
 
-  if (latestVersion && updateAvailable === false) {
+  if (!latestVersion) {
+    console.error("Could not verify the latest npm version. Keeping OPPi " + currentVersion + ".");
+    return 1;
+  }
+  if (!updateAvailable) {
     console.log(`OPPi ${currentVersion} is already current.\nChangelog: ${OPPI_CHANGELOG_URL}`);
     return 0;
   }
 
-  console.log(latestVersion
-    ? `Updating OPPi from ${currentVersion} to ${latestVersion}...`
-    : `Updating OPPi ${currentVersion} to the latest npm release...`);
+  console.log(`Updating OPPi from ${currentVersion} to ${latestVersion}...`);
   console.log(`Changelog: ${OPPI_CHANGELOG_URL}`);
 
-  const npm = npmSpawnCommand(["install", "-g", `${OPPI_CLI_PACKAGE_NAME}@latest`]);
+  const npm = npmSpawnCommand(["install", "-g", `${target.packageName}@latest`]);
   return new Promise((resolveUpdate) => {
     const child = spawn(npm.command, npm.args, { stdio: "inherit", env: process.env });
     child.on("error", (error: Error) => {
@@ -1530,7 +1607,7 @@ async function runUpdateCommand(command: Extract<OppiCommand, { type: "update" }
       resolveUpdate(1);
     });
     child.on("close", (code: number | null) => {
-      if (code === 0) console.log("OPPi update completed. Restart oppi to use the new version.");
+      if (code === 0) console.log("OPPi update completed. Restart OPPi to use the new version.");
       resolveUpdate(code ?? 1);
     });
   });
@@ -1617,24 +1694,22 @@ function unavailableNativeStatus(error: string) {
 }
 
 export function resolveOppiServerBin(env: Env = process.env, cwd = process.cwd()): string | undefined {
-  if (env.OPPI_SERVER_BIN?.trim()) return resolve(expandHome(env.OPPI_SERVER_BIN.trim()));
-  return resolveCargoBin("oppi-server", env, cwd);
+  return resolveRustBin("oppi-server", env.OPPI_NATIVE_SERVER_BIN?.trim() || env.OPPI_SERVER_BIN, cwd);
 }
 
 export function resolveOppiShellBin(env: Env = process.env, cwd = process.cwd()): string | undefined {
-  if (env.OPPI_SHELL_BIN?.trim()) return resolve(expandHome(env.OPPI_SHELL_BIN.trim()));
-  return resolveCargoBin("oppi-shell", env, cwd);
+  return resolveRustBin("oppi-shell", env.OPPI_NATIVE_SHELL_BIN?.trim() || env.OPPI_SHELL_BIN, cwd);
 }
 
-function resolveCargoBin(name: string, _env: Env = process.env, cwd = process.cwd()): string | undefined {
+function resolveRustBin(name: string, override: string | undefined, cwd: string): string | undefined {
+  if (override?.trim()) return resolve(cwd, expandHome(override.trim()));
   const exe = process.platform === "win32" ? `${name}.exe` : name;
-  const candidates = [
-    resolve(cwd, "target", "debug", exe),
-    resolve(cwd, "target", "release", exe),
-    resolve(__dirname, "..", "..", "..", "target", "debug", exe),
-    resolve(__dirname, "..", "..", "..", "target", "release", exe),
-  ];
-  return candidates.find((candidate) => existsSync(candidate));
+  const packageRoot = resolve(__dirname, "..");
+  const local = cargoTargets(packageRoot, exe).find(candidate => existsSync(candidate));
+  if (local) return local;
+  const dir = resolve(packageRoot, "..", "native", "bin", `${process.platform}-${process.arch}`);
+  if (!nativeManifestIssue(dir, cliVersion())) return join(dir, exe);
+  return undefined;
 }
 
 type RuntimeLoopSmokeScenario = {
@@ -1710,6 +1785,7 @@ type RuntimeWorkerRunResult = {
   featureGuidanceProviderPromptIncluded?: boolean;
   permissionMode?: RuntimeWorkerPermissionMode;
   effort?: RuntimeWorkerEffort;
+  fastMode?: boolean;
   providerReasoningEffort?: string;
   followUpApplied?: boolean;
   followUpProviderPromptIncluded?: boolean;
@@ -1781,6 +1857,8 @@ type RuntimeWorkerMemorySettings = {
   startupRecall: boolean;
   taskStartRecall: boolean;
   turnSummaries: boolean;
+  hindsightConnection?: string;
+  hindsightCapture: boolean;
 };
 
 type RuntimeWorkerMemoryBridge = {
@@ -1791,11 +1869,12 @@ type RuntimeWorkerMemoryBridge = {
   contextMarkdown?: string;
   contextBytes?: number;
   memoryCount?: number;
-  backend?: any;
-  project?: { cwd: string; displayName?: string };
   settings?: RuntimeWorkerMemorySettings;
+  hindsight?: boolean;
   diagnostics: string[];
 };
+
+type RuntimeWorkerJsonRpcRequest = <T>(method: string, params?: Record<string, unknown>) => Promise<T>;
 
 function normalizeRuntimeWorkerMemorySettings(value: any): RuntimeWorkerMemorySettings {
   return {
@@ -1803,17 +1882,12 @@ function normalizeRuntimeWorkerMemorySettings(value: any): RuntimeWorkerMemorySe
     startupRecall: value?.startupRecall !== false,
     taskStartRecall: value?.taskStartRecall !== false,
     turnSummaries: value?.turnSummaries !== false,
+    hindsightConnection: typeof value?.hindsightConnection === "string" ? value.hindsightConnection : undefined,
+    hindsightCapture: value?.hindsightCapture === true,
   };
 }
 
-function readRuntimeWorkerMemorySettings(hoppi: any, settingsPath: string, diagnostics: string[]): RuntimeWorkerMemorySettings {
-  if (typeof hoppi.readHoppiMemorySettings === "function") {
-    try {
-      return normalizeRuntimeWorkerMemorySettings(hoppi.readHoppiMemorySettings({ settingsPath }));
-    } catch (error) {
-      diagnostics.push(`Hoppi memory settings read failed; using safe defaults. ${redactText(error instanceof Error ? error.message : String(error))}`);
-    }
-  }
+function readRuntimeWorkerMemorySettings(settingsPath: string): RuntimeWorkerMemorySettings {
   return normalizeRuntimeWorkerMemorySettings(readPackageJson(settingsPath)?.oppi?.memory);
 }
 
@@ -1865,10 +1939,6 @@ function runtimeWorkerMemoryMode(command: Extract<OppiCommand, { type: "runtime-
   return coerceRuntimeWorkerMemoryMode(env.OPPI_RUNTIME_WORKER_MEMORY);
 }
 
-function runtimeWorkerProjectRef(cwd: string): { cwd: string; displayName?: string } {
-  return { cwd, displayName: basename(cwd) || undefined };
-}
-
 function appendMemoryToSystemPrompt(systemPrompt: unknown, context: string | undefined): string | undefined {
   const base = typeof systemPrompt === "string" ? systemPrompt.trim() : "";
   if (!context?.trim()) return base || undefined;
@@ -1895,101 +1965,99 @@ async function prepareRuntimeWorkerMemoryBridge(command: Extract<OppiCommand, { 
     return { enabled: false, available: false, loaded: false, saved: false, diagnostics };
   }
 
-  try {
-    const hoppi = await importHoppiModule(env, cwd);
-    const settingsPath = runtimeWorkerMemorySettingsPath(env, cwd);
-    const settings = readRuntimeWorkerMemorySettings(hoppi, settingsPath, diagnostics);
-    const enabled = mode === "on" || settings.enabled;
-    if (!enabled) {
-      diagnostics.push("Hoppi memory is disabled by settings for the direct worker; continuing without memory.");
-      return { enabled: false, available: true, loaded: false, saved: false, settings, diagnostics };
+  const settingsPath = runtimeWorkerMemorySettingsPath(env, cwd);
+  const settings = readRuntimeWorkerMemorySettings(settingsPath);
+  if (memoryBackend(env) === "hindsight") {
+    const linked = settings.hindsightConnection === connectionId(env);
+    if (!linked && command.memory !== "on") {
+      diagnostics.push("Hindsight is waiting for /memory connect. Continuing without project memory.");
+      return { enabled: false, available: false, loaded: false, saved: false, settings, diagnostics };
     }
+    // --memory allows this one recall. It never implicitly opts the user into saving.
+    settings.turnSummaries = linked && settings.hindsightCapture && settings.enabled;
+  }
+  const enabled = mode === "on" || settings.enabled;
+  if (!enabled) {
+    diagnostics.push("Hoppi memory is disabled by settings for the direct worker; continuing without memory.");
+    return { enabled: false, available: true, loaded: false, saved: false, settings, diagnostics };
+  }
 
-    if (typeof hoppi.createHoppiBackend !== "function") throw new Error("Installed Hoppi module does not expose createHoppiBackend().");
-    const root = typeof hoppi.getDefaultHoppiRoot === "function" ? hoppi.getDefaultHoppiRoot() : join(homedir(), ".oppi", "hoppi");
-    const backend = hoppi.createHoppiBackend({ root });
-    if (!backend || typeof backend !== "object") throw new Error("Installed Hoppi module returned an invalid backend.");
-    if (typeof backend.init === "function") await backend.init();
-    const project = runtimeWorkerProjectRef(cwd);
-    const parts: string[] = [];
-    let memoryCount = 0;
+  return { enabled: true, available: false, loaded: false, saved: false, settings, diagnostics, hindsight: memoryBackend(env) === "hindsight" };
+}
 
-    if (typeof backend.status === "function") {
-      try {
-        const status = await backend.status(project);
-        memoryCount = Math.max(memoryCount, coerceMemoryCount(status?.memoryCount));
-      } catch (error) {
-        diagnostics.push(`Hoppi memory status unavailable; continuing recall. ${redactText(error instanceof Error ? error.message : String(error))}`);
-      }
-    }
+function runtimeWorkerMemoryCountFromNormalized(value: any): number {
+  return Math.max(
+    coerceMemoryCount(value?.memoryCount),
+    coerceMemoryCount(value?.status?.memoryCount),
+    coerceMemoryCount(value?.totalCount),
+    Array.isArray(value?.items) ? value.items.length : 0,
+  );
+}
 
-    if (settings.startupRecall && typeof backend.buildStartupContext === "function") {
-      try {
-        const startup = await backend.buildStartupContext({ project, maxMemories: 8, includePinned: true });
-        if (startup?.contextMarkdown?.trim()) parts.push(startup.contextMarkdown.trim());
-        memoryCount = Math.max(memoryCount, coerceMemoryCount(startup?.memoryCount));
-      } catch (error) {
-        diagnostics.push(`Hoppi startup recall failed; continuing with task recall. ${redactText(error instanceof Error ? error.message : String(error))}`);
-      }
-    }
+async function loadRuntimeWorkerMemoryFromRuntimeBackend(memory: RuntimeWorkerMemoryBridge, request: RuntimeWorkerJsonRpcRequest, threadId: string, prompt: string): Promise<void> {
+  if (!memory.enabled || !memory.settings) return;
 
-    if (settings.taskStartRecall && command.prompt.trim() && typeof backend.recall === "function") {
-      try {
-        const query = command.prompt.trim().slice(0, RUNTIME_WORKER_MEMORY_QUERY_MAX_CHARS);
-        const recall = await backend.recall({ project, query, budget: 900, limit: 5 });
-        if (recall?.contextMarkdown?.trim()) parts.push(recall.contextMarkdown.trim());
-        if (Array.isArray(recall?.memories)) memoryCount = Math.max(memoryCount, recall.memories.length);
-      } catch (error) {
-        diagnostics.push(`Hoppi task recall failed; continuing without recalled task context. ${redactText(error instanceof Error ? error.message : String(error))}`);
-      }
-    }
-
-    const { contextMarkdown, contextBytes, truncated } = buildRuntimeWorkerMemoryContext(parts);
-    if (truncated) diagnostics.push(`Hoppi memory context was truncated to ${contextBytes} bytes for provider prompt safety.`);
-    diagnostics.push(contextMarkdown
-      ? `Hoppi memory loaded ${memoryCount} project memor${memoryCount === 1 ? "y" : "ies"} into the direct-worker context (${contextBytes} bytes).`
-      : `Hoppi memory is enabled for the direct worker; no relevant project context was recalled.`);
-    return {
-      enabled: true,
-      available: true,
-      loaded: Boolean(contextMarkdown),
-      saved: false,
-      contextMarkdown,
-      contextBytes,
-      memoryCount,
-      backend,
-      project,
-      settings,
-      diagnostics,
-    };
+  // A single Hindsight recall returns fresh counts. Avoid an extra status round trip
+  // on the path from the composer to the model.
+  if (!memory.hindsight) try {
+    const status = await request<any>("memory/backend/status", { threadId });
+    const normalized = status?.normalized ?? status;
+    memory.available = true;
+    memory.memoryCount = Math.max(memory.memoryCount ?? 0, runtimeWorkerMemoryCountFromNormalized(normalized));
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    diagnostics.push(isHoppiMissingMessage(message)
-      ? "Hoppi memory is enabled but the optional Hoppi package is unavailable; continuing without memory."
-      : `Hoppi memory unavailable for direct worker: ${redactText(message)}`);
-    return { enabled: true, available: false, loaded: false, saved: false, diagnostics };
+    memory.diagnostics.push(`Hoppi runtime backend status unavailable; continuing recall. ${redactText(error instanceof Error ? error.message : String(error))}`);
+  }
+
+  if (!memory.settings.startupRecall && !memory.settings.taskStartRecall) {
+    if (memory.hindsight) memory.available = true;
+    memory.diagnostics.push("Hoppi memory is enabled for the direct worker, but startup and task recall are disabled.");
+    return;
+  }
+
+  try {
+    const recall = await request<any>("memory/backend/recall", {
+      threadId,
+      prompt: memory.settings.taskStartRecall ? prompt.trim().slice(0, RUNTIME_WORKER_MEMORY_QUERY_MAX_CHARS) : "",
+      includeStartup: memory.settings.startupRecall,
+      includeTask: memory.settings.taskStartRecall,
+      ...(memory.hindsight ? { automatic: true } : {}),
+    });
+    const normalized = recall?.normalized ?? recall;
+    const { contextMarkdown, contextBytes, truncated } = buildRuntimeWorkerMemoryContext([String(normalized?.contextMarkdown ?? "")]);
+    memory.available = true;
+    memory.loaded = Boolean(contextMarkdown);
+    memory.contextMarkdown = contextMarkdown;
+    memory.contextBytes = contextBytes;
+    memory.memoryCount = Math.max(memory.memoryCount ?? 0, runtimeWorkerMemoryCountFromNormalized(normalized));
+    if (truncated) memory.diagnostics.push(`Hoppi memory context was truncated to ${contextBytes} bytes for provider prompt safety.`);
+    memory.diagnostics.push(contextMarkdown
+      ? `Hoppi memory loaded ${memory.memoryCount ?? 0} project memor${memory.memoryCount === 1 ? "y" : "ies"} into the direct-worker context through the runtime backend broker (${contextBytes} bytes).`
+      : "Hoppi memory is enabled for the direct worker; the runtime backend broker recalled no relevant project context.");
+  } catch (error) {
+    memory.diagnostics.push(`Hoppi runtime backend recall unavailable; continuing without recalled memory. ${redactText(error instanceof Error ? error.message : String(error))}`);
   }
 }
 
-async function rememberRuntimeWorkerTurn(memory: RuntimeWorkerMemoryBridge, prompt: string, assistantText: string, toolResultStatuses: readonly string[], threadId: string | undefined, turnId: string | undefined): Promise<boolean> {
-  if (!memory.enabled || !memory.available || !memory.settings?.turnSummaries || !memory.backend?.remember || !memory.project) return false;
+async function rememberRuntimeWorkerTurn(memory: RuntimeWorkerMemoryBridge, request: RuntimeWorkerJsonRpcRequest, threadId: string | undefined, prompt: string, assistantText: string, toolResultStatuses: readonly string[], turnId: string | undefined): Promise<boolean> {
+  if (!memory.enabled || !memory.available || !memory.settings?.turnSummaries || !threadId) return false;
   const summary = buildRuntimeWorkerMemorySummary(prompt, assistantText, toolResultStatuses, threadId, turnId);
   if (!summary) return false;
   try {
-    await memory.backend.remember({
-      project: memory.project,
+    const result = await request<any>("memory/backend/remember", {
+      threadId,
       content: summary,
       tags: ["oppi-runtime-worker", "oppi-turn-summary", "agent_end"],
       layer: "buffer",
-      confidence: "observed",
       source: "oppi:runtime-worker",
       sourceSessionId: threadId && turnId ? `${threadId}:${turnId}` : undefined,
+      ...(memory.hindsight ? { automatic: true } : {}),
     });
-    memory.saved = true;
-    memory.diagnostics.push("Hoppi memory saved a bounded direct-worker turn summary.");
+    const normalized = result?.normalized ?? result;
+    memory.saved = normalized?.saved !== false;
+    memory.diagnostics.push("Hoppi memory saved a bounded direct-worker turn summary through the runtime backend broker.");
     return true;
   } catch (error) {
-    memory.diagnostics.push(`Hoppi memory summary save failed: ${redactText(error instanceof Error ? error.message : String(error))}`);
+    memory.diagnostics.push(`Hoppi runtime backend summary save failed: ${redactText(error instanceof Error ? error.message : String(error))}`);
     return false;
   }
 }
@@ -2610,7 +2678,12 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
   let mock: Awaited<ReturnType<typeof startMockOpenAiServer>> | undefined;
   const provider = selectedRuntimeWorkerProvider(command, env);
   const providerKeyEnv = command.apiKeyEnv?.trim() || directWorkerApiKeyEnvName(env);
-  if (provider === "openai-codex" && (providerKeyEnv || command.baseUrl)) {
+  const subscription = provider !== "openai-compatible";
+  const copilot = provider === "github-copilot";
+  const authVar = copilot ? "OPPI_GITHUB_COPILOT_AUTH_PATH" : "OPPI_OPENAI_CODEX_AUTH_PATH";
+  const path = env[authVar]?.trim();
+  const authPath = path ? resolve(expandHome(path)) : join(resolveAgentDir(undefined, env), "auth.json");
+  if (subscription && (providerKeyEnv || command.baseUrl)) {
     return {
       ok: false,
       serverBin,
@@ -2619,7 +2692,7 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
       fallbackAvailable: true,
       fallbackCommand,
       durationMs: Date.now() - started,
-      diagnostics: ["Codex subscription provider uses the protected auth store; do not pass --api-key-env or --base-url.", `Stable Pi fallback remains available: ${fallbackCommand}`],
+      diagnostics: [`${copilot ? "GitHub Copilot" : "Codex"} subscription provider uses the protected auth store. Omit --api-key-env and --base-url.`, `Stable Pi fallback remains available: ${fallbackCommand}`],
     };
   }
   if (provider === "openai-compatible" && providerKeyEnv && !isDirectWorkerApiKeyEnvAllowed(providerKeyEnv)) {
@@ -2635,10 +2708,10 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
     };
   }
   const providerConfigured = command.mock
-    || (provider === "openai-codex" ? hasRuntimeWorkerCodexAuth(env) : hasDirectWorkerProviderAuth(env, providerKeyEnv));
+    || (subscription ? hasRuntimeWorkerOAuth(authPath, provider) : hasDirectWorkerProviderAuth(env, providerKeyEnv));
   if (!providerConfigured) {
-    const authHint = provider === "openai-codex"
-      ? `Run /login subscription codex, or set OPPI_OPENAI_CODEX_AUTH_PATH to an auth.json containing openai-codex OAuth credentials. Checked ${runtimeWorkerCodexAuthPath(env)}.`
+    const authHint = subscription
+      ? `Run /login subscription ${copilot ? "copilot" : "codex"}, or set ${authVar} to an auth.json containing ${provider} OAuth credentials. Checked ${authPath}.`
       : providerKeyEnv
         ? `Set ${providerKeyEnv} or choose another --api-key-env.`
         : "Set OPPI_OPENAI_API_KEY / OPENAI_API_KEY, or pass --api-key-env naming a configured OPPI_*_API_KEY variable.";
@@ -2655,9 +2728,33 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
   }
 
   const childEnv: Env = { ...process.env, ...env, OPPI_EXPERIMENTAL_RUNTIME: "1" };
-  const effort = selectedRuntimeWorkerEffort(command, env);
-  const providerReasoningEffort = openAiCompatibleReasoningEffort(effort, diagnostics);
-  if (effort) diagnostics.push(`OPPi direct-worker effort: ${effort}${providerReasoningEffort ? ` (reasoning_effort=${providerReasoningEffort})` : ""}`);
+  const codex = !command.mock && provider === "openai-codex";
+  const model = command.model || env.OPPI_RUNTIME_WORKER_MODEL?.trim()
+    || (copilot && env.OPPI_GITHUB_COPILOT_MODEL?.trim()) || (codex && env.OPPI_OPENAI_CODEX_MODEL?.trim())
+    || defaultRuntimeWorkerModelForProvider(provider);
+  const requested = selectedRuntimeWorkerEffort(command, env);
+  // The headless worker has no interactive model catalog. Keep advanced
+  // overrides limited to known subscription models, just like the Pi extension.
+  const astra = codex && model === "gpt-6.3-astra";
+  const priority = astra || (codex && model === "gpt-6.2-sol");
+  const persistent = requested === "persistent";
+  if ((persistent && !astra) || (command.fast && !priority)) {
+    const mode = persistent && !astra ? "Persistent effort" : "Fast mode";
+    return {
+      ok: false, serverBin, providerConfigured, provider, fallbackAvailable: true,
+      fallbackCommand, durationMs: Date.now() - started,
+      diagnostics: [`${mode} is unavailable for this worker model. Use a supported Codex model or disable the option.`],
+    };
+  }
+  const effort = requested === "max" && !priority ? "xhigh" : requested;
+  const responses = codex || (!command.mock && copilot && /^gpt-[56]/.test(model));
+  const providerReasoningEffort = responses
+    ? (persistent ? "disabled" : effort === "off" ? undefined : effort)
+    : openAiCompatibleReasoningEffort(effort, diagnostics);
+  if (effort) diagnostics.push(`OPPi direct-worker effort: ${effort}${providerReasoningEffort ? ` (${responses ? "reasoning.effort" : "reasoning_effort"}=${providerReasoningEffort})` : ""}`);
+  if (command.fast) diagnostics.push(fastUsage(model));
+  if (persistent) diagnostics.push("Persistent effort allows up to 24 hours and can use more quota.");
+  const maxContinuations = persistent ? 256 : 8;
   let modelProvider: Record<string, unknown>;
   if (command.mock) {
     const mockKey = "oppi-runtime-worker-mock-key";
@@ -2678,20 +2775,23 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
       stream: command.stream,
     };
   } else {
-    if (provider === "openai-codex") {
+    if (subscription) {
+      childEnv[authVar] = authPath;
       modelProvider = {
-        kind: "openai-codex",
-        model: command.model || env.OPPI_RUNTIME_WORKER_MODEL?.trim() || "gpt-5.4",
+        kind: provider,
+        model,
         systemPrompt: command.systemPrompt || env.OPPI_RUNTIME_WORKER_SYSTEM_PROMPT?.trim() || "You are OPPi's experimental direct Rust worker. Be concise, use tools only when useful, and surface uncertainty.",
-        ...(effort && effort !== "off" ? { reasoningEffort: effort } : {}),
+        ...(effort && effort !== "off" ? { reasoningEffort: persistent ? effort : providerReasoningEffort } : {}),
+        ...(command.fast ? { fastMode: true } : {}),
+        ...(persistent ? { persistentDeadlineMs: Date.now() + 86_400_000 } : {}),
         maxOutputTokens: command.maxOutputTokens ?? 2048,
         stream: command.stream,
       };
-      diagnostics.push(`OPPi direct-worker provider: openai-codex auth-store=${runtimeWorkerCodexAuthPath(env)}`);
+      diagnostics.push(`OPPi direct-worker provider: ${provider} auth-store=${authPath}`);
     } else {
       modelProvider = {
         kind: "openai-compatible",
-        model: command.model || env.OPPI_RUNTIME_WORKER_MODEL?.trim() || "gpt-4.1-mini",
+        model,
         ...(command.baseUrl || env.OPPI_RUNTIME_WORKER_BASE_URL?.trim() ? { baseUrl: command.baseUrl || env.OPPI_RUNTIME_WORKER_BASE_URL?.trim() } : {}),
         ...(providerKeyEnv ? { apiKeyEnv: providerKeyEnv } : {}),
         systemPrompt: command.systemPrompt || env.OPPI_RUNTIME_WORKER_SYSTEM_PROMPT?.trim() || "You are OPPi's experimental direct Rust worker. Be concise, use tools only when useful, and surface uncertainty.",
@@ -2717,8 +2817,6 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
   const followUp = prepareRuntimeWorkerFollowUpChain(promptVariant, env, cwd, diagnostics);
 
   const memory = await prepareRuntimeWorkerMemoryBridge(command, env, cwd);
-  diagnostics.push(...memory.diagnostics);
-  modelProvider.systemPrompt = appendMemoryToSystemPrompt(modelProvider.systemPrompt, memory.contextMarkdown);
 
   const serverCommand = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(serverBin)
     ? { command: "cmd.exe", args: ["/d", "/s", "/c", serverBin, "--stdio"] }
@@ -2767,15 +2865,8 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
     });
     const threadId = String(start.thread.id);
     if (memory.enabled) {
-      await request("memory/set", {
-        threadId,
-        status: {
-          enabled: memory.available,
-          backend: "hoppi",
-          scope: "project",
-          memoryCount: memory.memoryCount ?? 0,
-        },
-      }).catch((error) => diagnostics.push(`Rust memory status update failed: ${redactText(error instanceof Error ? error.message : String(error))}`));
+      await loadRuntimeWorkerMemoryFromRuntimeBackend(memory, request, threadId, command.prompt);
+      modelProvider.systemPrompt = appendMemoryToSystemPrompt(modelProvider.systemPrompt, memory.contextMarkdown);
     }
     let run = await request<any>("turn/run-agentic", {
       threadId,
@@ -2783,7 +2874,7 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
       ...(followUp ? { followUp } : {}),
       sandboxPolicy,
       modelProvider,
-      maxContinuations: 8,
+      maxContinuations,
     });
     let approvalsAutoApproved = 0;
     while (run?.awaitingApproval && command.autoApprove && approvalsAutoApproved < 4) {
@@ -2796,7 +2887,7 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
         approvedToolCallIds: [callId],
         sandboxPolicy,
         modelProvider,
-        maxContinuations: 8,
+        maxContinuations,
       });
     }
     if (run?.awaitingApproval && !command.autoApprove) diagnostics.push("A tool approval is required; rerun with --auto-approve/--approve-all only if this experimental direct-worker action is acceptable.");
@@ -2807,15 +2898,16 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
       diagnostics.push(`Rust todo state unavailable: ${redactText(error instanceof Error ? error.message : String(error))}`);
       return undefined;
     });
+    const allEvents = Array.isArray(listed.events) ? listed.events : [];
+    const assistantText = assistantTextFromEvents(run?.events) || assistantTextFromEvents(allEvents);
+    const directToolStatuses = toolStatuses(run?.events);
+    const memorySaved = await rememberRuntimeWorkerTurn(memory, request, threadId, command.prompt, assistantText, directToolStatuses, run?.turn?.id);
     const debug = await request<any>("debug/bundle", {});
     await request("server/shutdown", {});
     child.stdin.end();
     const code = await closePromise;
     if (code !== 0) diagnostics.push(`oppi-server exited with code ${code ?? "signal"}`);
 
-    const allEvents = Array.isArray(listed.events) ? listed.events : [];
-    const assistantText = assistantTextFromEvents(run?.events) || assistantTextFromEvents(allEvents);
-    const directToolStatuses = toolStatuses(run?.events);
     const assistantDeltaCount = assistantDeltaEvents(run?.events).length;
     const providerStreamed = command.mock
       ? mock?.requests.some((request) => { try { return JSON.parse(request.body || "{}").stream === true; } catch { return false; } })
@@ -2831,7 +2923,6 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
     if (followUp && followUpProviderPromptIncluded === false) diagnostics.push("OPPi follow-up context was delegated to Rust but did not reach the mock provider system prompt.");
     const memoryProviderPromptIncluded = command.mock ? providerPromptContainsMemory(mock?.requests, memory.contextMarkdown) : undefined;
     if (memory.loaded && memoryProviderPromptIncluded === false) diagnostics.push("Hoppi memory was loaded but did not reach the mock provider system prompt.");
-    const memorySaved = await rememberRuntimeWorkerTurn(memory, command.prompt, assistantText, directToolStatuses, threadId, run?.turn?.id);
     for (const diagnostic of memory.diagnostics) {
       if (!diagnostics.includes(diagnostic)) diagnostics.push(diagnostic);
     }
@@ -2863,6 +2954,7 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
       featureGuidanceProviderPromptIncluded,
       permissionMode,
       effort,
+      fastMode: command.fast === true,
       providerReasoningEffort,
       followUpApplied: Boolean(followUp),
       followUpProviderPromptIncluded,
@@ -3145,27 +3237,6 @@ function shellArgsHaveOption(args: string[], name: string): boolean {
   return args.includes(name) || args.some((arg) => arg.startsWith(`${name}=`));
 }
 
-function shellArgsHaveProvider(args: string[]): boolean {
-  return shellArgsHaveOption(args, "--mock") || shellArgsHaveOption(args, "--provider") || shellArgsHaveOption(args, "--model");
-}
-
-function shellArgsOnlyListSessions(args: string[]): boolean {
-  return shellArgsHaveOption(args, "--list-sessions") || args.includes("--sessions");
-}
-
-function withNativeShellDefaults(args: string[], serverBin: string, env: Env = process.env): string[] {
-  const next = [...args];
-  if (!shellArgsHaveOption(next, "--server")) next.push("--server", serverBin);
-  if (!shellArgsOnlyListSessions(next) && !shellArgsHaveProvider(next)) {
-    next.unshift("--model", env.OPPI_RUNTIME_WORKER_MODEL?.trim() || "gpt-4.1-mini");
-    const baseUrl = env.OPPI_RUNTIME_WORKER_BASE_URL?.trim();
-    if (baseUrl && !shellArgsHaveOption(next, "--base-url")) next.push("--base-url", baseUrl);
-    const apiKeyEnv = directWorkerApiKeyEnvName(env);
-    if (apiKeyEnv && isDirectWorkerApiKeyEnvAllowed(apiKeyEnv) && !shellArgsHaveOption(next, "--api-key-env")) next.push("--api-key-env", apiKeyEnv);
-  }
-  return next;
-}
-
 function nativeShellEnv(command: Extract<OppiCommand, { type: "tui" }>, projectLocalDefault = false): Env {
   const agentDir = projectLocalDefault
     ? resolveDoctorAgentDir(command.agentDir)
@@ -3201,18 +3272,24 @@ function runNativeShellSmoke(command: Extract<OppiCommand, { type: "tui" }>): nu
     else console.error(payload.diagnostics[0]);
     return 1;
   }
-  const target = windowsCmdShim(shellBin, ["--mock", "--json", "--server", serverBin, "OPPi native shell smoke: reply ok."]);
+  const smokeShellArgs = nativeShellArgs(
+    command.shellArgs.filter((arg) => arg !== "--json"),
+    serverBin,
+  );
+  const smokeMode = shellArgsHaveOption(smokeShellArgs, "--mock") ? "mock" : "live";
+  const target = windowsCmdShim(shellBin, [...smokeShellArgs, "--json", "OPPi native shell smoke: reply ok."]);
   const result = spawnSync(target.command, target.args, {
     encoding: "utf8",
     timeout: 15_000,
     windowsHide: true,
     maxBuffer: 1024 * 1024,
-    env: nativeShellEnv(command, true),
+    env: nativeShellEnv(command, smokeMode === "mock"),
   });
   const stdout = redactText(String(result.stdout ?? ""));
   const stderr = redactText(String(result.stderr ?? ""));
   const stdoutLines = stdout.split(/\r?\n/).filter(Boolean);
-  const ok = !result.error && result.status === 0;
+  const failure = shellSmokeError(String(result.stdout ?? ""));
+  const ok = !result.error && result.status === 0 && !failure;
   const payload = {
     ok,
     shellBin,
@@ -3221,7 +3298,7 @@ function runNativeShellSmoke(command: Extract<OppiCommand, { type: "tui" }>): nu
     durationMs: Date.now() - started,
     stdoutLineCount: stdoutLines.length,
     diagnostics: [
-      ok ? "native shell mock smoke completed" : result.error?.message || stderr.trim() || `oppi-shell exited ${result.status ?? "without a code"}`,
+      ok ? `native shell ${smokeMode} smoke completed` : result.error?.message || stderr.trim() || failure || `oppi-shell exited ${result.status ?? "without a code"}`,
     ],
     stderr: stderr.trim() || undefined,
   };
@@ -3351,6 +3428,7 @@ async function runNativeShellDogfood(command: Extract<OppiCommand, { type: "tui"
   let networkDenied = false;
   let missingImageFailedClosed = false;
   let finished = false;
+  const askFollowUpCompletionTarget = 2;
   const backgroundReadMaxAttempts = 30;
   const backgroundReadRetryMs = 200;
   const backgroundReadMaxBytes = 30_000;
@@ -3387,7 +3465,7 @@ async function runNativeShellDogfood(command: Extract<OppiCommand, { type: "tui"
       },
       {
         name: "ask-user-follow-up-queue",
-        ok: askPaused && askResolved && queuedFollowUps >= 2 && askTurnCompletions >= 3,
+        ok: askPaused && askResolved && queuedFollowUps >= 2 && askTurnCompletions >= askFollowUpCompletionTarget,
         status: `${askPaused ? "paused" : "missing-pause"}->${askTurnCompletions} completions, ${queuedFollowUps} queued`,
       },
       {
@@ -3558,8 +3636,8 @@ async function runNativeShellDogfood(command: Extract<OppiCommand, { type: "tui"
     }
     if (kind === "askUserRequested" && phase === "ask") {
       askPaused = true;
-      send("oppi-dogfood-follow-up-one");
-      send("oppi-dogfood-follow-up-two");
+      send("/follow-up add oppi-dogfood-follow-up-one");
+      send("/follow-up add oppi-dogfood-follow-up-two");
       send("/answer safe");
       return;
     }
@@ -3593,7 +3671,7 @@ async function runNativeShellDogfood(command: Extract<OppiCommand, { type: "tui"
         send("oppi-dogfood-ask-user");
       } else if (phase === "ask" && askResolved) {
         askTurnCompletions += 1;
-        if (queuedFollowUps >= 2 && askTurnCompletions >= 3) {
+        if (queuedFollowUps >= 2 && askTurnCompletions >= askFollowUpCompletionTarget) {
           phase = "background";
           send("oppi-dogfood-background-start");
         }
@@ -3673,7 +3751,7 @@ async function runNativeShellCommand(command: Extract<OppiCommand, { type: "tui"
     else console.error(message);
     return 1;
   }
-  const shellArgs = withNativeShellDefaults(command.shellArgs, serverBin);
+  const shellArgs = nativeShellArgs(command.shellArgs, serverBin);
   const target = windowsCmdShim(shellBin, shellArgs);
   const child = spawn(target.command, target.args, {
     stdio: "inherit",
@@ -3804,7 +3882,64 @@ async function runNativesCommand(command: Extract<OppiCommand, { type: "natives"
   }
 }
 
+async function runHindsightCommand(command: Extract<OppiCommand, { type: "mem" }>): Promise<number> {
+  const session = new HindsightSession(process.cwd(), { ...process.env, OPPI_SERVER_BIN: resolveOppiServerBin() });
+  try {
+    if (memoryBackend() !== "hindsight") throw new Error("Use OPPI_MEMORY_BACKEND=hindsight or open native OPPi for embedded memory.");
+    const op = command.subcommand;
+    if (op === "install" || op === "update" || op === "rollback") {
+      const args = [...(command.version ? [command.version] : []), ...(command.yes ? ["--yes"] : [])];
+      const result = await manageHindsight(process.cwd(), op === "install" ? "start" : op, args,
+        { ...process.env, OPPI_SHELL_BIN: resolveOppiShellBin() });
+      const message = result.replaceAll("oppi --start-hindsight", "oppi mem install")
+        .replaceAll("oppi --update-hindsight", "oppi mem update").replaceAll("oppi --rollback-hindsight", "oppi mem rollback");
+      if (command.json) console.log(JSON.stringify({
+        ok: true, backend: "hindsight", action: op, ...(op === "install" ? { started: !!command.yes } : { confirmed: !!command.yes }), message
+      }, null, 2));
+      else console.log(message);
+      return 0;
+    }
+    const status = await session.run("status", { includeVersion: command.subcommand === "setup" || command.subcommand === "status" });
+    if (command.subcommand === "dashboard" || command.subcommand === "open") {
+      const { url } = await session.run("dashboard");
+      const message = "Keep this process running. Press Ctrl+C to close the private Hoppi map.";
+      if (command.json) console.log(JSON.stringify({ ok: true, backend: "hindsight", url, message }));
+      else console.log("Hoppi · " + url + "\n" + message);
+      const stop = () => { void session.close() };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+      try { await session.closed(); }
+      finally { process.off("SIGINT", stop); process.off("SIGTERM", stop); }
+      return 0;
+    }
+    const prefs = readRuntimeWorkerMemorySettings(runtimeWorkerMemorySettingsPath());
+    const connected = prefs.hindsightConnection === connectionId();
+    const next = !connected ? "Use /memory connect to allow new prompts to query this service." :
+      !prefs.enabled ? "Use /memory on to resume." : "Use /memory to review recall, capture and saved notes.";
+    const payload = { ok: true, backend: "hindsight", visualizer: "Hoppi", endpoint: endpointLabel(),
+      connected, enabled: prefs.enabled, capture: connected && prefs.hindsightCapture, status, next };
+    if (command.json) console.log(JSON.stringify(payload, null, 2));
+    else console.log([
+      "Hindsight" + (status.backendVersion ? " " + status.backendVersion : "") + " · " + payload.endpoint + " · reachable",
+      "Project bank   " + status.projectId,
+      "Notes          " + status.memoryCount + " saved · " + status.pinnedCount + " pinned",
+      "Saving         " + (!connected || !prefs.enabled ? "Off" : payload.capture ? "Turn notes" : "Manual only"),
+      next,
+    ].join("\n"));
+    return 0;
+  } catch (error) {
+    const message = redactText(error instanceof Error ? error.message : String(error));
+    const next = "Check OPPI_HINDSIGHT_URL or review local Docker setup with oppi mem install.";
+    if (command.json) console.log(JSON.stringify({ ok: false, backend: "hindsight", error: message, next }));
+    else console.error(message + "\n" + next);
+    return 1;
+  } finally {
+    await session.close();
+  }
+}
+
 async function runMemCommand(command: Extract<OppiCommand, { type: "mem" }>): Promise<number> {
+  if (memoryBackend() !== "node" || command.subcommand === "update" || command.subcommand === "rollback") return runHindsightCommand(command);
   try {
     if (command.subcommand === "install") {
       const result = await installHoppiPackage();
@@ -3869,18 +4004,21 @@ Usage:
   oppi [pi options] [@files...] [messages...]
   oppi doctor [--json]
   oppi update [--check] [--json]
-  oppi mem status|setup|install|dashboard [--json]
+  oppi mem status|setup|dashboard [--json]
+  oppi mem install [--yes] [--json]    Preview or start local Hindsight in Docker
+  oppi mem update [1.3.x] [--yes] [--json]  Preview or update on a separate volume
+  oppi mem rollback [--yes] [--json]   Restore the previous Hindsight version and its notes
   oppi natives status|benchmark [--json]
   oppi sandbox status|setup-windows [--yes|--dry-run] [--json]
-  oppi resume [thread-id] [--json]
+  oppi resume [thread-id] [shell options] [prompt]
   oppi runtime-loop smoke [--json]
   oppi runtime-worker smoke [--json]
-  oppi runtime-worker [run] <prompt> [--json] [--provider openai-compatible|openai-codex] [--model <id>] [--base-url <url>] [--api-key-env <name>] [--auto-approve] [--mock] [--memory|--no-memory] [--effort off|minimal|low|medium|high|xhigh] [--prompt-variant off|a|b|caveman]
+  oppi runtime-worker [run] <prompt> [--json] [--provider openai-compatible|openai-codex|github-copilot] [--model <id>] [--base-url <url>] [--api-key-env <name>] [--auto-approve] [--mock] [--memory|--no-memory] [--effort off|minimal|low|medium|high|xhigh|max|persistent] [--fast|--no-fast] [--prompt-variant off|a|b|caveman]
   oppi tui [oppi-shell options]
-  oppi tui smoke --mock [--json]
+  oppi tui smoke [--json] [--mock]
   oppi tui dogfood --mock [--json] [--require-background-lifecycle]
   oppi server --stdio --experimental
-  oppi plugin list|add|install|enable|disable|remove|doctor [--json]
+  oppi plugin list|add|install|enable|disable|remove|materialize|doctor [--json]
   oppi marketplace list|add|remove [--json]
 
 OPPi options:
@@ -3892,11 +4030,13 @@ OPPi options:
 Environment:
   OPPI_UPDATE_CHECK=0      Disable the daily npm update banner
   OPPI_RUNTIME_LOOP_MODE   off | command | default-with-fallback (default)
-  OPPI_RUNTIME_WORKER_PROVIDER openai-compatible (default) or openai-codex auth-store provider
-  OPPI_RUNTIME_WORKER_MODEL Direct-worker model id (default: gpt-4.1-mini; gpt-5.4 for openai-codex)
+  OPPI_RUNTIME_WORKER_PROVIDER Override provider selection for the worker and native UI
+  OPPI_RUNTIME_WORKER_MODEL Direct-worker model id (Codex fallback gpt-6.2-sol, Copilot fallback gpt-5.3-codex, API fallback gpt-5.5)
   OPPI_RUNTIME_WORKER_API_KEY_ENV Direct-worker key env; must be OPPI_*_API_KEY, OPPI_OPENAI_API_KEY, or OPENAI_API_KEY
-  OPPI_RUNTIME_WORKER_MEMORY auto | on | off for direct-worker Hoppi recall/write
-  OPPI_RUNTIME_WORKER_EFFORT off | minimal | low | medium | high | xhigh for provider reasoning effort
+  OPPI_HINDSIGHT_URL       Memory service (default http://127.0.0.1:8888)
+  OPPI_HINDSIGHT_API_KEY   Optional service key, read from the environment
+  OPPI_RUNTIME_WORKER_MEMORY auto | on | off, after /memory connect
+  OPPI_RUNTIME_WORKER_EFFORT off | minimal | low | medium | high | xhigh | max | persistent
   OPPI_SYSTEM_PROMPT_VARIANT off | a | b | caveman for direct-worker prompt A/B
 
 Updates:
@@ -3909,18 +4049,19 @@ Native helper examples:
   oppi sandbox setup-windows --dry-run --json
   oppi sandbox setup-windows --yes
 
-Experimental Rust runtime:
+Rust runtime and native UI:
   cargo build -p oppi-server -p oppi-shell
   oppi runtime-loop smoke --json
   oppi runtime-worker smoke --json
   oppi runtime-worker "summarize this repository" --json
   oppi runtime-worker "summarize this repository" --no-memory
-  oppi tui --experimental
+  oppi tui
   oppi tui smoke --mock --json
   oppi tui dogfood --mock --json
   oppi tui dogfood --mock --json --require-background-lifecycle
   oppi resume 019e0965-e833-7093-88ea-79a2baf0fc48
   oppi server --stdio --experimental
+  Legacy 'oppi tui --experimental' is accepted as a no-op compatibility flag.
 
 Plugin examples:
   oppi plugin add ./my-pi-package --local

@@ -1,0 +1,124 @@
+# OPPi for Windows x64
+
+Extract the entire ZIP. Keep `oppi.exe` and `oppi-server.exe` together. You can move the folder anywhere. The two programs run the terminal and the local session server. The portable core needs no Node.js, Rust, npm or administrator install.
+
+## First session
+
+Open PowerShell in the folder containing the extracted files. This command checks the local shell and server with a scripted response. It uses no model account.
+
+```powershell
+$oppi = (Resolve-Path .\oppi.exe).Path
+& $oppi --version
+& $oppi --mock "hello"
+```
+
+Now switch to a project you trust. Substitute its path below. The working directory determines which files OPPi can work on.
+
+```powershell
+Set-Location 'C:\path\to\your-project'
+& $oppi
+```
+
+The three-second logo plays on fresh interactive starts. Begin typing to go straight to your prompt, or press Esc to skip. Use `/startup replay` to see it again. Turn it off with `/startup animation off` or in **Settings → Display → Startup animation**. Resuming a session or passing a prompt skips it automatically.
+
+1. Follow the setup guide. Choose ChatGPT, GitHub Copilot or sign in later. For an existing profile, type `/setup` to review your preferences or `/login` to change accounts.
+2. Try `/permissions read-only` and ask **Where does this program start? Show me the relevant files.**
+3. For an edit, choose `/permissions default`. Read the proposed operation before using `/approve` or `/deny`. The usual startup mode is `auto-review`, which can approve actions automatically.
+4. Type `/exit`. OPPi prints a command to resume. Run it from the same project folder. Use `& $oppi --list-sessions` to find earlier conversations.
+
+Use Enter to send a message or accept a highlighted answer. While OPPi works, Enter queues your next request. Use `/steer <message>` to change the current request, or Ctrl+C to interrupt it. Page Up and Page Down scroll the conversation.
+
+## GitHub Copilot
+
+Choose **GitHub Copilot** in setup or type `/login github-copilot` at the OPPi prompt. Enter the device code on GitHub and return to OPPi. The status bar shows **GitHub Copilot** when selected. Keep the code private.
+
+- Open `/model` to choose a model for this session. Use `/setup` to save a default when the account list is available. If GitHub cannot supply a list, OPPi shows a built-in selection starting with `gpt-5.3-codex`. Access depends on your [plan and organization settings](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-access-to-ai-models).
+- If both ChatGPT and Copilot are signed in, OPPi starts on ChatGPT by default. Launch with `& $oppi --provider github-copilot` to use Copilot. To request a particular model, add `--model <id>`.
+- To renew sign-in, use `/login subscription copilot --force`. For a GitHub Enterprise domain, use `/login subscription copilot --enterprise <domain>` with your organization’s host.
+
+## Find a command or change a setting
+
+| Open | What to do |
+| --- | --- |
+| `/setup` | Use ↑ and ↓ to choose, Enter to continue and Esc to go back. Review your choices before **Save and finish**. Ctrl+C discards unfinished preferences. Account sign-in is saved separately. |
+| F1 or `/help` | Browse by topic or just type a search. Try `/help memory`. Enter opens a page or prepares a command for you to finish. |
+| Alt+K | Show or hide the shortcut strip under the prompt. For the full guide use F1. If your terminal intercepts a key, use `/help`. |
+| `/settings` | Use ← and → or Tab to change section. Type to filter across sections. Use ↑ and ↓ to select, Enter or Space to change a value, and Esc to clear a filter or go back. |
+| `/memory` | Enter or Space changes a switch in place. Choose **Hindsight setup**, **Recall & saving** or **Notes & map**. Esc returns to where you came from. |
+
+## Plan, implement and undo
+
+Start with `/plan Add a CSV export and check its formatting`. During drafting OPPi limits the model to reading, listing and searching project files. Type a correction to revise the proposal. Open `/plan` to review and choose **Implement** or **Discard**. The direct commands are `/plan approve` and `/plan cancel`. An approved plan starts a model turn under your current permissions. Read-only stays read-only.
+
+Open `/rewind` to preview the files affected by a turn and the turns after it. Check the paths, sizes and any proposed removals. Confirm to restore the earlier content. Use `/rewind redo` to preview reapplying those changes. A successful new edit starts a new branch of file history.
+
+- Checkpoints cover native write and edit tools in this conversation. They leave the chat and Git staging in place. Shell commands and other tools have no automatic undo.
+- A changed file, protected path or linked path can block the whole selection. Save any outside work first. Avoid other writers while restoring.
+- The private session store can contain full file copies. Limits are 32 editing turns, 8 MiB per file and 64 MiB per checkpoint journal.
+
+Use `/cd` to choose another folder or `/cd "C:\work\other project"` to open one directly. Finish running work and pending decisions first. Each project has its own files, history and memory bank. Use `/cd -` to return.
+
+## Review a change and reuse the answer
+
+1. Open a trusted Git project and type `/diff`. Git must be on PATH. Use ← and → to switch between all changes, staged, unstaged and untracked files. Type part of a path to filter. Enter opens a patch with line numbers. Use [ and ] to jump between hunks. Tab moves to the next file. Esc returns to the list and F5 refreshes it. This view includes changes made outside OPPi.
+2. Open `/status`. Use Tab to move through session details, usage, context and access. Enter copies the selected value. `/context` jumps to the last reported input size. `/pwd` shows the working directory.
+3. Use `/tasks` to check the goal, to-dos, pending decisions, agents and project jobs. Use `/recap` for the latest exchange. Neither asks the model to summarize.
+4. Type `/find checkout` to search saved messages. Enter opens a match, Tab advances, and E brings your own previous request into the editor. `/copy` lets you pick an earlier reply with ← or → and select a code block or quote with ↑ or ↓. Enter replaces the clipboard.
+5. Give the conversation a name with `/rename`. Run `/export` to choose a new project file or the clipboard. The Markdown contains your prompts and OPPi replies, which can include private details. Check it before sharing.
+
+### Save a favorite prompt
+
+Open `/presets`, pick an empty slot and press Enter. Type **Check the changed files for regressions and suggest one test for each risk.** Press Enter to save. E edits an occupied slot and Delete clears it after confirmation. The slots are saved as plain text in your profile, so keep secrets out of them.
+
+Next time, type `/presets 1` or select slot 1 in the menu. OPPi loads the text into the prompt. Edit it and press Enter when you are ready to send. This also works for a slash command like `/review`.
+
+### Turn a repeated request into a skill
+
+Try `/presets suggest` after several related requests in this project. For example, three requests to review different files for regressions can become `Review {input} for regressions`. The scan is local and runs on demand. Check the wording before saving. A suggestion can miss a meaningful distinction between requests.
+
+- Press P to save a template in a profile slot. Enter values for `{input}` and `{input2}` when you load it, then check the filled prompt before sending.
+- Press Enter on a suggestion to preview a project skill. Edit the instructions with E and change the name with N. Confirm creation to write `.agents/skills/<name>/SKILL.md`. Generated skills require manual invocation. Review the file before committing it.
+- Run `/skill-doctor` to check for conflicting names, loading issues and context costs. Open a skill and press U to put its command in the composer.
+
+
+## Model, effort and speed
+
+The status bar shows the active settings together, for example **OpenAI - Astra 6.3 · Medium · Standard**. Use `/model` to change models. `/effort` lists the choices for that model. `/effort auto` follows its recommendation. For supported ChatGPT models, `/fast on` requests priority and `/fast off` restores standard speed.
+
+**Compare speed before switching.** Standard is the default. Open `/fast` to compare the same work on each speed. On Astra 6.3 or Sol 6.2, Fast normally uses twice as much of a plan limit or twice as many credits. A 1% task becomes about 2%, or a 10-credit task about 20 credits. ChatGPT Business keeps the Standard rate through 31 December 2026. Some other models have different multipliers. `/fast status` shows the rate without changing your preference. [Check current rates](https://learn.chatgpt.com/docs/pricing#speed-multipliers).
+
+**Persistent** is a separate effort setting. It gives a task a longer time budget, capped at 24 hours and 256 model steps. It can finish earlier. Longer turns can use more tokens. Use Ctrl+C to stop the turn. Permissions still apply. The native shell remembers choices made in the menus. Use `--effort medium --no-fast` for a single launch with different settings.
+
+## Configuration and troubleshooting
+
+- With a ChatGPT subscription, OPPi looks up the models available to that account and uses your setup choice while it remains available, then falls back to the first visible model by priority. Use `/models` to see the list. If the lookup fails, OPPi uses a built-in list starting with `gpt-6.2-sol`. Choose `gpt-6-luna` with `/model gpt-6-luna` if your plan offers it.
+- `--model <id>` overrides automatic selection on your saved provider. A custom `--base-url` uses API authentication unless you also specify the provider.
+- For an OpenAI-compatible endpoint, set an API key in the environment, then launch with `& $oppi --provider openai-compatible --model <model-id> --base-url <api-base> --api-key-env OPPI_OPENAI_API_KEY`. Replace the placeholders. Pass the variable name only. Use endpoints you trust.
+- If ChatGPT sign-in has expired or a refresh returns 401, run `/login subscription codex --force` and complete the browser prompt. Return to OPPi to confirm the result. Never share the sign-in link, codes or your auth file.
+- If the full-screen display misbehaves, run `& $oppi --line` or `& $oppi --no-ratatui`. A missing server usually means the ZIP was opened in place or one executable was moved.
+- Settings and sign-in state normally live in `~\.oppi\agent`. Project history lives under `.oppi\runtime-store`. Keep that directory private. It can contain prompts, project content, tool results and unfinished operations. The default store excludes itself from Git. One writer uses a store at a time.
+- For automatic review, `/permissions timeout 30` sets a 30-second limit. A timeout blocks the proposed operation. Cancelling a turn during review discards any later approval. Changes already made before cancellation remain on disk.
+- Use `/debug` for diagnostic paths. Check the contents before sharing logs. Report problems at [GitHub Issues](https://github.com/RemindZ/oppi/issues) with your OPPi version, terminal, steps and expected result.
+- Providers may charge for real requests. Interrupting a turn stops OPPi from using late replies. A request already in flight can continue on the provider. Permission review and host sandbox support vary by operation and machine. Use a disposable checkout for unfamiliar projects.
+
+## Optional project memory
+
+Hindsight stores and recalls project notes. Hoppi visualizes them. You can use OPPi without either service. Nothing imports your old memory store or saves your earlier chats.
+
+1. Open `/memory` and select **Hindsight setup**. Choose **Check service** or run `/memory setup`. The default endpoint is `http://127.0.0.1:8888`.
+2. If you have Docker Desktop running with Linux containers, choose **Start locally** or preview `/memory start`. Confirm with `/memory start --yes`. This can download several GB. The first start may take a few minutes. The service uses local embeddings without a model login. The first data volume is `oppi-hindsight-data`. The service stays running after OPPi exits. To stop it, use `docker stop oppi-hindsight` in PowerShell. Starting it again reuses the data.
+3. When ready, choose **Connect Hindsight** or type `/memory connect`. The profile now uses this service for project recall. With **Related notes** enabled, new queries can reach Hindsight. Matching notes can be included in model requests. **Save turn notes** is initially off.
+4. Save `/memory remember #receipts Use a narrow space before EUR.`. Try `/memory recall currency formatting`. Open `/memory list`, pick a note and press Enter. P pins, E edits and Delete forgets after confirmation.
+5. Type `/memory map` and press ← or → to rotate, ↑ or ↓ to select, and Tab for the list. In `/memory dashboard` drag to orbit, scroll to zoom, or choose **2D**. Press M to expand the map. **Last recall** shows which passages the last lookup used. Keep the read-only dashboard address private and leave OPPi open.
+
+### Update Hindsight
+
+Run `/memory setup` to check the running version. **Hindsight setup → Update Hindsight** offers 1.3.2 for OPPi-managed Docker installations. You can also preview `/memory update`, pause memory use in other sessions, then run `/memory update --yes`. Allow space for both databases. The old one stays on disk.
+
+`/memory rollback` previews restoration. `/memory rollback --yes` returns to the saved version and database. Notes added after the update stay on the newer volume and do not appear in the restored one. See [update and recovery](memory.md#update-a-local-installation) for version selection and interrupted updates.
+
+### Pause memory or use a different service
+
+Use `/memory off` to pause memory or `/memory disconnect` to remove the connection preference. Both keep your data. Notes already present in an existing chat may still be visible there. Use `/new` for a fresh conversation.
+
+To use an existing server, set `OPPI_HINDSIGHT_URL` to its API base before launch. Use HTTPS beyond this computer. Supply a key through `OPPI_HINDSIGHT_API_KEY` if required. Connect only to a service you trust. Other local programs can access a local unauthenticated service. See the [memory guide](memory.md) for configuration and legacy stores.

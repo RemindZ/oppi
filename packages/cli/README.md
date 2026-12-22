@@ -1,31 +1,17 @@
 # @oppiai/cli
 
-Thin `oppi` CLI wrapper for the OPPi Pi package. This remains the stable/Pi-backed package while `@oppiai/native` ships the Rust-first preview as a side-by-side `oppi-native` binary.
+The `oppi` command starts Pi with the OPPi extensions, settings and plugins. The `@oppiai/native` package provides `oppi-native` and `oppi-rs` for the native Rust interface. Use `oppi tui` when you have both installed.
 
-Current version: **0.2.11**.
+## Run locally
 
-## Install
+[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip) for the native interface. The [CLI reference](https://github.com/RemindZ/oppi/blob/v1.0.0-rc.8/docs/cli-reference.md) explains how to try the matching npm archives in a separate directory.
 
-```bash
-npm install -g @oppiai/cli
-oppi doctor
-oppi
-```
-
-Optional Rust-first preview, installed side by side without taking over `oppi`:
-
-```bash
-npm install -g @oppiai/native
-oppi-native doctor
-oppi-native smoke --mock --json
-```
-
-Source install for local development:
+To build from source, use a current Node.js LTS and pnpm.
 
 ```bash
 git clone https://github.com/RemindZ/oppi.git
 cd oppi
-pnpm install
+pnpm install --frozen-lockfile
 pnpm --filter @oppiai/cli build
 node packages/cli/dist/main.js doctor
 ```
@@ -63,7 +49,7 @@ pnpm --filter @oppiai/cli start doctor
 - provides safe Hoppi bridge commands: `oppi mem status|install|setup|dashboard [--json]`
 - installs optional Hoppi backend explicitly with `oppi mem install`; OPPi never installs `@oppiai/hoppi-memory` silently
 - provides native-session resume helpers when the Rust shell is available: `oppi resume <thread-id>` resumes directly, while bare `oppi resume` lists project sessions
-- manages Stage 3 plugins with `oppi plugin list|add|install|enable|disable|remove|doctor`
+- manages plugins with `oppi plugin list|add|install|enable|disable|remove|materialize|doctor`
 - manages marketplace catalogs with `oppi marketplace list|add|remove`
 - loads enabled OPPi plugins as extra Pi package sources (`-e <source>`) after the built-in OPPi package
 

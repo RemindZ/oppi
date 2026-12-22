@@ -19,7 +19,7 @@
  Tab complete  ⌃R run  ⌃C cancel  / cmds  Alt+K hide
 
 -- R2_RUNNING_78X15 --
-◐ OPPi · anthropic/claude-sonnet-4.5 · running╭───────────────────────────╮
+⠋ OPPi · working · anthropic/claude-sonnet-4.5 · running╭─────────────────╮
                                               │ ◎ refactor auth middleware │
                                               ╰───────────────────────────╯
  ›  refactor auth middleware to use the new SessionGuard
@@ -45,7 +45,7 @@
 │   /sessions    browse session history                                      │
 │   /background  send to background runner                                  │
 │   /todos       show task list                                              │
-│   /effort      model-aware thinking slider                                 │
+│   /effort      default thinking slider                                    │
 │   /exit        quit OPPi                                                   │
 ╰────────────────────────────────────────────────────────────────────────────╯
 ╭────────────────────────────────────────────────────────────────────────────╮

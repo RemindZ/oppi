@@ -1,10 +1,13 @@
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
+import { codexModes, modelDisplayName } from "./model-modes";
+import { fastPricing, fastUsage } from "./lib/fast-usage.mjs";
+import { readPromptCatalogPath } from "./prompt-variant";
 import { Key, matchesKey, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
 
-type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 
 const ALL_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
-const WIDGET_KEY = "oppi.effort-slider";
+const INITIAL_SUBMIT_ECHO_GRACE_MS = 250;
 
 const LEVEL_LABELS: Record<ThinkingLevel, string> = {
   off: "Off",
@@ -13,6 +16,8 @@ const LEVEL_LABELS: Record<ThinkingLevel, string> = {
   medium: "Medium",
   high: "High",
   xhigh: "XHigh",
+  max: "Max",
+  persistent: "Persistent",
 };
 
 const LEVEL_DESCRIPTIONS: Record<ThinkingLevel, string> = {
@@ -21,12 +26,14 @@ const LEVEL_DESCRIPTIONS: Record<ThinkingLevel, string> = {
   low: "Light reasoning for simple edits and quick answers.",
   medium: "Balanced reasoning for normal coding work.",
   high: "Deep reasoning for complex debugging, architecture, and multi-step work.",
-  xhigh: "Maximum effort where the selected model supports it.",
+  xhigh: "Extra reasoning for demanding tasks.",
+  max: "Maximum fixed reasoning effort.",
+  persistent: "Long turns with a deadline. Can use substantially more quota.",
 };
 
 function modelName(model: any): string {
   if (!model) return "unknown model";
-  return `${model.provider ?? "unknown"}/${model.id ?? model.name ?? "unknown"}`;
+  return modelDisplayName(model);
 }
 
 function supportsXhigh(model: any): boolean {
@@ -57,18 +64,52 @@ function levelLabelForModel(model: any, level: ThinkingLevel): string {
   return LEVEL_LABELS[level];
 }
 
+function isReasoningCapable(model: any): boolean {
+  if (model?.reasoning) return true;
+
+  const id = String(model?.id ?? "").toLowerCase();
+  const provider = String(model?.provider ?? "").toLowerCase();
+
+  // Some subscription providers, especially GitHub Copilot, expose reasoning-capable
+  // model IDs without setting Pi's `reasoning` metadata. Infer conservatively so the
+  // slider does not collapse to Off and immediately feel self-confirming.
+  return (
+    provider.includes("copilot") && (
+      id.includes("gpt-5") ||
+      id.includes("o3") ||
+      id.includes("o4") ||
+      id.includes("claude") ||
+      id.includes("sonnet") ||
+      id.includes("opus") ||
+      id.includes("gemini")
+    )
+  ) ||
+    id.includes("gpt-5") ||
+    id.includes("o3") ||
+    id.includes("o4") ||
+    isAnthropicLike(model) ||
+    id.includes("gemini-2.5") ||
+    id.includes("gemini-3");
+}
+
 function allowedLevelsForModel(model: any): ThinkingLevel[] {
-  if (!model?.reasoning) return ["off"];
+  const modes = codexModes(model);
+  if (modes.fast) {
+    const levels: ThinkingLevel[] = ["low","medium","high","xhigh","max"];
+    if (modes.persistent) levels.push("persistent");
+    return levels;
+  }
+  if (!isReasoningCapable(model)) return ["off"];
   return supportsXhigh(model) ? ALL_LEVELS : ALL_LEVELS.filter((level) => level !== "xhigh");
 }
 
 function recommendedLevelForModel(model: any): ThinkingLevel {
-  if (!model?.reasoning) return "off";
+  if (!isReasoningCapable(model)) return "off";
 
   const provider = String(model.provider ?? "").toLowerCase();
   const id = String(model.id ?? "").toLowerCase();
 
-  if (provider === "openai" || id.includes("gpt-5") || id.includes("o3") || id.includes("o4")) {
+  if (provider === "openai" || provider.includes("copilot") || id.includes("gpt-5") || id.includes("o3") || id.includes("o4")) {
     return supportsXhigh(model) ? "high" : "medium";
   }
 
@@ -86,7 +127,7 @@ function normalizeLevel(input: string | undefined): ThinkingLevel | undefined {
   if (!value) return undefined;
   if (value === "min") return "minimal";
   if (value === "med") return "medium";
-  if (value === "max") return "xhigh";
+  if (value === "max" || value === "persistent") return value;
   if (value === "none") return "off";
   if ((ALL_LEVELS as string[]).includes(value)) return value as ThinkingLevel;
   return undefined;
@@ -106,6 +147,8 @@ function padVisible(line: string, width: number, fill = " "): string {
 }
 
 function levelToken(level: ThinkingLevel): any {
+  if (level === "max") return "thinkingXhigh";
+  if (level === "persistent") return "warning";
   return `thinking${level[0].toUpperCase()}${level.slice(1)}` as any;
 }
 
@@ -184,6 +227,10 @@ function progressRail(theme: any, allowed: ThinkingLevel[], selected: number, wi
   return output;
 }
 
+function isSubmitKey(data: string): boolean {
+  return matchesKey(data, Key.enter) || matchesKey(data, Key.ctrl("enter")) || data === "\r" || data === "\n" || data === "\r\n";
+}
+
 function renderDockedSlider(theme: any, width: number, model: any, allowed: ThinkingLevel[], current: ThinkingLevel, selected: number): string[] {
   const panelWidth = Math.max(1, width);
   const inner = Math.max(1, panelWidth - 2);
@@ -211,7 +258,7 @@ function renderDockedSlider(theme: any, width: number, model: any, allowed: Thin
 
   const maxLevel = allowed[allowed.length - 1] ?? "off";
   const maxLabel = levelLabelForModel(model, maxLevel);
-  const support = model?.reasoning
+  const support = isReasoningCapable(model)
     ? `Current model's rail caps at ${maxLabel}. Switch models with /model.`
     : "Current model is not marked reasoning-capable, so the rail is locked to Off.";
 
@@ -230,31 +277,160 @@ function renderDockedSlider(theme: any, width: number, model: any, allowed: Thin
 }
 
 export default function effortExtension(pi: ExtensionAPI) {
+  // Keep the new levels local to this Pi session. Pi's own enum ends at xhigh.
+  let fast = false;
+  let advanced: "persistent" | "max" | "xhigh" | undefined;
+  let lastPlan: { modelId: string; planType?: string } | undefined;
+  // Reuse the active usage report. Looking at /fast never fetches account data.
+  pi.events.on("oppi.usage.fast", data => {
+    const plan = data as { modelId?: unknown; planType?: unknown } | undefined;
+    lastPlan = typeof plan?.modelId === "string" && typeof plan.planType === "string"
+      ? { modelId: plan.modelId, planType: plan.planType } : undefined;
+  });
+  let prompt = "";
+  let deadline = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const clearTimer = () => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    deadline = 0;
+  };
+  const publish = (ctx: ExtensionContext) => {
+    ctx.ui.setStatus("oppi.speed", fast ? "Fast" : undefined);
+    ctx.ui.setStatus("oppi.effort", advanced);
+  };
+  const reset = (ctx: ExtensionContext) => {
+    clearTimer();
+    lastPlan = undefined;
+    if (!advanced && !fast) return;
+    advanced = undefined;
+    fast = false;
+    publish(ctx);
+  };
+  const currentLevel = (ctx: ExtensionContext) => {
+    const current = normalizeCurrentLevel(pi.getThinkingLevel());
+    if (advanced && (current !== "high" || !codexModes(ctx.model).fast)) {
+      advanced = undefined;
+      publish(ctx);
+    }
+    return advanced ?? current;
+  };
+  const applyLevel = (ctx: ExtensionContext, level: ThinkingLevel) => {
+    if (!ctx.isIdle()) {
+      ctx.ui.notify("Finish the current turn before changing effort.", "warning");
+      return;
+    }
+    if (level === "persistent") {
+      const instructions = readPromptCatalogPath("systemprompts/main/oppi-native-persistent.md");
+      if (!instructions.text) {
+        ctx.ui.notify(instructions.error ?? "Persistent instructions are missing.", "error");
+        return;
+      }
+      prompt = instructions.text;
+    }
+    if (level === "persistent" || level === "max" || (level === "xhigh" && codexModes(ctx.model).fast)) {
+      pi.setThinkingLevel("high");
+      advanced = level;
+    } else {
+      advanced = undefined;
+      pi.setThinkingLevel(level);
+    }
+    publish(ctx);
+    const notice = level === "persistent" ? " Long turns can use substantially more quota." : "";
+    ctx.ui.notify(`Effort set to ${levelLabelForModel(ctx.model, level)} for ${modelName(ctx.model)}.${notice}`, "info");
+  };
+
+  pi.on("session_start", (_event, ctx) => reset(ctx));
+  pi.on("model_select", (_event, ctx) => reset(ctx));
+  pi.on("agent_end", clearTimer);
+  pi.on("session_shutdown", clearTimer);
+  pi.on("agent_start", (_event, ctx) => {
+    clearTimer();
+    if (currentLevel(ctx) !== "persistent" || !codexModes(ctx.model).persistent) return;
+    const duration = 24 * 60 * 60 * 1000;
+    deadline = Date.now() + duration;
+    timer = setTimeout(() => {
+      ctx.ui.notify("Persistent turn reached its deadline.", "warning");
+      ctx.abort();
+    }, duration);
+    timer.unref?.();
+  });
+  pi.on("before_provider_request", (event, ctx) => {
+    const original = event.payload as { model?: string; input?: unknown[]; instructions?: string };
+    if (!original || original.model !== ctx.model?.id || !codexModes(ctx.model).fast || (!fast && !advanced)) return;
+    const payload: Record<string, unknown> = { ...original };
+    if (fast) payload.service_tier = "priority";
+    if (advanced === "persistent" && deadline && codexModes(ctx.model).persistent && Array.isArray(original.input)) {
+      const now = Math.floor(Date.now() / 1000);
+      const end = Math.floor(deadline / 1000);
+      payload.reasoning = { effort: "disabled", summary: "auto" };
+      payload.instructions = `${original.instructions ?? ""}\n\n${prompt}\nTask deadline (Unix seconds, UTC) ${end}`;
+      payload.input = [...original.input, { role:"developer", content:[{ type:"input_text",
+        text:`Current time (Unix seconds, UTC) ${now}. Up to ${Math.max(0, end - now)} seconds remain in this turn.` }] }];
+    } else if (advanced && advanced !== "persistent") {
+      payload.reasoning = { effort: advanced, summary: "auto" };
+    }
+    return payload;
+  });
+
+  pi.registerCommand("fast", {
+    description: "Compare plan usage and credits at Fast and Standard speed. /fast on|off|status",
+    getArgumentCompletions: prefix => ["on", "off", "status"].filter(value => value.startsWith(prefix))
+      .map(value => ({ value, label: value, description: value === "status" ? "Compare usage without changing speed" : undefined })),
+    handler: async (args, ctx) => {
+      const requested = args.trim().toLowerCase();
+      if (requested === "on" || requested === "off") {
+        if (requested === "on" && !codexModes(ctx.model).fast) {
+          ctx.ui.notify("Fast mode is unavailable on this model.", "warning");
+          return;
+        }
+        if (!ctx.isIdle()) {
+          ctx.ui.notify("Finish the current turn before changing speed.", "warning");
+          return;
+        }
+        fast = requested === "on";
+        publish(ctx);
+      } else if (requested && requested !== "status") {
+        ctx.ui.notify("Use /fast on, /fast off or /fast status.", "warning");
+        return;
+      }
+      if (!ctx.model || !codexModes(ctx.model).fast) {
+        ctx.ui.notify("Standard speed. Fast mode is unavailable here. OPPi supports it on eligible ChatGPT models.", "info");
+        return;
+      }
+      const speed = fast ? "Fast" : "Standard";
+      const next = fast ? "/fast off restores Standard." : "/fast on requests priority.";
+      const source = requested === "status" ? `\n${fastPricing}` : "";
+      const plan = lastPlan?.modelId === ctx.model.id ? lastPlan.planType : undefined;
+      ctx.ui.notify(`${modelDisplayName(ctx.model)} · ${speed}\n${fastUsage(ctx.model.id, plan)}\n${next}${source}`, "info");
+    },
+  });
+
   pi.registerCommand("effort", {
-    description: "Set thinking effort with a model-aware slider. Usage: /effort [off|minimal|low|medium|high|xhigh|auto]",
+    description: "Choose model-specific reasoning effort, including Max and Persistent on supported models.",
     getArgumentCompletions: (prefix: string) => {
-      const values = ["auto", ...ALL_LEVELS];
+      const values = ["auto", ...ALL_LEVELS, "max", "persistent"];
       const filtered = values.filter((value) => value.startsWith(prefix.toLowerCase()));
       return filtered.map((value) => ({ value, label: value }));
     },
     handler: async (args, ctx) => {
       const model = (ctx as any).model;
       const allowed = allowedLevelsForModel(model);
-      const current = normalizeCurrentLevel(pi.getThinkingLevel());
+      const current = currentLevel(ctx);
       const requested = args.trim().toLowerCase();
 
       if (requested) {
-        const next = requested === "auto" ? recommendedLevelForModel(model) : normalizeLevel(requested);
+        const next = requested === "auto" ? recommendedLevelForModel(model)
+          : requested === "max" && !allowed.includes("max") ? "xhigh" : normalizeLevel(requested);
         if (!next) {
-          ctx.ui.notify(`Unknown effort '${args}'. Use off, minimal, low, medium, high, xhigh, or auto.`, "error");
+          ctx.ui.notify(`Choose an effort level from ${allowed.join(", ")} or auto.`, "error");
           return;
         }
         if (!allowed.includes(next)) {
           ctx.ui.notify(`${modelName(model)} does not expose '${next}' effort in this slider. Allowed: ${allowed.join(", ")}.`, "warning");
           return;
         }
-        pi.setThinkingLevel(next);
-        ctx.ui.notify(`Effort set to ${levelLabelForModel(model, next)} for ${modelName(model)}.`, "info");
+        applyLevel(ctx, next);
         return;
       }
 
@@ -263,98 +439,82 @@ export default function effortExtension(pi: ExtensionAPI) {
         return;
       }
 
-      const initial = allowed.includes(current) ? current : allowed[allowed.length - 1] ?? "off";
+      const initial = allowed.includes(current) ? current : recommendedLevelForModel(model);
       let selected = Math.max(0, allowed.indexOf(initial));
 
-      const result = await new Promise<ThinkingLevel | null>((resolve) => {
-        let closed = false;
-        let requestRender = () => {};
-        let unsubscribe: (() => void) | undefined;
+      const result = await ctx.ui.custom<ThinkingLevel | null>((tui, theme, _keybindings, done) => {
+        const openedAt = Date.now();
 
         const setSelected = (level: ThinkingLevel) => {
           const index = allowed.indexOf(level);
-          selected = index >= 0 ? index : Math.max(0, allowed.length - 1);
+          selected = index >= 0 ? index : 0;
         };
 
-        const close = (value: ThinkingLevel | null) => {
-          if (closed) return;
-          closed = true;
-          unsubscribe?.();
-          ctx.ui.setWidget(WIDGET_KEY, undefined);
-          resolve(value);
+        const redraw = () => tui.requestRender();
+
+        return {
+          render: (width: number) => renderDockedSlider(theme, width, model, allowed, current, selected),
+          invalidate: () => {},
+          handleInput: (data: string) => {
+            if (isSubmitKey(data) && Date.now() - openedAt < INITIAL_SUBMIT_ECHO_GRACE_MS) {
+              return;
+            }
+
+            if ((matchesKey(data, Key.left) || matchesKey(data, Key.up) || data === "h" || data === "k") && selected > 0) {
+              selected--;
+              redraw();
+              return;
+            }
+
+            if ((matchesKey(data, Key.right) || matchesKey(data, Key.down) || data === "l" || data === "j") && selected < allowed.length - 1) {
+              selected++;
+              redraw();
+              return;
+            }
+
+            if (data === "a") {
+              setSelected(recommendedLevelForModel(model));
+              redraw();
+              return;
+            }
+
+            if (matchesKey(data, Key.home) || data === "0") {
+              selected = 0;
+              redraw();
+              return;
+            }
+
+            if (matchesKey(data, Key.end)) {
+              selected = Math.max(0, allowed.length - 1);
+              redraw();
+              return;
+            }
+
+            const quickPick = Number(data);
+            if (Number.isInteger(quickPick) && quickPick >= 1 && quickPick <= allowed.length) {
+              selected = quickPick - 1;
+              redraw();
+              return;
+            }
+
+            if (isSubmitKey(data)) {
+              done(allowed[selected] ?? "off");
+              return;
+            }
+
+            if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) {
+              done(null);
+            }
+          },
         };
-
-        const redraw = () => requestRender();
-
-        ctx.ui.setWidget(WIDGET_KEY, (tui, theme) => {
-          requestRender = () => tui.requestRender();
-          return {
-            render: (width: number) => renderDockedSlider(theme, width, model, allowed, current, selected),
-            invalidate: () => {},
-          };
-        }, { placement: "aboveEditor" });
-
-        unsubscribe = ctx.ui.onTerminalInput((data: string) => {
-          if (closed) return undefined;
-
-          if ((matchesKey(data, Key.left) || matchesKey(data, Key.up) || data === "h" || data === "k") && selected > 0) {
-            selected--;
-            redraw();
-            return { consume: true };
-          }
-
-          if ((matchesKey(data, Key.right) || matchesKey(data, Key.down) || data === "l" || data === "j") && selected < allowed.length - 1) {
-            selected++;
-            redraw();
-            return { consume: true };
-          }
-
-          if (data === "a") {
-            setSelected(recommendedLevelForModel(model));
-            redraw();
-            return { consume: true };
-          }
-
-          if (matchesKey(data, Key.home) || data === "0") {
-            selected = 0;
-            redraw();
-            return { consume: true };
-          }
-
-          if (matchesKey(data, Key.end)) {
-            selected = Math.max(0, allowed.length - 1);
-            redraw();
-            return { consume: true };
-          }
-
-          const quickPick = Number(data);
-          if (Number.isInteger(quickPick) && quickPick >= 1 && quickPick <= allowed.length) {
-            selected = quickPick - 1;
-            redraw();
-            return { consume: true };
-          }
-
-          if (matchesKey(data, Key.enter) || matchesKey(data, Key.ctrl("enter"))) {
-            close(allowed[selected] ?? "off");
-            return { consume: true };
-          }
-
-          if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) {
-            close(null);
-            return { consume: true };
-          }
-
-          return { consume: true };
-        });
-      });
+      }, undefined);
 
       if (!result) {
         ctx.ui.notify("Effort unchanged.", "info");
         return;
       }
 
-      pi.setThinkingLevel(result);
-      ctx.ui.notify(`Effort set to ${levelLabelForModel(model, result)} for ${modelName(model)}.`, "info");
+      applyLevel(ctx, result);
     },
   });
 }

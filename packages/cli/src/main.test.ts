@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { buildPiArgs, checkForUpdateNotice, coerceRuntimeLoopMode, collectDoctorDiagnostics, compareVersions, generatedWindowsSandboxPassword, isMain, parseOppiArgs, resolveAgentDir, resolveOppiServerBin } from "./main.js";
+import { buildPiArgs, checkForUpdateNotice, coerceRuntimeLoopMode, collectDoctorDiagnostics, compareVersions, defaultRuntimeWorkerModelForProvider, generatedWindowsSandboxPassword, isMain, parseOppiArgs, resolveAgentDir, resolveOppiServerBin } from "./main.js";
 import { parseMarketplaceCommand, parsePluginCommand, resolveEnabledPluginSources } from "./plugins.js";
 
 function tempDir(name: string): string {
@@ -14,14 +15,28 @@ function tempDir(name: string): string {
 function createFakeRuntimeServer(root: string): string {
   const script = join(root, "fake-runtime-server.mjs");
   writeFileSync(script, `import { createInterface } from 'node:readline';
+import { readFileSync, writeFileSync } from 'node:fs';
 const rl = createInterface({ input: process.stdin });
 let nextTurn = 0;
 const events = [];
 let todoState = { todos: [], summary: '' };
+const memoryBackendRecordsPath = process.env.OPPI_FAKE_MEMORY_BACKEND_RECORDS || '';
 function send(id, result) { console.log(JSON.stringify({ jsonrpc: '2.0', id, result })); }
 function fail(id, code, message, data) { console.log(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message, data } })); }
 function event(type, body = {}) { const { threadId, turnId, ...kindBody } = body; const value = { kind: { type, ...kindBody } }; if (threadId) value.threadId = threadId; if (turnId) value.turnId = turnId; events.push(value); return value; }
 function turn(req, status) { nextTurn += 1; return { id: 'turn-fake-' + nextTurn, threadId: req.params.threadId, status, phase: status === 'completed' ? 'await' : 'loop' }; }
+function recordMemoryBackend(value) {
+  if (!memoryBackendRecordsPath) return;
+  const current = JSON.parse(readFileSync(memoryBackendRecordsPath, 'utf8'));
+  current.push(value);
+  writeFileSync(memoryBackendRecordsPath, JSON.stringify(current, null, 2), 'utf8');
+}
+function memoryStatus() { return { enabled: true, backend: 'hoppi', scope: 'project', memoryCount: 2, pinnedCount: 1, queueDepth: 0 }; }
+function requireMemoryBackend(id) {
+  if (memoryBackendRecordsPath) return true;
+  fail(id, -32000, 'fake runtime memory backend unavailable', { code: 'memory_backend_unavailable' });
+  return false;
+}
 rl.on('line', async (line) => {
   const req = JSON.parse(line);
   const id = req.id;
@@ -62,9 +77,16 @@ rl.on('line', async (line) => {
       }
       if (req.params.modelProvider) {
         const provider = req.params.modelProvider;
-        if (provider.kind === 'openai-codex') {
+        if (provider.kind === 'openai-codex' || provider.kind === 'github-copilot') {
+          if (process.env.OPPI_FIXTURE_MODES) {
+            const { model, reasoningEffort, persistentDeadlineMs, fastMode } = provider;
+            writeFileSync(process.env.OPPI_FIXTURE_MODES, JSON.stringify({
+              model, reasoningEffort, persistentDeadlineMs, fastMode, maxContinuations: req.params.maxContinuations,
+            }));
+          }
           const completed = turn(req, 'completed');
-          send(id, { turn: completed, events: [event('itemDelta', { delta: 'Codex runtime-worker fake completed.' }), event('turnCompleted', { turnId: completed.id })], providerKind: provider.kind, providerModel: provider.model });
+          const delta = provider.kind === 'github-copilot' ? 'Copilot ' + provider.model : 'Codex runtime-worker fake completed.';
+          send(id, { turn: completed, events: [event('itemDelta', { delta }), event('turnCompleted', { turnId: completed.id })], providerKind: provider.kind, providerModel: provider.model });
           break;
         }
         const key = process.env[provider.apiKeyEnv] || '';
@@ -87,6 +109,28 @@ rl.on('line', async (line) => {
     }
     case 'turn/interrupt': send(id, { events: [event('turnInterrupted', { turnId: req.params.turnId, reason: req.params.reason })] }); break;
     case 'memory/set': send(id, { events: [event('memoryStatusChanged', { status: req.params.status })] }); break;
+    case 'memory/backend/status': {
+      if (!requireMemoryBackend(id)) break;
+      recordMemoryBackend({ method: req.method, params: req.params });
+      if (process.env.OPPI_FAKE_MEMORY_BACKEND_STATUS_ERROR) { fail(id, -32000, process.env.OPPI_FAKE_MEMORY_BACKEND_STATUS_ERROR, { code: 'fake_memory_backend_status' }); break; }
+      send(id, { jobId: 'job-status', operation: 'status', normalized: memoryStatus(), backend: 'fake-runtime-hoppi', summary: 'Read Hoppi memory status through runtime backend broker.', timedOut: false, cancelled: false, diagnostics: [] });
+      break;
+    }
+    case 'memory/backend/recall': {
+      if (!requireMemoryBackend(id)) break;
+      recordMemoryBackend({ method: req.method, params: req.params });
+      if (process.env.OPPI_FAKE_MEMORY_BACKEND_RECALL_ERROR) { fail(id, -32000, process.env.OPPI_FAKE_MEMORY_BACKEND_RECALL_ERROR, { code: 'fake_memory_backend_recall' }); break; }
+      const contextMarkdown = '# Runtime backend Hoppi\\nUse the runtime-owned direct-worker context.';
+      send(id, { jobId: 'job-recall', operation: 'recall', normalized: { status: memoryStatus(), available: true, backendQueried: true, query: req.params.prompt, contextMarkdown, contextBytes: Buffer.byteLength(contextMarkdown, 'utf8'), truncated: false, totalCount: 2, items: [{ id: 'memory-1', content: 'runtime-owned memory', tags: ['runtime-worker'] }], cacheUpdated: true, message: 'Recalled Hoppi context through runtime backend broker.', controls: [], diagnostics: [], events: [] }, backend: 'fake-runtime-hoppi', summary: 'Recalled Hoppi context through runtime backend broker.', timedOut: false, cancelled: false, diagnostics: [] });
+      break;
+    }
+    case 'memory/backend/remember': {
+      if (!requireMemoryBackend(id)) break;
+      recordMemoryBackend({ method: req.method, params: req.params });
+      if (process.env.OPPI_FAKE_MEMORY_BACKEND_REMEMBER_ERROR) { fail(id, -32000, process.env.OPPI_FAKE_MEMORY_BACKEND_REMEMBER_ERROR, { code: 'fake_memory_backend_remember' }); break; }
+      send(id, { jobId: 'job-remember', operation: 'remember', normalized: { status: memoryStatus(), available: true, saved: true, backendApplied: true, cacheUpdated: true, record: { id: 'memory-saved', content: req.params.content, tags: req.params.tags || [] }, message: 'Saved Hoppi memory through runtime backend broker.', controls: [], diagnostics: [], events: [] }, backend: 'fake-runtime-hoppi', summary: 'Saved Hoppi memory through runtime backend broker.', timedOut: false, cancelled: false, diagnostics: [] });
+      break;
+    }
     case 'memory/compact': send(id, { events: [event('handoffCompacted', { summary: req.params.summary })] }); break;
     case 'todos/list': send(id, { state: todoState }); break;
     case 'events/list': send(id, { events }); break;
@@ -107,15 +151,20 @@ rl.on('line', async (line) => {
   return bin;
 }
 
-function createFakeShell(root: string): string {
+function createFakeShell(root: string, options: { requireAgentDir?: string } = {}): string {
 const script = join(root, "fake-oppi-shell.mjs");
   writeFileSync(script, `const argv = process.argv.slice(2);
+const requiredAgentDir = ${JSON.stringify(options.requireAgentDir ?? "")};
+if (requiredAgentDir && process.env.OPPI_AGENT_DIR !== requiredAgentDir) { console.error('expected OPPI_AGENT_DIR=' + requiredAgentDir + ', got ' + (process.env.OPPI_AGENT_DIR || '')); process.exit(4); }
 if (argv.includes('--help')) { console.log('fake oppi-shell help'); process.exit(0); }
 const serverIndex = argv.indexOf('--server');
-const hasProvider = argv.includes('--mock') || argv.includes('--model') || argv.some((arg) => arg.startsWith('--model='));
-if (!hasProvider && !argv.includes('--list-sessions')) { console.error('expected provider'); process.exit(2); }
 if (serverIndex < 0 || !argv[serverIndex + 1]) { console.error('expected --server'); process.exit(3); }
-console.log(JSON.stringify({ fakeShell: true, args: argv, server: argv[serverIndex + 1] }));
+if (argv.includes("--json") && !argv.includes("--list-sessions")) {
+  console.log(JSON.stringify({turnId: "turn-1", kind: {type: "itemCompleted", item: {kind: {type: "assistantMessage", text: "ok"}}}}));
+  console.log(JSON.stringify({turnId: "turn-1", kind: {type: "turnCompleted"}}));
+} else {
+  console.log(JSON.stringify({ fakeShell: true, args: argv, server: argv[serverIndex + 1] }));
+}
 `, "utf8");
   if (process.platform === "win32") {
     const cmd = join(root, "fake-oppi-shell.cmd");
@@ -155,9 +204,9 @@ rl.on('line', (line) => {
   if (line === 'oppi-dogfood-repo-edit') { event('approvalRequested'); return; }
   if (line === '/approve' && phase === 'approval') { event('approvalResolved'); event('toolCallCompleted', { result: { output: 'wrote 222 bytes to docs/native-shell-dogfood.md' } }); event('turnCompleted'); phase = 'ask'; return; }
   if (line === 'oppi-dogfood-ask-user') { event('askUserRequested'); return; }
-  if (line === 'oppi-dogfood-follow-up-one') { emit({ shell: 'queued follow-up #1' }); return; }
-  if (line === 'oppi-dogfood-follow-up-two') { emit({ shell: 'queued follow-up #2' }); return; }
-  if (line === '/answer safe') { event('askUserResolved'); event('turnCompleted'); event('turnCompleted'); event('turnCompleted'); phase = 'background'; return; }
+  if (line === '/follow-up add oppi-dogfood-follow-up-one') { emit({ shell: 'queued follow-up #1' }); return; }
+  if (line === '/follow-up add oppi-dogfood-follow-up-two') { emit({ shell: 'queued follow-up #2' }); return; }
+  if (line === '/answer safe') { event('askUserResolved'); event('turnCompleted'); event('turnCompleted'); phase = 'background'; return; }
   if (line === 'oppi-dogfood-background-start') { event('approvalRequested'); return; }
   if (line === '/approve' && phase === 'background' && backgroundSandboxDenied) { event('toolCallCompleted', { result: { status: 'denied', error: 'sandboxed background execution is unavailable on this host' } }); event('turnCompleted'); phase = 'readonly-setup'; return; }
   if (line === '/approve' && phase === 'background') { event('toolCallCompleted', { result: { output: 'background shell task started: ' + taskId } }); event('turnCompleted'); return; }
@@ -244,6 +293,15 @@ test("parseOppiArgs handles OPPi-owned commands", () => {
   assert.deepEqual(parseOppiArgs(["update", "--check", "--json"]), { type: "update", check: true, json: true });
   assert.deepEqual(parseOppiArgs(["mem", "status", "--json"]), { type: "mem", subcommand: "status", json: true });
   assert.deepEqual(parseOppiArgs(["mem", "install", "--json"]), { type: "mem", subcommand: "install", json: true });
+  assert.deepEqual(parseOppiArgs(["mem", "install", "--yes"]), { type: "mem", subcommand: "install", json: false, yes: true });
+  assert.throws(() => parseOppiArgs(["mem", "setup", "--yes"]), /install/);
+  assert.throws(() => parseOppiArgs(["mem", "install", "--yess"]), /Unknown/);
+  assert.deepEqual(parseOppiArgs(["mem","update"]), { type:"mem",subcommand:"update",json:false });
+  assert.deepEqual(parseOppiArgs(["mem","update","1.3.12","--json","--yes"]), { type:"mem",subcommand:"update",version:"1.3.12",yes:true,json:true });
+  assert.deepEqual(parseOppiArgs(["mem","rollback","--yes"]), { type:"mem",subcommand:"rollback",yes:true,json:false });
+  for (const version of ["latest","1.4.0","1.3.003","1.3.2:dev","../../other","1.3.2 --yes"])
+    assert.throws(() => parseOppiArgs(["mem","update",version]));
+  assert.throws(() => parseOppiArgs(["mem","rollback","1.3.2"]));
   assert.deepEqual(parseOppiArgs(["natives", "status", "--json"]), { type: "natives", subcommand: "status", json: true });
   assert.deepEqual(parseOppiArgs(["native", "benchmark"]), { type: "natives", subcommand: "benchmark", json: false });
   assert.deepEqual(parseOppiArgs(["sandbox", "setup-windows", "--yes", "--json", "--account", "oppi-sandbox-test"]), { type: "sandbox", subcommand: "setup-windows", json: true, yes: true, account: "oppi-sandbox-test", persistEnv: true, dryRun: false });
@@ -265,6 +323,12 @@ test("parseOppiArgs handles OPPi-owned commands", () => {
   assert.deepEqual(parseOppiArgs(["marketplace", "list", "--json"]), { type: "marketplace", subcommand: "list", json: true });
 });
 
+test("runtime-worker keeps separate API and subscription defaults", () => {
+  assert.equal(defaultRuntimeWorkerModelForProvider("openai-compatible"), "gpt-5.5");
+  assert.equal(defaultRuntimeWorkerModelForProvider("openai-codex"), "gpt-6.2-sol");
+  assert.equal(defaultRuntimeWorkerModelForProvider("github-copilot"), "gpt-5.3-codex");
+});
+
 test("parse plugin and marketplace commands", () => {
   assert.deepEqual(parsePluginCommand(["add", "./plugin", "--local", "--name", "demo"]), {
     type: "plugin",
@@ -281,6 +345,14 @@ test("parse plugin and marketplace commands", () => {
     subcommand: "enable",
     name: "demo",
     scope: undefined,
+    yes: true,
+    json: true,
+  });
+  assert.deepEqual(parsePluginCommand(["materialize", "demo", "--local", "--yes", "--json"]), {
+    type: "plugin",
+    subcommand: "materialize",
+    name: "demo",
+    scope: "project",
     yes: true,
     json: true,
   });
@@ -439,6 +511,9 @@ test("update check notices newer npm versions and throttles daily", async () => 
   assert.equal(compareVersions("0.2.6", "0.2.5"), 1);
   assert.equal(compareVersions("0.2.5", "0.2.5"), 0);
   assert.equal(compareVersions("0.2.4", "0.2.5"), -1);
+  assert.equal(compareVersions("1.0.0", "1.0.0-rc.1"), 1);
+  assert.equal(compareVersions("1.0.0-rc.9", "1.0.0-rc.10"), -1);
+  assert.equal(compareVersions("1.0.0-rc.1+windows", "1.0.0-rc.1"), 0);
 
   const first = await checkForUpdateNotice({ env, cwd: root, currentVersion: "0.2.5", now, timeoutMs: 1 });
   assert.match(first ?? "", /OPPi 9\.9\.9 is available/);
@@ -447,6 +522,9 @@ test("update check notices newer npm versions and throttles daily", async () => 
 
   const throttled = await checkForUpdateNotice({ env, cwd: root, currentVersion: "0.2.5", now, timeoutMs: 1 });
   assert.equal(throttled, undefined);
+  const native = await checkForUpdateNotice({ env: { ...env, OPPI_NATIVE_LAUNCHER: "1" }, cwd: root, currentVersion: "0.2.5", now });
+  assert.match(native ?? "", /Run oppi-native update/);
+
 
   const disabled = await checkForUpdateNotice({ env: { ...env, OPPI_UPDATE_CHECK: "0" }, cwd: root, currentVersion: "0.2.5", now: new Date("2026-01-02T00:00:01.000Z"), timeoutMs: 1 });
   assert.equal(disabled, undefined);
@@ -487,6 +565,72 @@ test("plugin command smoke stores disabled-by-default plugins and explicit trust
   const enabled = spawnSync(process.execPath, [resolve("dist", "main.js"), "plugin", "enable", "demo-plugin", "--yes", "--json"], { encoding: "utf8", env: baseEnv });
   assert.equal(enabled.status, 0, enabled.stderr);
   assert.deepEqual(resolveEnabledPluginSources({ env: { OPPI_HOME: oppiHome }, cwd: root }), [pluginDir]);
+});
+
+test("plugin materialize copies trusted local package into native cache", () => {
+  const root = tempDir("materialize-local");
+  const oppiHome = join(root, "oppi-home");
+  const pluginDir = join(root, "plugin-pack");
+  mkdirSync(join(pluginDir, "skills", "scout"), { recursive: true });
+  writeFileSync(join(pluginDir, "package.json"), JSON.stringify({
+    name: "plugin-pack",
+    version: "1.0.0",
+    pi: { skills: ["./skills"] },
+  }), "utf8");
+  writeFileSync(join(pluginDir, "skills", "scout", "SKILL.md"), "---\nname: scout\ndescription: Scout.\n---\n\n# Scout\n", "utf8");
+
+  const baseEnv = { ...process.env, OPPI_HOME: oppiHome };
+  const add = spawnSync(process.execPath, [resolve("dist", "main.js"), "plugin", "add", pluginDir, "--local", "--enable", "--yes", "--json"], {
+    cwd: root,
+    encoding: "utf8",
+    env: baseEnv,
+  });
+  assert.equal(add.status, 0, add.stderr);
+
+  const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "plugin", "materialize", "plugin-pack", "--local", "--yes", "--json"], {
+    cwd: root,
+    encoding: "utf8",
+    env: baseEnv,
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.materialization.status, "materialized");
+  assert.equal(payload.materialization.sourceType, "local");
+  assert.equal(payload.materialization.scope, "project");
+  assert.equal(existsSync(payload.materialization.cachePath), true);
+  assert.match(readFileSync(join(payload.materialization.cachePath, "package.json"), "utf8"), /plugin-pack/);
+
+  const store = JSON.parse(readFileSync(join(oppiHome, "plugins", "materialized.json"), "utf8"));
+  assert.equal(store.records.length, 1);
+  assert.equal(store.records[0].pluginId, "plugin-pack");
+  assert.equal(store.records[0].source, pluginDir);
+  assert.equal(store.records[0].sourceType, "local");
+  assert.equal(store.records[0].checksum, payload.materialization.checksum);
+});
+
+test("plugin materialize reports non-local sources without writing a cache record", () => {
+  const root = tempDir("materialize-non-local");
+  const oppiHome = join(root, "oppi-home");
+  const baseEnv = { ...process.env, OPPI_HOME: oppiHome };
+  const add = spawnSync(process.execPath, [resolve("dist", "main.js"), "plugin", "add", "npm:@demo/market-pack", "--enable", "--yes", "--json"], {
+    cwd: root,
+    encoding: "utf8",
+    env: baseEnv,
+  });
+  assert.equal(add.status, 0, add.stderr);
+
+  const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "plugin", "materialize", "@demo/market-pack", "--yes", "--json"], {
+    cwd: root,
+    encoding: "utf8",
+    env: baseEnv,
+  });
+  assert.equal(result.status, 1);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.ok, false);
+  assert.equal(payload.code, "plugin_remote_fetcher_not_enabled");
+  assert.equal(payload.sourceType, "npm");
+  assert.equal(existsSync(join(oppiHome, "plugins", "materialized.json")), false);
 });
 
 test("Claude-style marketplace entries fail with agent handoff prompt", () => {
@@ -530,12 +674,28 @@ test("resolveOppiServerBin honors explicit experimental server path", () => {
   writeFileSync(fakeServer, "fake", "utf8");
   assert.equal(resolveOppiServerBin({ OPPI_SERVER_BIN: fakeServer }, root), fakeServer);
 });
+test("CLI ignores an unrelated project's local server executable", () => {
+  const root = tempDir("server-project");
+  const local = join(root, "target", "debug", process.platform === "win32" ? "oppi-server.exe" : "oppi-server");
+  mkdirSync(join(root, "target", "debug"), { recursive: true });
+  writeFileSync(local, "project content");
+  assert.notEqual(resolveOppiServerBin({}, root), local);
+});
+
 
 test("CLI smoke: server command requires explicit experimental flag", () => {
   const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "server", "--stdio", "--json"], { encoding: "utf8" });
   assert.equal(result.status, 1);
   const parsed = JSON.parse(result.stdout);
   assert.match(parsed.error, /experimental/);
+});
+
+test("CLI help advertises Rust TUI as the default while preserving compatibility wording", () => {
+  const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "--help"], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /oppi tui\n/);
+  assert.doesNotMatch(result.stdout, /oppi tui --experimental\n/);
+  assert.match(result.stdout, /Legacy 'oppi tui --experimental' is accepted as a no-op compatibility flag\./);
 });
 
 test("CLI smoke: sandbox setup-windows dry-run previews host changes without server", () => {
@@ -588,6 +748,56 @@ test("CLI smoke: tui command launches Rust UI and wraps shell smoke", () => {
   assert.equal(parsed.ok, true);
   assert.equal(parsed.shellBin, fakeShell);
   assert.equal(parsed.serverBin, fakeServer);
+  assert.match(parsed.diagnostics.join("\n"), /mock smoke completed/);
+});
+
+test("CLI smoke: tui smoke uses a live provider by default", () => {
+  const root = tempDir("tui-smoke-live");
+  const fakeServer = createFakeRuntimeServer(root);
+  const expectedAgentDir = join(root, ".oppi", "agent");
+  const fakeShell = createFakeShell(root, { requireAgentDir: expectedAgentDir });
+
+  const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "tui", "smoke", "--json"], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: root, USERPROFILE: root, OPPI_AGENT_DIR: "", PI_CODING_AGENT_DIR: "", OPPI_SERVER_BIN: fakeServer, OPPI_SHELL_BIN: fakeShell, OPPI_RUNTIME_WORKER_PROVIDER: "", OPPI_RUNTIME_WORKER_MODEL: "" },
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.ok, true);
+  assert.match(parsed.diagnostics.join("\n"), /live smoke completed/);
+});
+
+test("CLI smoke: tui lets the native shell choose the account", () => {
+  const root = tempDir("tui-default-provider");
+  const fakeServer = createFakeRuntimeServer(root);
+  const fakeShell = createFakeShell(root);
+
+  const launched = spawnSync(process.execPath, [resolve("dist", "main.js"), "tui"], {
+    encoding: "utf8",
+    env: { ...process.env, OPPI_SERVER_BIN: fakeServer, OPPI_SHELL_BIN: fakeShell, OPPI_RUNTIME_WORKER_PROVIDER: "", OPPI_RUNTIME_WORKER_MODEL: "" },
+  });
+  assert.equal(launched.status, 0, launched.stderr);
+  const parsed = JSON.parse(launched.stdout);
+  assert.equal(parsed.args.includes("--mock"), false);
+  assert.deepEqual(parsed.args, ["--server", fakeServer]);
+});
+
+test("resume forwards account options and leaves the prompt after -- untouched", () => {
+  assert.throws(() => parseOppiArgs(["resume", "--model", "local-test", "thread-7"]), /thread id before provider options/);
+  const tail = ["--provider", "openai-compatible", "--model", "local-test", "--", "--agent-dir", "literal text"];
+  assert.deepEqual(parseOppiArgs(["resume", "thread-7", ...tail]), {
+    type: "resume", threadId: "thread-7", json: false, shellArgs: ["--resume", "thread-7", ...tail], agentDir: undefined,
+  });
+  assert.deepEqual(parseOppiArgs(["resume", "--json", "thread-7", "--mock", "hello"]), {
+    type: "resume", threadId: "thread-7", json: true, shellArgs: ["--resume", "thread-7", "--json", "--mock", "hello"], agentDir: undefined,
+  });
+});
+
+test("tui treats words and flags following -- as literal prompt text", () => {
+  const args = ["--", "smoke", "--experimental", "--json", "--with-pi-extensions"];
+  assert.deepEqual(parseOppiArgs(["tui", ...args]), {
+    type: "tui", subcommand: "run", experimental: false, json: false, shellArgs: args, agentDir: undefined,
+  });
 });
 
 test("CLI smoke: resume forwards to Rust shell resume routes", () => {
@@ -854,16 +1064,58 @@ test("CLI smoke: runtime-worker prompt applies caveman prompt variant to provide
   assert.match(parsed.diagnostics.join("\n"), /prompt variant promptname_b applied/);
 });
 
+test("Hindsight worker requires endpoint consent for automatic recall and separate opt-in for saving", () => {
+  const root = tempDir("hindsight-consent");
+  const bin = createFakeRuntimeServer(root);
+  const settings = join(root, "settings.json");
+  const records = join(root, "backend.json");
+  const url = "http://127.0.0.1:8888";
+  const connected = createHash("sha256").update(url).digest("hex").slice(0, 32);
+  function run(connection: string | undefined, capture: boolean, explicit = false) {
+    writeFileSync(settings, JSON.stringify({ oppi: { memory: {
+      enabled: true, turnSummaries: true, hindsightConnection: connection, hindsightCapture: capture,
+    } } }));
+    writeFileSync(records, "[]");
+    const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "runtime-worker", "run",
+      "Remember the fixture invoice style", "--mock", "--json", ...(explicit ? ["--memory"] : [])],
+      { encoding: "utf8", env: {
+        ...process.env, OPPI_SERVER_BIN: bin, OPPI_SETTINGS_PATH: settings, OPPI_MEMORY_BACKEND: "auto",
+        OPPI_HINDSIGHT_URL: url + "/", OPPI_RUNTIME_WORKER_MEMORY: "on", OPPI_FAKE_MEMORY_BACKEND_RECORDS: records,
+      } });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(readFileSync(records, "utf8")).map((event: any) => {
+      assert.equal(event.params.automatic, true);
+      return event.method;
+    });
+  }
+  assert.deepEqual(run(undefined, false), []);
+  assert.deepEqual(run("old-connection", true), []);
+  const recall = ["memory/backend/recall"];
+  assert.deepEqual(run(undefined, false, true), recall);
+  assert.deepEqual(run(connected, false), recall);
+  assert.deepEqual(run(connected, true), [...recall, "memory/backend/remember"]);
+});
+
+test("Hindsight doctor displays setup guidance without looking for the old npm worker", () => {
+  const cwd = tempDir("hindsight-doctor");
+  const diagnostics = collectDoctorDiagnostics({ cwd, env: { ...process.env, OPPI_AGENT_DIR: cwd, OPPI_MEMORY_BACKEND: "auto",
+    OPPI_HINDSIGHT_URL: "https://user:credential@memory.invalid/repo" } });
+  assert.ok(diagnostics.find(row => row.name === "Hindsight")?.message.includes("oppi mem setup"));
+  assert.doesNotMatch(JSON.stringify(diagnostics), /credential@|Hoppi module not found/);
+});
+
 test("CLI smoke: runtime-worker prompt bridges Hoppi memory when explicitly enabled", () => {
   const root = tempDir("runtime-worker-hoppi");
   const fakeServer = createFakeRuntimeServer(root);
-  const fakeHoppi = createFakeHoppiModule(root);
+  const recordsPath = join(root, "runtime-backend-records.json");
+  writeFileSync(recordsPath, "[]", "utf8");
   const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "runtime-worker", "run", "Use remembered context in the Rust direct worker", "--mock", "--memory", "--json"], {
     encoding: "utf8",
     env: {
       ...process.env,
+      OPPI_MEMORY_BACKEND: "node",
       OPPI_SERVER_BIN: fakeServer,
-      OPPI_HOPPI_MODULE: fakeHoppi.modulePath,
+      OPPI_FAKE_MEMORY_BACKEND_RECORDS: recordsPath,
       OPPI_SERVER_AUTH_TOKEN: "super-secret-runtime-worker-hoppi-token",
     },
   });
@@ -880,11 +1132,50 @@ test("CLI smoke: runtime-worker prompt bridges Hoppi memory when explicitly enab
   assert.ok(parsed.memoryContextBytes > 0);
   assert.match(parsed.diagnostics.join("\n"), /Hoppi memory loaded/);
 
-  const records = JSON.parse(readFileSync(fakeHoppi.recordsPath, "utf8"));
-  assert.ok(records.some((record: any) => record.type === "recall" && record.input.query.includes("remembered context")));
-  const remembered = records.find((record: any) => record.type === "remember");
-  assert.ok(remembered?.input?.content.includes("Runtime-worker turn summary"));
-  assert.ok(remembered?.input?.content.includes("Use remembered context"));
+  const records = JSON.parse(readFileSync(recordsPath, "utf8"));
+  assert.ok(records.some((record: any) => record.method === "memory/backend/status"));
+  assert.ok(records.some((record: any) => record.method === "memory/backend/recall" && record.params.prompt.includes("remembered context")));
+  const remembered = records.find((record: any) => record.method === "memory/backend/remember");
+  assert.ok(remembered?.params?.content.includes("Runtime-worker turn summary"));
+  assert.ok(remembered?.params?.content.includes("Use remembered context"));
+});
+
+test("CLI smoke: runtime-worker Hoppi memory uses runtime backend routes", () => {
+  const root = tempDir("runtime-worker-hoppi-runtime-backend");
+  const fakeServer = createFakeRuntimeServer(root);
+  const recordsPath = join(root, "runtime-backend-records.json");
+  const poisonHoppiModule = join(root, "direct-hoppi-should-not-load.mjs");
+  writeFileSync(recordsPath, "[]", "utf8");
+  writeFileSync(poisonHoppiModule, "throw new Error('CLI direct Hoppi import should not run');\n", "utf8");
+
+  const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "runtime-worker", "run", "Use runtime-owned remembered context", "--mock", "--memory", "--json"], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      OPPI_MEMORY_BACKEND: "node",
+      OPPI_SERVER_BIN: fakeServer,
+      OPPI_HOPPI_MODULE: poisonHoppiModule,
+      OPPI_FAKE_MEMORY_BACKEND_RECORDS: recordsPath,
+      OPPI_SERVER_AUTH_TOKEN: "super-secret-runtime-worker-hoppi-runtime-backend-token",
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.includes("super-secret-runtime-worker-hoppi-runtime-backend-token"), false);
+  assert.equal(result.stdout.includes("CLI direct Hoppi import should not run"), false);
+
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.memoryEnabled, true);
+  assert.equal(parsed.memoryAvailable, true);
+  assert.equal(parsed.memoryLoaded, true);
+  assert.equal(parsed.memorySaved, true);
+  assert.equal(parsed.memoryProviderPromptIncluded, true);
+  assert.equal(parsed.memoryCount, 2);
+  assert.match(parsed.diagnostics.join("\n"), /runtime backend broker/);
+
+  const records = JSON.parse(readFileSync(recordsPath, "utf8"));
+  assert.ok(records.some((record: any) => record.method === "memory/backend/recall" && record.params.prompt.includes("runtime-owned remembered context")));
+  assert.ok(records.some((record: any) => record.method === "memory/backend/remember" && record.params.source === "oppi:runtime-worker"));
 });
 
 test("CLI smoke: runtime-worker prompt can use Codex subscription auth-store provider", () => {
@@ -911,6 +1202,70 @@ test("CLI smoke: runtime-worker prompt can use Codex subscription auth-store pro
   assert.match(parsed.diagnostics.join("\n"), /provider: openai-codex/);
 });
 
+test("runtime-worker selects GitHub Copilot and only uses its OAuth credentials", () => {
+  const root = tempDir("worker-copilot");
+  const authPath = createFakeCodexAuth(root);
+  const env = {
+    ...process.env, OPPI_SERVER_BIN: createFakeRuntimeServer(root),
+    OPPI_GITHUB_COPILOT_AUTH_PATH: authPath, OPPI_GITHUB_COPILOT_MODEL: "gpt-6.2-sol",
+    OPPI_RUNTIME_WORKER_MODEL: "", OPPI_RUNTIME_WORKER_API_KEY_ENV: "", OPPI_OPENAI_API_KEY: "unused-api-key",
+  };
+  const run = (...args: string[]) => {
+    const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "runtime-worker", "run",
+      "hello", "--json", "--no-memory", ...args], {encoding:"utf8", env});
+    assert.doesNotMatch(result.stdout + result.stderr, /fake-copilot|unused-api-key|fake-codex/);
+    return JSON.parse(result.stdout);
+  };
+  const missing = run("--provider", "github-copilot");
+  assert.equal(missing.ok, false);
+  assert.match(missing.diagnostics.join("\n"), /login subscription copilot/);
+  writeFileSync(authPath, JSON.stringify({"github-copilot": {
+    type:"oauth", access:"fake-copilot-access", refresh:"fake-copilot-refresh", expires:4_102_444_800_000,
+  }}));
+  const success = run("--provider=copilot");
+  assert.equal(success.provider, "github-copilot");
+  assert.equal(success.assistantText, "Copilot gpt-6.2-sol");
+  assert.equal(run("--provider", "github-copilot", "--base-url", "http://127.0.0.1:1").ok, false);
+  assert.equal(run("--provider", "github-copilot", "--fast").ok, false);
+});
+
+test("runtime-worker forwards opt-in Codex modes and limits them to supported models", () => {
+  const root = tempDir("worker-modes");
+  const env = {
+    ...process.env, OPPI_SERVER_BIN: createFakeRuntimeServer(root),
+    OPPI_OPENAI_CODEX_AUTH_PATH: createFakeCodexAuth(root),
+    OPPI_OPENAI_API_KEY: "", OPENAI_API_KEY: "", OPPI_RUNTIME_WORKER_API_KEY_ENV: "",
+    OPPI_FIXTURE_MODES: join(root, "modes.json"),
+  };
+  const run = (model: string, ...args: string[]) => spawnSync(process.execPath, [
+    resolve("dist", "main.js"), "runtime-worker", "run", "Verify", "--provider", "codex",
+    "--model", model, "--json", "--no-memory", ...args,
+  ], { encoding: "utf8", env, cwd: root });
+  const denied = run("gpt-6-luna", "--fast");
+  assert.notEqual(denied.status, 0);
+  assert.match(denied.stdout + denied.stderr, /Fast.*unavailable/i);
+  const unsupported = run("gpt-6.2-sol", "--effort", "persistent");
+  assert.notEqual(unsupported.status, 0);
+  assert.match(unsupported.stdout + unsupported.stderr, /Persistent.*unavailable/i);
+  assert.equal(existsSync(env.OPPI_FIXTURE_MODES), false);
+
+  const started = Date.now();
+  const result = run("gpt-6.3-astra", "--effort", "persistent", "--fast");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).effort, "persistent");
+  assert.match(JSON.parse(result.stdout).diagnostics.join(" "), /2×.*(plan|included).*2×.*credits/i);
+  const modes = JSON.parse(readFileSync(env.OPPI_FIXTURE_MODES, "utf8"));
+  assert.equal(modes.reasoningEffort, "persistent");
+  assert.equal(modes.fastMode, true);
+  assert.equal(modes.maxContinuations, 256);
+  assert.ok(modes.persistentDeadlineMs > started && modes.persistentDeadlineMs <= Date.now() + 86_400_000);
+  const max = run("gpt-6.3-astra", "--effort=max", "--fast", "--no-fast");
+  assert.equal(max.status, 0, max.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(env.OPPI_FIXTURE_MODES, "utf8")), {
+    model: "gpt-6.3-astra", reasoningEffort: "max", maxContinuations: 8,
+  });
+});
+
 test("CLI smoke: runtime-worker Codex provider fails closed without auth-store secrets", () => {
   const root = tempDir("runtime-worker-codex-missing");
   const fakeServer = createFakeRuntimeServer(root);
@@ -934,7 +1289,7 @@ test("CLI smoke: runtime-worker Codex provider fails closed without auth-store s
   assert.match(parsed.diagnostics.join("\n"), /Stable Pi fallback remains available/);
 });
 
-test("CLI smoke: runtime-worker Hoppi bridge degrades when Hoppi is missing", () => {
+test("CLI smoke: runtime-worker Hoppi memory degrades when runtime backend is missing", () => {
   const root = tempDir("runtime-worker-hoppi-missing");
   const fakeServer = createFakeRuntimeServer(root);
   const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "runtime-worker", "run", "Continue without Hoppi", "--mock", "--memory", "--json"], {
@@ -954,19 +1309,23 @@ test("CLI smoke: runtime-worker Hoppi bridge degrades when Hoppi is missing", ()
   assert.equal(parsed.memoryEnabled, true);
   assert.equal(parsed.memoryAvailable, false);
   assert.equal(parsed.memoryLoaded, false);
-  assert.match(parsed.diagnostics.join("\n"), /optional Hoppi package is unavailable|continuing without memory/);
+  assert.match(parsed.diagnostics.join("\n"), /runtime backend .*unavailable|continuing without recalled memory/);
 });
 
-test("CLI smoke: runtime-worker Hoppi bridge falls back when settings read fails", () => {
+test("CLI smoke: runtime-worker Hoppi memory uses safe defaults when settings are unreadable", () => {
   const root = tempDir("runtime-worker-hoppi-settings");
   const fakeServer = createFakeRuntimeServer(root);
-  const fakeHoppi = createFakeHoppiModule(root, { settingsThrows: true });
-  const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "runtime-worker", "run", "Use remembered context despite settings read failure", "--mock", "--memory", "--json"], {
+  const recordsPath = join(root, "runtime-backend-records.json");
+  const settingsPath = join(root, "broken-settings.json");
+  writeFileSync(recordsPath, "[]", "utf8");
+  writeFileSync(settingsPath, "{ not json", "utf8");
+  const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "runtime-worker", "run", "Use remembered context despite unreadable settings", "--mock", "--memory", "--json"], {
     encoding: "utf8",
     env: {
       ...process.env,
       OPPI_SERVER_BIN: fakeServer,
-      OPPI_HOPPI_MODULE: fakeHoppi.modulePath,
+      OPPI_SETTINGS_PATH: settingsPath,
+      OPPI_FAKE_MEMORY_BACKEND_RECORDS: recordsPath,
       OPPI_SERVER_AUTH_TOKEN: "super-secret-runtime-worker-hoppi-settings-token",
     },
   });
@@ -976,10 +1335,10 @@ test("CLI smoke: runtime-worker Hoppi bridge falls back when settings read fails
   assert.equal(parsed.ok, true);
   assert.equal(parsed.memoryLoaded, true);
   assert.equal(parsed.memoryProviderPromptIncluded, true);
-  assert.match(parsed.diagnostics.join("\n"), /settings read failed; using safe defaults/);
+  assert.match(parsed.diagnostics.join("\n"), /runtime backend broker/);
 });
 
-test("CLI smoke: runtime-worker Hoppi bridge stays off when memory is disabled", () => {
+test("CLI smoke: runtime-worker Hoppi memory stays off when memory is disabled", () => {
   const root = tempDir("runtime-worker-hoppi-disabled");
   const fakeServer = createFakeRuntimeServer(root);
   const fakeHoppi = createFakeHoppiModule(root);
@@ -1004,16 +1363,19 @@ test("CLI smoke: runtime-worker Hoppi bridge stays off when memory is disabled",
   assert.deepEqual(records, []);
 });
 
-test("CLI smoke: runtime-worker Hoppi bridge reports status and recall failures without aborting", () => {
+test("CLI smoke: runtime-worker Hoppi backend recall failures do not abort the turn", () => {
   const root = tempDir("runtime-worker-hoppi-recall-failure");
   const fakeServer = createFakeRuntimeServer(root);
-  const fakeHoppi = createFakeHoppiModule(root, { statusThrows: true, recallThrows: true });
+  const recordsPath = join(root, "runtime-backend-records.json");
+  writeFileSync(recordsPath, "[]", "utf8");
   const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "runtime-worker", "run", "Continue after recall trouble", "--mock", "--memory", "--json"], {
     encoding: "utf8",
     env: {
       ...process.env,
+      OPPI_MEMORY_BACKEND: "node",
       OPPI_SERVER_BIN: fakeServer,
-      OPPI_HOPPI_MODULE: fakeHoppi.modulePath,
+      OPPI_FAKE_MEMORY_BACKEND_RECORDS: recordsPath,
+      OPPI_FAKE_MEMORY_BACKEND_RECALL_ERROR: "fake recall failed",
       OPPI_SERVER_AUTH_TOKEN: "super-secret-runtime-worker-hoppi-recall-token",
     },
   });
@@ -1023,29 +1385,29 @@ test("CLI smoke: runtime-worker Hoppi bridge reports status and recall failures 
   assert.equal(parsed.ok, true);
   assert.equal(parsed.memoryEnabled, true);
   assert.equal(parsed.memoryAvailable, true);
-  assert.equal(parsed.memoryLoaded, true);
+  assert.equal(parsed.memoryLoaded, false);
   assert.equal(parsed.memorySaved, true);
-  assert.equal(parsed.memoryCount, 1);
-  assert.match(parsed.diagnostics.join("\n"), /status unavailable; continuing recall/);
-  assert.match(parsed.diagnostics.join("\n"), /task recall failed; continuing without recalled task context/);
-  const records = JSON.parse(readFileSync(fakeHoppi.recordsPath, "utf8"));
-  assert.ok(records.some((record: any) => record.type === "status"));
-  assert.ok(records.some((record: any) => record.type === "recall"));
+  assert.equal(parsed.memoryCount, 2);
+  assert.match(parsed.diagnostics.join("\n"), /runtime backend recall unavailable; continuing without recalled memory/);
+  const records = JSON.parse(readFileSync(recordsPath, "utf8"));
+  assert.ok(records.some((record: any) => record.method === "memory/backend/status"));
+  assert.ok(records.some((record: any) => record.method === "memory/backend/recall"));
+  assert.ok(records.some((record: any) => record.method === "memory/backend/remember"));
 });
 
-test("CLI smoke: runtime-worker Hoppi bridge redacts write failures and continues", () => {
+test("CLI smoke: runtime-worker Hoppi backend write failures are redacted and continue", () => {
   const root = tempDir("runtime-worker-hoppi-write-failure");
   const fakeServer = createFakeRuntimeServer(root);
-  const fakeHoppi = createFakeHoppiModule(root, {
-    rememberThrows: true,
-    rememberErrorMessage: "fake secret: super-secret-hoppi-write-token",
-  });
+  const recordsPath = join(root, "runtime-backend-records.json");
+  writeFileSync(recordsPath, "[]", "utf8");
   const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "runtime-worker", "run", "Continue after write trouble", "--mock", "--memory", "--json"], {
     encoding: "utf8",
     env: {
       ...process.env,
+      OPPI_MEMORY_BACKEND: "node",
       OPPI_SERVER_BIN: fakeServer,
-      OPPI_HOPPI_MODULE: fakeHoppi.modulePath,
+      OPPI_FAKE_MEMORY_BACKEND_RECORDS: recordsPath,
+      OPPI_FAKE_MEMORY_BACKEND_REMEMBER_ERROR: "fake secret: super-secret-hoppi-write-token",
       OPPI_SERVER_AUTH_TOKEN: "super-secret-runtime-worker-hoppi-write-token",
     },
   });
@@ -1060,6 +1422,8 @@ test("CLI smoke: runtime-worker Hoppi bridge redacts write failures and continue
   assert.equal(parsed.memorySaved, false);
   assert.match(parsed.diagnostics.join("\n"), /summary save failed/);
   assert.match(parsed.diagnostics.join("\n"), /fake secret: \[redacted\]/);
+  const records = JSON.parse(readFileSync(recordsPath, "utf8"));
+  assert.ok(records.some((record: any) => record.method === "memory/backend/remember"));
 });
 
 test("CLI smoke: runtime-worker prompt shows stable Pi fallback when provider auth is missing", () => {

@@ -101,6 +101,10 @@ impl InMemoryEventStore {
         Self::default()
     }
 
+    pub(crate) fn thread_slice(&self, id: &str) -> &[Event] {
+        self.events.get(id).map(Vec::as_slice).unwrap_or_default()
+    }
+
     pub fn threads(&self) -> Vec<ThreadId> {
         self.events.keys().cloned().collect()
     }
@@ -190,6 +194,14 @@ impl FilesystemEventStore {
 
     pub fn store_root(&self) -> &Path {
         &self.store_root
+    }
+
+    pub fn events_dir(&self) -> PathBuf {
+        self.store_root.join("events")
+    }
+
+    pub fn event_log_path(&self, thread_id: &str) -> PathBuf {
+        self.event_path(thread_id)
     }
 
     pub fn namespace(&self) -> &StoreNamespace {
@@ -426,31 +438,27 @@ impl EventStore for FilesystemEventStore {
 #[derive(Debug)]
 pub struct AdvisoryStoreLock {
     path: PathBuf,
+    _file: fs::File,
 }
 
 impl AdvisoryStoreLock {
     fn acquire(path: PathBuf) -> Result<Self, EventStoreError> {
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                writeln!(file, "pid={}", std::process::id())?;
-                file.flush()?;
-                Ok(Self { path })
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Err(EventStoreError::LockAlreadyHeld { path })
-            }
-            Err(error) => Err(EventStoreError::Io(error)),
+        // OS locks are released even if the server is terminated mid-turn.
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { path, _file: file }),
+            Err(fs::TryLockError::WouldBlock) => Err(EventStoreError::LockAlreadyHeld { path }),
+            Err(fs::TryLockError::Error(error)) => Err(EventStoreError::Io(error)),
         }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
-    }
-}
-
-impl Drop for AdvisoryStoreLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -492,6 +500,7 @@ mod tests {
             id,
             thread_id: thread_id.to_string(),
             turn_id: None,
+            created_at_ms: id,
             kind: EventKind::ThreadStarted {
                 thread: Thread {
                     id: thread_id.to_string(),

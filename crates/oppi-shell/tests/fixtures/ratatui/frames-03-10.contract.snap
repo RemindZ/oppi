@@ -2,15 +2,15 @@
 # Width/height are encoded in each section name. Lines are trim-end normalized.
 
 -- FRAME_03_TOOLS_ARTIFACT_DENIAL_120X32 --
-• OPPi · openai-codex/gpt-5-codex · perms: auto-review · ready                                             thread-123456
-│  write    ✓ write crates/oppi-shell/src/tui.rs · 11ms · +148 / −62
-│  diff     + const SUPPORTS_SYNC: bool = detect_sync_caps();
+• OPPi · OpenAI - GPT 5.5 · High · Standard · perms: auto-review · ready                                   thread-123456
+│  tool     ✓ write_file crates/oppi-shell/src/tui.rs · 11ms · +148 / −62
+│  tool     + const SUPPORTS_SYNC: bool = detect_sync_caps();
             - if !sync_supported() { write_unsynchronized(out)?; }
 │  artifact artifact://run-2f1a/snapshot_narrow.txt · text/plain · 1.2 KB · overwrites prior
-!  denied   write blocked: .oppi/auth-store.json is protected — escalate with /permissions full-access or use /approve
+!  denied   write blocked: .oppi/auth-store.json is on the protected-files list — escalate with /permissions
+            full-access or use /approve
 
-
-
+▍  oppi     snapshot recorded; protected file left untouched. Ready to retry the cargo test once you confirm.
 
 
 
@@ -29,16 +29,16 @@
 
 
 ──────────────────────────────────────────────────────────────────────────────────────────────────────────── docks: idle
-╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+╭ Ask OPPi ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │› █Ask, build, or type / for commands…                                                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-• ready · Alt+K hide help · sess 3k 1% ▮▮▮▯▯ · model gpt-5-codex · perm auto-review · ctx 100k/272k 37% ▮▮▯▯▯ · todos 3
-Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  / commands
+• ready · Alt+K hide help · model OpenAI - GPT 5.5 · High · Standard · perm auto-review · todos 3
+Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  /thinking effort  ·  / commands
 
 -- FRAME_04_ASK_USER_120X32 --
-⏸ OPPi · openai-codex/gpt-5-codex · perms: auto-review · waiting                                           thread-123456
-▍  oppi     I can wire CSI 2026 detection three ways. Which do you want?
+⏸ OPPi · OpenAI - GPT 5.5 · High · Standard · perms: auto-review · waiting                                 thread-123456
 
+▍  oppi     I can wire CSI 2026 detection three ways. Which do you want?
 
 
 
@@ -63,15 +63,15 @@ Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  / commands
 │  2. assume on, fall back on first failure (no probe)                                                                 │
 │  3. expose a /probe-sync command, default off                                                                        │
 │                                                                                                                      │
-╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+╭ Ask OPPi ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │› █press Enter to confirm selection                                                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-• waiting · Alt+K hide help · sess 3k 1% ▮▮▮▯▯ · model gpt-5-codex · perm auto-review · ctx 100k/272k 37% ▮▮▯▯▯
-Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  / commands
+• waiting · Alt+K hide help · model OpenAI - GPT 5.5 · High · Standard · perm auto-review · todos 2
+Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  /thinking effort  ·  / commands
 
 -- FRAME_05_BACKGROUND_120X32 --
-• OPPi · openai-codex/gpt-5-codex · perms: auto-review · ready                                             thread-123456
-│  backgro… 3 background tasks active — Ctrl+Alt+T opens the background sheet
+• OPPi · OpenAI - GPT 5.5 · High · Standard · perms: auto-review · ready                                   thread-123456
+│  info     3 background tasks active — Ctrl+Alt+T opens the background sheet
 
 
 
@@ -92,20 +92,20 @@ Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  / commands
 
 
 
-╭ background · tasks        L list · R read · K kill draft ────────────────────────────────────────────────────────────╮
+╭ background · tasks · /background list · Esc close ───────────────────────────────────────────────────────────────────╮
 │› ⠋ watch:cargo-check · running 2m 14s · 0 errors so far                                                              │
 │  ✓ fmt:rustfmt · done 1m 02s · 14 files                                                                              │
 │  ! read:docs/runtime-jsonrpc.md · paused awaiting approval                                                           │
 │                                                                                                                      │
-╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+╭ Ask OPPi ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │› █Ask, build, or type / for commands…                                                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-• ready · Alt+K hide help · sess 3k 1% ▮▮▮▯▯ · model gpt-5-codex · perm auto-review · ctx 100k/272k 37% ▮▮▯▯▯ · todos 1
-Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  / commands
+• ready · Alt+K hide help · model OpenAI - GPT 5.5 · High · Standard · perm auto-review · todos 1
+Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  /thinking effort  ·  / commands
 
 -- FRAME_06_TODOS_120X32 --
-• OPPi · openai-codex/gpt-5-codex · perms: auto-review · ready                                             thread-123456
-│  info     5 todos · active work visible
+• OPPi · OpenAI - GPT 5.5 · High · Standard · perms: auto-review · ready                                   thread-123456
+│  info     5 todos · 1 in progress · 1 blocked
 
 
 
@@ -131,14 +131,14 @@ Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  / commands
 │  ○ middle-truncate cwd in sessions picker                                                                            │
 │  ○ verify footer/header design parity capture                                                                        │
 │                                                                                                                      │
-╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+╭ Ask OPPi ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │› █Ask, build, or type / for commands…                                                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-• ready · Alt+K hide help · sess 3k 1% ▮▮▮▯▯ · model gpt-5-codex · perm auto-review · ctx 100k/272k 37% ▮▮▯▯▯ · todos 5
-Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  / commands
+• ready · Alt+K hide help · model OpenAI - GPT 5.5 · High · Standard · perm auto-review · todos 5
+Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  /thinking effort  ·  / commands
 
 -- FRAME_07_SLASH_120X32 --
-• OPPi · openai-codex/gpt-5-codex · perms: auto-review · ready                                             thread-123456
+• OPPi · OpenAI - GPT 5.5 · High · Standard · perms: auto-review · ready                                   thread-123456
 │  hint     type below — palette unfolds upward from the input · ↑/↓ select · Tab inserts · Enter submits
 
 
@@ -156,7 +156,7 @@ Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  / commands
 
 
 
-╭ commands ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+╭ commands  1/7 ───────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │› /settings      General · Pi · Footer · Memory · Permissions                                                         │
 │  /model         Select main OPPi model                                                                               │
 │  /sessions      Browse, resume, fork prior sessions                                                                  │
@@ -164,51 +164,53 @@ Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  / commands
 │  /todos         Show or edit the current todo list                                                                   │
 │  /effort        Model-aware thinking slider                                                                          │
 │  /exit          Quit the native shell                                                                                │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+╰ ↑↓ choose   Tab complete   Enter use   Esc hide ─────────────────────────────────────────────────────────────────────╯
+╭ Ask OPPi ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │› /█                                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-• ready · Alt+K hide help · sess 3k 1% ▮▮▮▯▯ · model gpt-5-codex · perm auto-review · ctx 100k/272k 37% ▮▮▯▯▯
-Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  / commands
+• ready · Alt+K hide help · model OpenAI - GPT 5.5 · High · Standard · perm auto-review
+Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  /thinking effort  ·  / commands
 
 -- FRAME_08_SETTINGS_120X32 --
-• OPPi · openai-codex/gpt-5-codex · perms: auto-review · ready                                             thread-123456
-│  info     overlay anchored above editor — ←/→ tabs · ↑/↓ settings · Enter open · Esc close
+• OPPi · OpenAI - GPT 5.5 · High · Standard · perms: auto-review · ready                                   thread-123456
+│  info     overlay anchored above editor — ←/→ sections · ↑/↓ settings · Type to search · Enter open · Esc close
 
 
 
 
 
 
+      ╭ settings  2/6 ───────────────────────────────────────────────────────────────────────────────────────────╮
+      │ [General]  Models  Display  Behavior  Workspace                                                          │
+      │──────────────────────────────────────────────────────────────────────────────────────────────────────────│
+      │  Sign in         Account or API key                     │  Permissions                                   │
+      │› Permissions     auto-review                            │  auto-review                                   │
+      │  Theme           oppi                                   │                                                │
+      │  Project memory  Off                                    │  Choose when OPPi can edit files, run          │
+      │  Guided setup    /setup                                 │  commands or use the network.                  │
+      │  Status & usage  /usage                                 │                                                │
+      │                                                         │                                                │
+      │                                                         │                                                │
+      │                                                         │                                                │
+      │                                                         │                                                │
+      │──────────────────────────────────────────────────────────────────────────────────────────────────────────│
+      │ ←/→ sections  ↑/↓ settings  Type to search  Enter/Space open  Esc close                                  │
+      ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 
-
-
-
-╭ settings ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ ⚙️  General    🧩  Pi    🧭  Footer    🧠  Memory    🗜️  Compaction    🔐  Permissions    🎨  Theme                         │
-│                                                                                                                      │
-│←/→ tabs  ↑/↓ settings  Enter/Space open  Esc close                                                                   │
-│                                                                                                                      │
-│  Status shortcuts — /usage                                                                                           │
-│    Usage/status, keybindings, and debug surfaces                                                                     │
-│› Goal mode — none                                                                                                    │
-│    Track and continue one thread objective                                                                           │
-│  Sessions — current                                                                                                  │
-│    Browse and resume prior sessions                                                                                  │
-│                                                                                                                      │
-│settings · 14 settings · active: ⚙️  General                                                                           │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+──────────────────────────────────────────────────────────────────────────────────────────────────────────── docks: idle
+╭ Ask OPPi ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │› █Ask, build, or type / for commands…                                                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-• ready · Alt+K hide help · sess 3k 1% ▮▮▮▯▯ · model gpt-5-codex · perm auto-review · ctx 100k/272k 37% ▮▮▯▯▯
-Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  / commands
+• ready · Alt+K hide help · model OpenAI - GPT 5.5 · High · Standard · perm auto-review
+Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  /thinking effort  ·  / commands
 
 -- FRAME_09_NARROW_58X22 --
-• OPPi · openai-codex/gpt-5-codex
-perms: auto-review · ready
+• OPPi · OpenAI - GPT 5.5
+High · Standard · perms: auto-review · ready
+
 ▍  you      tighten narrow header
+
 ▍  oppi     Plan
             · drop perm + thread
             · middle-truncate model
@@ -220,27 +222,25 @@ perms: auto-review · ready
 
 
 
-
-
-
 ────────────────────────────────────────────── docks: idle
-╭────────────────────────────────────────────────────────╮
+╭ Ask OPPi ──────────────────────────────────────────────╮
 │› █…                                                    │
 ╰────────────────────────────────────────────────────────╯
-• ready · Alt+K hide help · sess 3k 1% ▮▮▮▯▯
+• ready · Alt+K hide help
+Alt+Enter follow-up  ·  Ctrl+Enter steer
 
 -- FRAME_10_TINY_90X14 --
-◑ OPPi · openai-codex/gpt-5-codex · perms: auto-review · running
+⠹ OPPi · working · OpenAI - GPT 5.5 · High · Standard · perms: auto-review
+▍  oppi     executing snapshot tests▍
+│  tool     ⠋ run cargo test --quiet · 3s
 
 
 
 
 
-
-
-
-
+────────────────────────────────────────────────────────────────────────────── docks: idle
 ╭ turn running · Enter queues follow-up · Ctrl+Enter steers · Esc interrupts ────────────╮
 │› █…                                                                                    │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
-● running · Alt+K hide help · sess 3k 1% ▮▮▮▯▯ · perm auto-review · ctx 37% ▮▮▯▯▯
+● running · Alt+K hide help · perm auto-review
+Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  /thinking effort  ·  / commands

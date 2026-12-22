@@ -8,7 +8,12 @@ version.workspace = true
 
 [dependencies]
 oppi-core.workspace = true
+oppi-memory.workspace = true
 oppi-protocol.workspace = true
 oppi-sandbox.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+getrandom.workspace = true
+ring.workspace = true
+ureq.workspace = true
+url.workspace = true

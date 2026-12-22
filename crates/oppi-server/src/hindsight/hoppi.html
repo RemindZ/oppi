@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Hoppi · Project memory</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/hoppi.css">
+  <script defer src="/space.js"></script>
+  <script defer src="/hoppi.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" class="icons" aria-hidden="true">
+    <symbol id="hippo" viewBox="0 0 52 48">
+      <path d="M7 17C-1 12 6 3 12 9Q26 3 40 9C46 3 53 12 45 17L45 31C45 42 36 44 26 44S7 42 7 31Z" fill="currentColor"/>
+      <path d="M6 32Q6 20 17 20H35Q46 20 46 32Q46 40 33 40H19Q6 40 6 32" fill="#114550"/>
+      <path d="M13 16v-3m26 3v-3M17 29v-1m18 1v-1" stroke="#0c161b" stroke-width="4" stroke-linecap="round"/>
+      <path d="M17 35v3m18-3v3" stroke="#f6fffe" stroke-width="5" stroke-linecap="round"/>
+      <path d="M22 33q4 3 8 0" fill="none" stroke="#9ef7f7" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="magnifier" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-15-3M4 13a8 8 0 0 0 15 3"/></symbol>
+    <symbol id="theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M9 4H4v5m16 0V4h-5m0 16h5v-5M4 15v5h5"/></symbol>
+    <symbol id="grow" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7"/></symbol>
+    <symbol id="shrink" viewBox="0 0 24 24"><path d="M20 10h-6V4m0 6 7-7M4 14h6v6m0-6-7 7"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H4v12h1"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4Q6 2 8 3L21 11Q23 12 21 13L8 21Q6 22 6 20Z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><rect x="5" y="4" rx="1" width="5" height="16"/><rect x="15" y="4" rx="1" width="5" height="16"/></symbol>
+    <symbol id="pin" viewBox="0 0 24 24"><path d="M7 4h10M9 4v7l-4 4h14l-4-4V4M12 15v6"/></symbol>
+    <symbol id="focus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 1v4m0 14v4M1 12h4m14 0h4"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M2 5q0-1 2-1h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z"/></symbol>
+  </svg>
+  <header>
+    <span class="brand"><svg aria-hidden="true"><use href="#hippo"/></svg>Hoppi</span>
+    <span class="project"><svg class="icon"><use href="#folder"/></svg><strong id="project">Project memory</strong></span>
+    <span id="health" class="health">Connecting</span>
+    <button id="refreshButton" class="iconBtn" title="Refresh memories (R)" aria-label="Refresh"><svg class="icon"><use href="#refresh"/></svg></button>
+    <button id="themeButton" class="iconBtn" title="Switch appearance" aria-label="Switch appearance"><svg class="icon"><use href="#theme"/></svg></button>
+  </header>
+  <main>
+    <div id="warning" role="alert" hidden></div>
+    <aside id="index" aria-label="Memory index">
+      <div class="tools">
+        <div class="heading"><h2>Memories</h2><output id="count"></output></div>
+        <label class="search"><svg class="icon"><use href="#magnifier"/></svg>
+          <input id="query" type="search" placeholder="Find notes or #tags" aria-label="Search notes and tags" autocomplete="off" spellcheck="false">
+          <kbd>/</kbd>
+        </label>
+        <div class="filter" role="group" aria-label="Filter memories">
+          <button data-filter="all" aria-pressed="true">All</button>
+          <button data-filter="pinned" aria-pressed="false">Pinned</button>
+          <button data-filter="recalled" aria-pressed="false" title="What was used for the last recall in this OPPi session">Last recall</button>
+        </div>
+      </div>
+      <div id="list" aria-label="Notes"></div>
+      <div id="indexHint"><kbd>↑</kbd><kbd>↓</kbd> Browse <span></span><kbd>Esc</kbd> Clear</div>
+    </aside>
+    <section id="map" aria-label="Hindsight map">
+      <div class="mapTitle">
+        <div><h1>Memory map</h1><p id="subtitle">Loading this project…</p></div>
+        <div class="cameraControls">
+          <div class="dimensions" role="group" aria-label="Map view">
+            <button id="mode3d" title="Drag to orbit in three dimensions" aria-pressed="true">3D</button>
+            <button id="mode2d" title="Flat map" aria-pressed="false">2D</button>
+          </div>
+          <button id="spin" class="iconBtn" aria-pressed="false" aria-label="Rotate automatically" title="Rotate automatically"><svg class="icon"><use href="#play"/></svg></button>
+          <button id="focusButton" class="iconBtn" aria-pressed="false" aria-label="Focus" title="Isolate the selected note and its neighbors (F)"><svg class="icon"><use href="#focus"/></svg><span>Focus</span></button>
+          <button id="expandMap" class="iconBtn" title="Expand map (M)" aria-label="Expand map" aria-keyshortcuts="M" aria-expanded="false" disabled><svg class="icon"><use href="#grow"/></svg></button>
+        </div>
+      </div>
+      <div id="stage">
+        <svg id="network" role="img" aria-label="Related notes. Select notes from the list or on the map. In 3D drag to orbit, hold Shift and drag to pan, or use left and right arrows to rotate.">
+          <defs>
+            <radialGradient id="glass" cx="31%" cy="24%" r="80%">
+              <stop offset="0" stop-color="#fff" stop-opacity=".85"/>
+              <stop offset=".18" stop-color="#fff" stop-opacity=".29"/>
+              <stop offset=".52" stop-color="#fff" stop-opacity=".015"/>
+              <stop offset=".86" stop-color="#001020" stop-opacity=".30"/>
+              <stop offset="1" stop-color="#001420" stop-opacity=".52"/>
+            </radialGradient>
+            <radialGradient id="halo">
+              <stop stop-color="var(--cyan)" stop-opacity=".25"/>
+              <stop offset="1" stop-color="var(--cyan)" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+          <g id="scene"></g>
+        </svg>
+        <button id="orient" title="Reset the view (0)" aria-label="Reset camera">
+          <svg id="axes" viewBox="-25 -25 50 50" aria-hidden="true">
+            <g stroke="var(--pink)"><line/><circle/></g>
+            <g stroke="var(--green)"><line/><circle/></g>
+            <g stroke="var(--cyan)"><line/><circle/></g>
+            <circle r="2" fill="var(--muted)"/>
+          </svg>
+        </button>
+        <div id="empty" hidden><svg><use href="#hippo"/></svg><h2></h2><p></p><button id="emptyAction"></button></div>
+      </div>
+      <div id="gestures">
+        <span class="spaceHint">Drag to orbit</span>
+        <span class="spaceHint wideHint">Shift + drag to pan</span>
+        <span class="flatHint">Drag to pan</span>
+        <span>Scroll to zoom</span>
+        <span class="wideHint"><kbd>0</kbd> Reset</span>
+        <span class="roomHint wideHint"><kbd>↑↓</kbd> Browse</span>
+        <span class="roomHint"><kbd>Esc</kbd> Return</span>
+      </div>
+      <div class="mapFoot">
+        <div id="legend" aria-label="Filter connections"></div>
+        <div id="zoom">
+          <button id="zoomOut" aria-label="Zoom out">−</button>
+          <button id="resetZoom" aria-label="Fit graph"><svg class="icon"><use href="#expand"/></svg></button>
+          <button id="zoomIn" aria-label="Zoom in">+</button>
+        </div>
+      </div>
+    </section>
+    <aside id="detail" aria-label="Selected memory"></aside>
+  </main>
+  <button id="quickNote" title="Read the selected note">
+    <strong id="quickKind"></strong>
+    <span id="quickText" aria-live="polite"></span>
+    <span class="openQuick">Full note <svg class="icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></span>
+  </button>
+  <footer>
+    <span id="bank"></span>
+    <span id="footnote">Read-only · Make changes in OPPi</span>
+    <span id="time"></span>
+  </footer>
+  <dialog id="sourceReader" aria-labelledby="sourceTitle">
+    <div class="readerTop">
+      <div>
+        <h2 id="sourceTitle">Saved note</h2>
+        <p id="sourceInfo" role="status">Reading from Hindsight…</p>
+      </div>
+      <button id="closeSource" class="iconBtn" autofocus>Close</button>
+    </div>
+    <div id="sourceText" tabindex="0"></div>
+    <div class="readerFoot">
+      <button id="jumpSource" hidden>Show passage</button>
+      <button id="copySource" hidden>Copy full note</button>
+      <span id="readerStatus" role="status"></span>
+    </div>
+  </dialog>
+  <output id="toast" aria-live="polite"></output>
+</body>
+</html>

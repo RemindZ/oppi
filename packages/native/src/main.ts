@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { cargoTargets, nativeManifestIssue, nativeShellArgs, shellSmokeError } from "@oppiai/cli/native-shell.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -10,7 +11,7 @@ const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const PACKAGE_NAME = "@oppiai/native";
-const FALLBACK_PACKAGE_VERSION = "0.2.11";
+const FALLBACK_PACKAGE_VERSION = "1.0.0-rc.8";
 const LEGACY_CLI_PACKAGE_NAME = "@oppiai/cli";
 const LEGACY_CLI_BIN = "oppi";
 const NATIVE_BINS = ["oppi-native", "oppi-rs"] as const;
@@ -54,16 +55,63 @@ type ResolveOptions = {
   includeCargoTarget?: boolean;
 };
 
+export type NativePackageFileEntry = string | { path?: string };
+
+export type NativePackageFileVerification = {
+  ok: boolean;
+  platform: string;
+  arch: string;
+  requiredFiles: string[];
+  missingFiles: string[];
+  files: string[];
+  diagnostics: string[];
+};
+
 type ParsedCommand =
   | { type: "help" }
   | { type: "version"; json: boolean }
   | { type: "doctor"; json: boolean }
   | { type: "smoke"; json: boolean; mock: boolean; shellArgs: string[] }
   | { type: "server"; args: string[] }
+  | { type: "managed"; args: string[] }
   | { type: "shell"; args: string[] };
 
 function packageRootFromDist(): string {
   return resolve(__dirname, "..");
+}
+
+function resolveManagedCliEntrypoint(
+  env: Env = process.env,
+  cwd = process.cwd(),
+  packageRoot = packageRootFromDist(),
+): { path?: string; diagnostic?: string } {
+  const override = env.OPPI_CLI_BIN?.trim();
+  if (override) {
+    const candidate = resolvePath(override, cwd);
+    return existsSync(candidate)
+      ? { path: candidate }
+      : {
+        diagnostic:
+          `OPPi native management command requires @oppiai/cli. OPPI_CLI_BIN points to a missing entrypoint: ${candidate}`,
+      };
+  }
+
+  const candidates: string[] = [];
+  try {
+    candidates.push(join(dirname(require.resolve("@oppiai/cli/package.json")), "dist", "main.js"));
+  } catch {
+    // Fall through to monorepo sibling candidates.
+  }
+  candidates.push(resolve(packageRoot, "..", "cli", "dist", "main.js"));
+  candidates.push(resolve(packageRoot, "..", "..", "packages", "cli", "dist", "main.js"));
+
+  const found = candidates.find((candidate) => existsSync(candidate));
+  return found
+    ? { path: found }
+    : {
+      diagnostic:
+        `OPPi native management command requires @oppiai/cli. Build or install @oppiai/cli, or set OPPI_CLI_BIN to packages/cli/dist/main.js. Tried: ${candidates.join(", ")}`,
+    };
 }
 
 function readPackageVersion(packageRoot = packageRootFromDist()): string {
@@ -94,6 +142,55 @@ function platformKey(platform = process.platform, arch = process.arch): string {
   return `${platform}-${arch}`;
 }
 
+function normalizeNativePackageFilePath(value: string): string {
+  let normalized = value.replaceAll("\\", "/").replace(/^\.\/+/, "");
+  if (normalized.startsWith("package/")) normalized = normalized.slice("package/".length);
+  return normalized.replace(/^\/+/, "");
+}
+
+export function expectedNativePackageFiles(options: { platform?: string; arch?: string } = {}): string[] {
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const key = platformKey(platform, arch);
+  return [
+    "package.json",
+    "README.md",
+    "dist/main.js",
+    "dist/main.d.ts",
+    `bin/${key}/manifest.json`,
+    `bin/${key}/THIRD-PARTY-NOTICES.txt`,
+    `bin/${key}/${executableName("oppi-server", platform)}`,
+    `bin/${key}/${executableName("oppi-shell", platform)}`,
+  ];
+}
+
+export function verifyNativePackageFileList(
+  entries: NativePackageFileEntry[],
+  options: { platform?: string; arch?: string } = {},
+): NativePackageFileVerification {
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const files = entries
+    .map((entry) => typeof entry === "string" ? entry : entry.path ?? "")
+    .filter((path) => path.trim().length > 0)
+    .map(normalizeNativePackageFilePath)
+    .sort();
+  const present = new Set(files);
+  const requiredFiles = expectedNativePackageFiles({ platform, arch });
+  const missingFiles = requiredFiles.filter((path) => !present.has(path));
+  return {
+    ok: missingFiles.length === 0,
+    platform,
+    arch,
+    requiredFiles,
+    missingFiles,
+    files,
+    diagnostics: missingFiles.length === 0
+      ? [`native package file list includes required ${platformKey(platform, arch)} artifacts`]
+      : [`missing required native package files for ${platformKey(platform, arch)}: ${missingFiles.join(", ")}`],
+  };
+}
+
 function optionalPlatformPackageName(platform = process.platform, arch = process.arch): string {
   return `@oppiai/native-${platform}-${arch}`;
 }
@@ -104,17 +201,6 @@ function optionalPlatformPackageRoot(platform: string, arch: string): string | u
   } catch {
     return undefined;
   }
-}
-
-function cargoTargetCandidates(name: NativeBinaryName, cwd: string, packageRoot: string, platform: string): string[] {
-  const exe = executableName(name, platform);
-  const repoRootFromPackage = resolve(packageRoot, "..", "..");
-  return [
-    resolve(cwd, "target", "release", exe),
-    resolve(cwd, "target", "debug", exe),
-    resolve(repoRootFromPackage, "target", "release", exe),
-    resolve(repoRootFromPackage, "target", "debug", exe),
-  ];
 }
 
 export function resolveNativeBinary(name: NativeBinaryName, options: ResolveOptions = {}): NativeBinaryResolution {
@@ -148,6 +234,10 @@ export function resolveNativeBinary(name: NativeBinaryName, options: ResolveOpti
   const binDir = env.OPPI_NATIVE_BIN_DIR?.trim();
   if (binDir) add(join(resolvePath(binDir, cwd), exe), "bin-dir");
 
+  if (options.includeCargoTarget ?? true) {
+    for (const candidate of cargoTargets(packageRoot, exe)) add(candidate, "cargo-target");
+  }
+
   for (const dir of [join(packageRoot, "bin", key), join(packageRoot, "prebuilds", key)]) {
     add(join(dir, exe), "bundled");
   }
@@ -159,13 +249,13 @@ export function resolveNativeBinary(name: NativeBinaryName, options: ResolveOpti
     }
   }
 
-  if (options.includeCargoTarget ?? true) {
-    for (const candidate of cargoTargetCandidates(name, cwd, packageRoot, platform)) add(candidate, "cargo-target");
-  }
-
   const uniqueCandidates = candidates.filter((candidate, index) => candidates.findIndex((other) => other.path === candidate.path) === index);
   const found = uniqueCandidates.find((candidate) => existsSync(candidate.path));
   if (found) {
+    if (found.source === "bundled") {
+      const diagnostic = nativeManifestIssue(dirname(found.path), readPackageVersion(packageRoot), platform, arch);
+      if (diagnostic) return { name, available: false, diagnostic, candidatePaths: [found.path] };
+    }
     return {
       name,
       available: true,
@@ -209,7 +299,7 @@ export function getNativePackageStatus(options: ResolveOptions = {}): NativePack
     ...binaries,
     installExamples: [
       "npm install -g @oppiai/cli      # stable legacy Pi-backed `oppi`",
-      "npm install -g @oppiai/native   # Rust-first preview `oppi-native`",
+      "npm install -g @oppiai/native   # Rust terminal `oppi-native`",
     ],
   };
 }
@@ -234,7 +324,7 @@ function printDoctor(status: NativePackageStatus, json: boolean): void {
     printJson(status);
     return;
   }
-  console.log("OPPi native package preview");
+  console.log("OPPi native");
   console.log(`package: ${status.packageName}@${status.packageVersion}`);
   console.log(`bins: ${status.bins.join(", ")} (legacy ${status.legacyCli.packageName} keeps \`${status.legacyCli.bin}\`)`);
   console.log(`platform: ${status.platform}-${status.arch}`);
@@ -253,6 +343,7 @@ function nativeShellEnv(env: Env = process.env): Env {
   return {
     ...env,
     OPPI_EXPERIMENTAL_RUNTIME: "1",
+    OPPI_NATIVE_LAUNCHER: "1",
     OPPI_AGENT_DIR: agentDir,
     PI_CODING_AGENT_DIR: agentDir,
   };
@@ -261,16 +352,6 @@ function nativeShellEnv(env: Env = process.env): Env {
 export function resolveAgentDir(input?: string, env: Env = process.env): string {
   const raw = input?.trim() || env.OPPI_AGENT_DIR?.trim() || env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".oppi", "agent");
   return resolvePath(raw, process.cwd());
-}
-
-function hasOption(args: string[], name: string): boolean {
-  return args.some((arg) => arg === name || arg.startsWith(`${name}=`));
-}
-
-function withShellDefaults(args: string[], serverBin: string): string[] {
-  const next = [...args];
-  if (!hasOption(next, "--server")) next.unshift("--server", serverBin);
-  return next;
 }
 
 function windowsCmdShim(command: string, args: string[]): { command: string; args: string[] } {
@@ -289,6 +370,21 @@ function parseBooleanFlag(args: string[], name: string): boolean {
   return args.includes(name);
 }
 
+const MANAGED_CLI_COMMANDS = new Set([
+  "update",
+  "mem",
+  "natives",
+  "native",
+  "sandbox",
+  "resume",
+  "runtime-loop",
+  "runtime",
+  "runtime-worker",
+  "worker",
+  "plugin",
+  "marketplace",
+]);
+
 export function parseNativeArgs(argv: string[]): ParsedCommand {
   const [first, ...rest] = argv;
   if (!first || first === "shell" || first === "run" || first === "tui") return { type: "shell", args: first ? rest : [] };
@@ -297,11 +393,12 @@ export function parseNativeArgs(argv: string[]): ParsedCommand {
   if (first === "doctor" || first === "status") return { type: "doctor", json: parseBooleanFlag(rest, "--json") };
   if (first === "smoke") {
     const json = parseBooleanFlag(rest, "--json");
-    const mock = !rest.includes("--live");
+    const mock = rest.includes("--mock");
     const shellArgs = rest.filter((arg) => !["--json", "--mock", "--live"].includes(arg));
     return { type: "smoke", json, mock, shellArgs };
   }
   if (first === "server") return { type: "server", args: rest.length > 0 ? rest : ["--stdio"] };
+  if (MANAGED_CLI_COMMANDS.has(first)) return { type: "managed", args: argv };
   return { type: "shell", args: argv };
 }
 
@@ -310,19 +407,33 @@ function versionPayload(): { packageName: typeof PACKAGE_NAME; version: string; 
 }
 
 function printHelp(): void {
-  console.log(`OPPi native — Rust/Ratatui UI launcher
+  console.log(`OPPi native — terminal coding assistant
 
 Usage:
-  oppi-native [oppi-shell options] [prompt]
+  oppi-native [oppi-shell options] [prompt]   # uses your configured provider
   oppi-native shell [oppi-shell options]
   oppi-native server [--stdio]
   oppi-native doctor [--json]
-  oppi-native smoke --mock [--json]
+  oppi-native smoke --mock [--json]        # offline check\n  oppi-native smoke --live [--json]        # uses your model account
+  oppi-native resume [thread-id] [shell options] [prompt]
+  oppi-native plugin list|add|install|enable|disable|remove|materialize|doctor [--json]
+  oppi-native marketplace list|add|remove [--json]
+  oppi-native mem status|setup|dashboard|open [--json]
+  oppi-native mem install [--yes] [--json]
+  oppi-native mem update [1.3.x] [--yes] [--json]
+  oppi-native mem rollback [--yes] [--json]
+  oppi-native sandbox status|setup-windows [--yes|--dry-run] [--json]
+  oppi-native runtime-worker smoke [--json]
+  oppi-native runtime-loop smoke [--json]
   oppi-native --version
 
 Side-by-side install:
   npm install -g @oppiai/cli      # legacy Pi-backed package; owns \`oppi\`
   npm install -g @oppiai/native   # Rust/Ratatui native UI; owns \`oppi-native\` and \`oppi-rs\`
+
+Management bridge:
+  Known management commands delegate to @oppiai/cli so they keep the stable OPPi stores and safety checks.
+  Set OPPI_CLI_BIN=/path/to/packages/cli/dist/main.js to override the bridge during development.
 
 Binary overrides:
   OPPI_NATIVE_SHELL_BIN=/path/to/oppi-shell
@@ -336,7 +447,7 @@ async function runShell(command: Extract<ParsedCommand, { type: "shell" }>, stat
     console.error(missingBinaryMessage(status));
     return 1;
   }
-  const target = windowsCmdShim(status.shell.path, withShellDefaults(command.args, status.server.path));
+  const target = windowsCmdShim(status.shell.path, nativeShellArgs(command.args, status.server.path));
   const child = spawn(target.command, target.args, {
     stdio: "inherit",
     env: nativeShellEnv(env),
@@ -372,6 +483,35 @@ async function runServer(command: Extract<ParsedCommand, { type: "server" }>, st
   });
 }
 
+async function runManagedCli(command: Extract<ParsedCommand, { type: "managed" }>, env: Env, cwd: string): Promise<number> {
+  const resolved = resolveManagedCliEntrypoint(env, cwd);
+  if (!resolved.path) {
+    console.error(resolved.diagnostic ?? "OPPi native management command requires @oppiai/cli.");
+    return 1;
+  }
+  const { shell, server } = resolveNativeBinaries({ env, cwd });
+  const child = spawn(process.execPath, [resolved.path, ...command.args], {
+    stdio: "inherit",
+    cwd,
+    env: {
+      ...env,
+      ...(shell.path && { OPPI_SHELL_BIN: shell.path }),
+      ...(server.path && { OPPI_SERVER_BIN: server.path }),
+      OPPI_NATIVE_LAUNCHER: "1",
+    },
+  });
+  return new Promise((resolveExit) => {
+    child.on("error", (error: Error) => {
+      console.error(`OPPi failed to start @oppiai/cli bridge: ${error.message}`);
+      resolveExit(1);
+    });
+    child.on("exit", (code: number | null, signal: string | null) => {
+      if (signal) resolveExit(signal === "SIGINT" ? 130 : signal === "SIGTERM" ? 143 : 1);
+      else resolveExit(code ?? 0);
+    });
+  });
+}
+
 function runSmoke(command: Extract<ParsedCommand, { type: "smoke" }>, status: NativePackageStatus, env: Env): number {
   const started = Date.now();
   if (!status.ok || !status.shell.path || !status.server.path) {
@@ -381,13 +521,11 @@ function runSmoke(command: Extract<ParsedCommand, { type: "smoke" }>, status: Na
     return 1;
   }
   const args = [
-    ...(command.mock ? ["--mock"] : []),
+    ...nativeShellArgs([...(command.mock ? ["--mock"] : []), ...command.shellArgs], status.server.path),
     "--json",
-    "--server",
-    status.server.path,
-    ...command.shellArgs,
     "OPPi native package smoke: reply ok.",
   ];
+  const smokeMode = command.mock ? "mock" : "live";
   const target = windowsCmdShim(status.shell.path, args);
   const result = spawnSync(target.command, target.args, {
     encoding: "utf8",
@@ -398,7 +536,8 @@ function runSmoke(command: Extract<ParsedCommand, { type: "smoke" }>, status: Na
   });
   const stdout = redactText(String(result.stdout ?? ""));
   const stderr = redactText(String(result.stderr ?? ""));
-  const ok = !result.error && result.status === 0;
+  const failure = shellSmokeError(String(result.stdout ?? ""));
+  const ok = !result.error && result.status === 0 && !failure;
   const payload = {
     ok,
     packageName: PACKAGE_NAME,
@@ -407,7 +546,7 @@ function runSmoke(command: Extract<ParsedCommand, { type: "smoke" }>, status: Na
     exitCode: result.status,
     durationMs: Date.now() - started,
     stdoutLineCount: stdout.split(/\r?\n/).filter(Boolean).length,
-    diagnostics: [ok ? "oppi-native mock smoke completed" : result.error?.message || stderr.trim() || `oppi-shell exited ${result.status ?? "without a code"}`],
+    diagnostics: [ok ? `oppi-native ${smokeMode} smoke completed` : result.error?.message || stderr.trim() || failure || `oppi-shell exited ${result.status ?? "without a code"}`],
     stderr: stderr.trim() || undefined,
   };
   if (command.json) printJson(payload);
@@ -433,6 +572,7 @@ export async function run(argv = process.argv.slice(2), env: Env = process.env, 
     else console.log(`${PACKAGE_NAME}@${readPackageVersion()} (${NATIVE_BINS.join(", ")}; legacy ${LEGACY_CLI_BIN} preserved)`);
     return 0;
   }
+  if (command.type === "managed") return runManagedCli(command, env, cwd);
 
   const status = getNativePackageStatus({ env, cwd });
   if (command.type === "doctor") {

@@ -1,0 +1,1 @@
+The user approved the proposal below. Implement that scope, including the latest revisions. Check the current files before editing, respect all permissions and confirm the result with appropriate tests. Approval of a plan grants no extra access or external actions.

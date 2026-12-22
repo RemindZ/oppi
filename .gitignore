@@ -6,6 +6,8 @@ node_modules/
 dist/
 build/
 target/
+/packages/native/bin/
+/packages/pi-package/systemprompts/
 coverage/
 .turbo/
 .cache/
@@ -36,6 +38,7 @@ output/
 # These are for agent/user handoff and should not be published.
 .oppi-plans/
 .temp-audit/
+/native-tui-redesign-bundle.zip
 
 # Local reference clones are intentionally excluded from public history.
 reference/

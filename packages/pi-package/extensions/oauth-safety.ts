@@ -1,4 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { getModels } from "@mariozechner/pi-ai";
 import {
   antigravityOAuthProvider,
   geminiCliOAuthProvider,
@@ -9,7 +12,7 @@ import {
   type OAuthProviderInterface,
   type OAuthPrompt,
 } from "@mariozechner/pi-ai/oauth";
-import { AuthStorage, type ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import { AuthStorage, getAgentDir, type ExtensionAPI } from "@mariozechner/pi-coding-agent";
 
 const DISABLED_OAUTH_PROVIDERS = new Set(["anthropic"]);
 const AUTH_STORAGE_PATCHED_KEY = Symbol.for("oppi.oauthSafety.authStoragePatched");
@@ -121,9 +124,46 @@ function installAuthStoragePolicyPatch(): void {
 
   proto.login = async function loginWithOppiPolicy(this: AuthStorage, providerId: string, callbacks: OAuthLoginCallbacks) {
     if (DISABLED_OAUTH_PROVIDERS.has(providerId)) {
-      throw new Error("Native Anthropic subscription sign-in is disabled in OPPi. Use an Anthropic API key, or OPPi's throughput bridge once it is available in a later stage.");
+      throw new Error("Native Anthropic subscription sign-in is routed through OPPi's Meridian bridge. Use /meridian install then /meridian start, or use an Anthropic API key while native /login parity is being ported.");
     }
     return originalLogin.call(this, providerId, callbacks);
+  };
+}
+
+// Pi 0.70 ships only older Codex entries. Provider registration replaces the full list.
+function subscriptionModels(provider: string) {
+  if (provider !== "openai-codex" && provider !== "github-copilot") return;
+  const builtins = getModels(provider);
+  if (builtins.some(model => model.id === "gpt-6.2-sol")) return;
+  const path = join(getAgentDir(), "models.json");
+  try {
+    if (existsSync(path) && JSON.parse(readFileSync(path, "utf8"))?.providers?.[provider]) return;
+  } catch {
+    return; // Let Pi report invalid configuration.
+  }
+
+  const models = [
+      { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", contextWindow: 500000 },
+      { id: "gpt-6-luna", name: "GPT-6 Luna", contextWindow: 272000 },
+      { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", contextWindow: 272000 },
+      { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", contextWindow: 272000 },
+  ];
+  if (provider === "github-copilot") {
+    const template = builtins.find(model => model.api === "openai-responses");
+    if (!template) return;
+    return {
+      baseUrl: template.baseUrl,
+      models: [...builtins, ...models.filter(m => !builtins.some(b => b.id === m.id))
+        .map(model => ({ ...template, ...model }))],
+    };
+  }
+  return {
+    api: "openai-codex-responses" as const,
+    baseUrl: "https://chatgpt.com/backend-api",
+    models: models.map(model => ({
+      ...model, reasoning: true, input: ["text", "image"] as ("text" | "image")[], maxTokens: 128000,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    })),
   };
 }
 
@@ -133,6 +173,9 @@ export default function oauthSafety(pi: ExtensionAPI) {
   for (const provider of WRAPPED_PROVIDERS) {
     // registerProvider's public type omits usesCallbackServer, but the OAuth
     // selector consumes it at runtime. Preserve it for callback-server providers.
-    pi.registerProvider(provider.id, { oauth: wrapProvider(provider) as any });
+    pi.registerProvider(provider.id, {
+      ...subscriptionModels(provider.id),
+      oauth: wrapProvider(provider) as any,
+    });
   }
 }

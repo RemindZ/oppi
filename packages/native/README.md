@@ -1,13 +1,8 @@
 # @oppiai/native
 
-Rust-first OPPi native UI package. It installs side-by-side with the legacy Pi-backed package:
+The `oppi-native` and `oppi-rs` commands launch OPPi’s Rust terminal and local server. The separate `@oppiai/cli` package owns the Pi-based `oppi` command.
 
-```bash
-npm install -g @oppiai/cli      # legacy package; installs `oppi`
-npm install -g @oppiai/native   # Rust/Ratatui native UI; installs `oppi-native` and `oppi-rs`
-```
-
-`@oppiai/native` intentionally does **not** claim the `oppi` binary in side-by-side installs. The startup script and native package now treat Rust/Ratatui as the proper native UI path; package ownership of the bare `oppi` bin remains a separate publish/handoff decision.
+[Download the portable Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.0.0-rc.8/OPPi-1.0.0-rc.8-win32-x64.zip) for the native app without Node.js. The [release page](https://github.com/RemindZ/oppi/releases/tag/v1.0.0-rc.8) also has npm archives and checksums. See the [installation guide](https://github.com/RemindZ/oppi/blob/v1.0.0-rc.8/docs/cli-reference.md) to try the packages in a separate directory.
 
 ## Commands
 
@@ -17,15 +12,33 @@ oppi-native doctor --json
 oppi-native smoke --mock --json
 oppi-native                 # launches the Ratatui native UI
 oppi-native --mock          # launches the Ratatui native UI with the mock provider
-oppi-native --no-tui --mock # line-mode fallback for pipes/debugging
+oppi-native resume          # list sessions in this project
+oppi-native resume thread-1 --mock "Continue the example"
+oppi-native --line --mock # line-mode fallback for pipes/debugging
 oppi-native server --stdio  # runs the bundled server over stdio
 ```
 
 `oppi-rs` is an alias for `oppi-native`.
 
+Run `/setup` to review account, model, permissions and appearance. Use `/settings` to search preferences, `/memory` to adjust project memory, F1 to search help, and Alt+K to toggle shortcuts. The status bar shows model, effort and speed. Use `/fast` to compare plan usage and credits before switching. On Astra 6.3 or Sol 6.2, a 1% task on Standard normally uses about 2% on Fast. `/fast status` shows the [published rate](https://learn.chatgpt.com/docs/pricing#speed-multipliers) and any applicable Business offer. `--effort auto --no-fast` selects recommended effort and standard speed for one launch.
+
+## Management bridge commands
+
+`oppi-native` owns Rust shell/server launch directly, and delegates existing management commands to `@oppiai/cli` so native-only users do not accidentally send management words to the model:
+
+```bash
+oppi-native plugin list --json
+oppi-native marketplace list --json
+oppi-native mem status
+oppi-native sandbox status --json
+oppi-native runtime-worker smoke --json
+```
+
+The bridge uses the same plugin and marketplace stores as the Pi CLI. Enabled local or materialized plugins can supply skills, templates and themes. `oppi-native plugin materialize <name> --yes` copies a trusted local package. Executable native plugins require a `jsonRpcSubprocess` manifest and explicit project trust in `.oppi/plugin-runners.json`. Pi extensions run only through Pi.
+
 ## Binary resolution
 
-Normal npm installs should not require users to build Rust locally. Published tarballs include platform binaries under:
+The launcher verifies the bundled manifest against its own version and platform. Both executables must be present in the package.
 
 ```text
 bin/<platform>-<arch>/oppi-shell[.exe]
@@ -47,14 +60,24 @@ For local development before packaging binaries:
 .\scripts\rust-dev-startup.ps1 --no-build   # reuse existing builds, then open the Ratatui native UI
 ```
 
-The dev startup script is intentionally only the proper Ratatui native UI launcher. The legacy Pi-powered UI remains available by running `packages/cli/dist/main.js` directly, but the Rust/Ratatui path is now the native daily-driver target.
+For the Pi UI, pass `--pi-ui` to the startup script or run `node packages/cli/dist/main.js`.
 
 Provider auth:
 
-- `/login subscription codex` opens browser OAuth for ChatGPT/Codex, stores tokens in the protected OPPi/Pi `auth.json`, and configures the native `openai-codex` provider without printing raw tokens.
+- `/login subscription codex` uses your saved ChatGPT/Codex login or opens a browser when it needs renewing. Use `/login subscription codex --force` to sign in again. Escape cancels a pending sign-in in the terminal.
 - `/login api openai env <ENV>` configures an OpenAI-compatible API provider by env-reference only.
-- `/login subscription copilot [--enterprise <domain>]` uses Pi's GitHub device-code OAuth flow, stores tokens in the protected auth store, and configures the native `github-copilot` provider.
+- Choose **GitHub Copilot** in setup or use `/login github-copilot` and enter the device code on GitHub. Use `/model` to choose a model. If ChatGPT is also signed in, launch with `--provider github-copilot`. The longer form `/login subscription copilot [--force] [--enterprise <domain>]` supports renewing sign-in and GitHub Enterprise hosts.
 - `/login subscription claude` uses the explicit Meridian bridge flow over Claude Code SDK auth; installs/starts are never hidden, and `/login subscription claude login` is the explicit `claude login` step when needed.
+
+Fresh interactive starts play a three-second logo. Begin typing or press Esc to skip it. Try `/startup replay`, `/startup animation off` or `OPPI_NO_ANIMATION=1`.
+
+### Project memory
+
+Use `/memory setup` to check Hindsight and `/memory connect` to enable recall. `/memory start` previews optional local setup with Docker. `/memory remember <text>` saves an explicit note. `/memory map` opens the 3D view in the native terminal. `/memory dashboard` opens Hoppi in a browser. Drag to rotate or press M to expand. Use `/memory update` to preview an update for a managed Docker install. Existing data stays on a separate volume. Review `/memory rollback` to return to the saved notes and version. Add `--yes` to confirm either operation.
+
+- `OPPI_MEMORY_BACKEND=auto`, `hindsight` or unset selects Hindsight. There is no implicit fallback. Choose `node` or `embedded` explicitly to access older stores.
+- The API base defaults to `http://127.0.0.1:8888`. For an existing service set `OPPI_HINDSIGHT_URL` and, if needed, `OPPI_HINDSIGHT_API_KEY` before launch. Use HTTPS for remote services.
+- When connected, related recall sends queries to that service. Saved matches can reach your model. New turn excerpts are saved only with capture enabled. Old records stay in place.
 
 Manual equivalent:
 
@@ -65,10 +88,12 @@ node packages/native/dist/main.js doctor
 node packages/native/dist/main.js smoke --mock --json
 ```
 
-For publish/pack preparation, `pnpm --filter @oppiai/native build:binaries` builds release binaries and copies them into the package `bin/` directory. The package has no `postinstall` compile step.
+To check a development build before packaging, run these commands at the repository root.
 
-## Relationship to other packages
+```bash
+pnpm --filter @oppiai/native build:binaries
+pnpm --filter @oppiai/native verify:pack
+pnpm --dir packages/native pack
+```
 
-- `@oppiai/cli` remains the stable Pi-backed `oppi` package.
-- `@oppiai/native` is the Rust-first preview launcher.
-- `@oppiai/natives` is a separate optional Node-loadable native-helper/probe package, not the end-user Rust shell launcher.
+`verify:pack` checks the executable versions, platform manifest, third-party notices and npm package contents. On Windows, `build:binaries` remaps local Rust source paths. Package verification rejects executables that still contain the build user’s profile directory. The optional helper package `@oppiai/natives` provides separate module probes and benchmarks.

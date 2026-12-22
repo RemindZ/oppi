@@ -12,11 +12,13 @@ on:
       - "packages/cli/**"
       - "packages/native/**"
       - "packages/natives/**"
-      - "packages/pi-package/skills/graphify/**"
-      - "systemprompts/goals/**"
-      - "systemprompts/main/oppi-feature-routing-system-append.md"
-      - "systemprompts/experiments/promptname_a/oppi-feature-routing-system-append.md"
-      - "systemprompts/experiments/promptname_b/oppi-feature-routing-system-append.md"
+      - "packages/pi-package/**"
+      - "scripts/pi-session.test.mjs"
+      - "scripts/package-prompts.mjs"
+      - "systemprompts/**"
+      - "scripts/native-session.test.mjs"
+      - "scripts/hindsight.test.mjs"
+      - "scripts/hoppi-map.test.mjs"
       - "scripts/plan50-*.mjs"
       - ".github/workflows/native-shell.yml"
   pull_request:
@@ -30,11 +32,13 @@ on:
       - "packages/cli/**"
       - "packages/native/**"
       - "packages/natives/**"
-      - "packages/pi-package/skills/graphify/**"
-      - "systemprompts/goals/**"
-      - "systemprompts/main/oppi-feature-routing-system-append.md"
-      - "systemprompts/experiments/promptname_a/oppi-feature-routing-system-append.md"
-      - "systemprompts/experiments/promptname_b/oppi-feature-routing-system-append.md"
+      - "packages/pi-package/**"
+      - "scripts/pi-session.test.mjs"
+      - "scripts/package-prompts.mjs"
+      - "systemprompts/**"
+      - "scripts/native-session.test.mjs"
+      - "scripts/hindsight.test.mjs"
+      - "scripts/hoppi-map.test.mjs"
       - "scripts/plan50-*.mjs"
       - ".github/workflows/native-shell.yml"
   workflow_dispatch:
@@ -77,12 +81,16 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
       - name: Build native shell and server
-        run: cargo build -p oppi-server -p oppi-shell
+        run: cargo build --locked -p oppi-server -p oppi-shell
+      - name: Verify native sessions with a loopback model
+        run: pnpm run test:native-session
+      - name: Verify the Hindsight adapter and private Hoppi dashboard
+        run: pnpm run test:hindsight
       - name: Prepare Plan 50 evidence folder
         shell: bash
         run: mkdir -p plan50-evidence
       - name: Test native Rust workspace
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
       - name: Check Linux Bubblewrap host sandbox
         if: runner.os == 'Linux'
         shell: bash
@@ -99,10 +107,16 @@ jobs:
         run: pnpm --filter @oppiai/cli build
       - name: Test CLI package
         run: pnpm --filter @oppiai/cli test
+      - name: Test Pi extension startup and local provider
+        run: pnpm run test:pi-session
       - name: Test native npm packages
         run: |
           pnpm --filter @oppiai/native test
           pnpm --filter @oppiai/natives test
+      - name: Verify native npm package artifacts
+        run: |
+          pnpm --filter @oppiai/native build:binaries
+          pnpm --filter @oppiai/native verify:pack
       - name: Test Plan 50 audit helpers
         run: pnpm run plan50:test
       - name: Smoke native shell through CLI

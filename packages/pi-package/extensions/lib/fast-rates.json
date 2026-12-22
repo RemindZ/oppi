@@ -1,0 +1,16 @@
+{
+  "source": "https://learn.chatgpt.com/docs/pricing#speed-multipliers",
+  "checkedOn": "2026-12-13",
+  "business": { "through": "31 Dec 2026", "expiresAtMs": 1798761600000 },
+  "creditMultiplier": 2,
+  "included": {
+    "gpt-6.3-astra": 2,
+    "gpt-6.2-astra": 2,
+    "gpt-6.2-sol": 2,
+    "gpt-6.1-sol": 2.5,
+    "gpt-6.1-terra": 2.5,
+    "gpt-6-astra": 2.5,
+    "gpt-6-sol": 2.5,
+    "gpt-6-luna": 2.5
+  }
+}
