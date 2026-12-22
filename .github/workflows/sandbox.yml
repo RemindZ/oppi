@@ -19,11 +19,6 @@ jobs:
   rust-sandbox:
     name: ${{ matrix.os }} sandbox tests
     runs-on: ${{ matrix.os }}
-    env:
-      OPPI_WINDOWS_SANDBOX_USERNAME: ${{ secrets.OPPI_WINDOWS_SANDBOX_USERNAME }}
-      OPPI_WINDOWS_SANDBOX_PASSWORD: ${{ secrets.OPPI_WINDOWS_SANDBOX_PASSWORD }}
-      OPPI_WINDOWS_SANDBOX_DOMAIN: ${{ secrets.OPPI_WINDOWS_SANDBOX_DOMAIN }}
-      OPPI_WINDOWS_SANDBOX_WFP_READY: ${{ secrets.OPPI_WINDOWS_SANDBOX_WFP_READY }}
     strategy:
       fail-fast: false
       matrix:
@@ -51,6 +46,16 @@ jobs:
           cargo test -p oppi-sandbox windows_restricted_token_adapter_is_detected_and_runs_under_job_object -- --nocapture
           cargo test -p oppi-sandbox windows_junction_escape_is_rejected_by_existing_prefix_canonicalization -- --nocapture
       - name: Run configured Windows WFP/restricted-token host smoke test
-        if: runner.os == 'Windows' && env.OPPI_WINDOWS_SANDBOX_USERNAME != '' && env.OPPI_WINDOWS_SANDBOX_PASSWORD != ''
+        if: runner.os == 'Windows'
         shell: pwsh
-        run: cargo test -p oppi-sandbox host_windows_restricted_token_wfp_smoke_runs_with_configured_sandbox_account -- --ignored --nocapture
+        env:
+          OPPI_WINDOWS_SANDBOX_USERNAME: ${{ secrets.OPPI_WINDOWS_SANDBOX_USERNAME }}
+          OPPI_WINDOWS_SANDBOX_PASSWORD: ${{ secrets.OPPI_WINDOWS_SANDBOX_PASSWORD }}
+          OPPI_WINDOWS_SANDBOX_DOMAIN: ${{ secrets.OPPI_WINDOWS_SANDBOX_DOMAIN }}
+          OPPI_WINDOWS_SANDBOX_WFP_READY: ${{ secrets.OPPI_WINDOWS_SANDBOX_WFP_READY }}
+        run: |
+          if ($env:OPPI_WINDOWS_SANDBOX_USERNAME -and $env:OPPI_WINDOWS_SANDBOX_PASSWORD -and $env:OPPI_WINDOWS_SANDBOX_WFP_READY -eq '1') {
+            cargo test -p oppi-sandbox host_windows_restricted_token_wfp_smoke_runs_with_configured_sandbox_account -- --ignored --nocapture
+          } else {
+            Write-Output 'Optional WFP integration requires a configured sandbox account and matching filters.'
+          }

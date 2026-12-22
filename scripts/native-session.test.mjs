@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, linkSync, renameSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, linkSync, renameSync, symlinkSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -9,7 +9,7 @@ import test from "node:test";
 const binary = name => resolve("target", "debug", process.platform === "win32" ? name + ".exe" : name);
 
 async function runSession(t, { input, reply, settings = {}, preferences = {}, expectedError, args = [], files = {}, codex = false, copilot = false, catalog, usage, autoModel = false, defaultStore = false, memory = 'auto', hindsight = 'http://127.0.0.1:1', setup, afterPhase } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "oppi-session-"));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "oppi-session-")));
   const agentDir = join(root, "agent");
   mkdirSync(agentDir);
   if (defaultStore) mkdirSync(join(root, ".oppi", "runtime-store"), { recursive: true });

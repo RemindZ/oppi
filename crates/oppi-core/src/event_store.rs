@@ -438,7 +438,7 @@ impl EventStore for FilesystemEventStore {
 #[derive(Debug)]
 pub struct AdvisoryStoreLock {
     path: PathBuf,
-    _file: fs::File,
+    file: fs::File,
 }
 
 impl AdvisoryStoreLock {
@@ -451,7 +451,7 @@ impl AdvisoryStoreLock {
             .truncate(false)
             .open(&path)?;
         match file.try_lock() {
-            Ok(()) => Ok(Self { path, _file: file }),
+            Ok(()) => Ok(Self { path, file }),
             Err(fs::TryLockError::WouldBlock) => Err(EventStoreError::LockAlreadyHeld { path }),
             Err(fs::TryLockError::Error(error)) => Err(EventStoreError::Io(error)),
         }
@@ -459,6 +459,13 @@ impl AdvisoryStoreLock {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+impl Drop for AdvisoryStoreLock {
+    fn drop(&mut self) {
+        // A concurrently spawned child can briefly hold a duplicate descriptor.
+        let _ = self.file.unlock();
     }
 }
 
@@ -643,8 +650,10 @@ mod tests {
             store.acquire_lock().unwrap_err(),
             EventStoreError::LockAlreadyHeld { .. }
         ));
+        let inherited = lock.file.try_clone().unwrap();
         drop(lock);
         assert!(store.acquire_lock().is_ok());
+        drop(inherited);
 
         let _ = fs::remove_dir_all(root);
     }
