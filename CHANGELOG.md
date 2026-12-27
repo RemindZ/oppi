@@ -52,6 +52,7 @@ OPPi follows [Semantic Versioning](https://semver.org/) for its documented comma
 - On Windows, Pi RPC gives older Node.js releases extra time to close pending work after streaming. For the upstream shutdown fix, use [Node.js 24.20](https://nodejs.org/en/blog/release/v24.20.0) or later in the 24.x line, or [26.7](https://nodejs.org/en/blog/release/v26.7.0) or later in the 26.x line.
 - Pi’s `image_gen` keeps the selected billing method after a failed request. Separate image billing uses `OPPI_IMAGE_API_KEY`. Pi’s `shell_exec` also filters provider credentials from its child environment.
 - Credential filters for Hindsight, tool arguments, rendered text and feedback now recognize common Google key formats.
+- Updated the Rust TLS, certificate, JSON and URL libraries to address published security advisories. The terminal now uses Ratatui 0.30.2 and no longer depends on the unmaintained `paste` crate.
 
 ### Windows release
 

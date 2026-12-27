@@ -18,8 +18,8 @@ ring.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 image.workspace = true
-crossterm = "0.28"
-ratatui = "0.29"
+crossterm = "0.29"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
