@@ -14,6 +14,9 @@ type InteractiveModeLike = {
   extensionSelector?: any;
   extensionInput?: any;
   extensionEditor?: any;
+  hideExtensionSelector: () => void;
+  hideExtensionInput: () => void;
+  hideExtensionEditor: () => void;
   renderWidgets: () => void;
   showExtensionCustom: (factory: any, options?: any) => Promise<any>;
 };

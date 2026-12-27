@@ -125,6 +125,8 @@ These screenshots show a sample project using local model fixtures. Select any i
 | `npm i -g @oppiai/native` | `oppi-rs` or `oppi-native` | Rust terminal with package management |
 | `npm i -g @oppiai/cli` | `oppi` | Pi client and extensions, Node.js 22.19 or later |
 
+For [Pi RPC on Windows](docs/cli-reference.md#npm-dependencies), use a current Node.js 24.x or 26.x release with the shutdown fix.
+
 The [GitHub npm archive](#install-with-npm-from-github) puts both native launchers in `$dir\node_modules\.bin`. Native and Pi can share account settings. Each has its own conversation history. Use `--line` for plain text or `--no-ratatui` for the alternate native renderer.
 
 ## Inside the native shell

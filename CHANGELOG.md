@@ -49,7 +49,8 @@ OPPi follows [Semantic Versioning](https://semver.org/) for its documented comma
 - Switching providers clears stale account limits. The footer shows token totals separately from measured quotas and prioritizes a weekly limit on narrow screens.
 - Both OPPi palettes load under Pi’s strict theme validation. Tool and permission states use the active theme’s success, warning and error colors.
 - Pi settings scroll with the selection on smaller terminals and preserve the header-only startup option and maximum thinking level.
-- OPPi gives Windows time to close pending work when a Pi RPC client disconnects immediately after streaming. This avoids a Node.js shutdown crash seen in consecutive turns.
+- On Windows, Pi RPC gives older Node.js releases extra time to close pending work after streaming. For the upstream shutdown fix, use [Node.js 24.20](https://nodejs.org/en/blog/release/v24.20.0) or later in the 24.x line, or [26.7](https://nodejs.org/en/blog/release/v26.7.0) or later in the 26.x line.
+- Pi’s `image_gen` keeps the selected billing method after a failed request. Separate image billing uses `OPPI_IMAGE_API_KEY`. Pi’s `shell_exec` also filters provider credentials from its child environment.
 - Credential filters for Hindsight, tool arguments, rendered text and feedback now recognize common Google key formats.
 
 ### Windows release

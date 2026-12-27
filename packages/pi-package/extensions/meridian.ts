@@ -319,6 +319,11 @@ async function startCommandMeridian(command: string, args: string[], label: stri
   return label;
 }
 
+function stopMeridianProcess(): void {
+  meridianProcess?.kill();
+  meridianProcess = undefined;
+}
+
 async function startMeridian(): Promise<string> {
   if (meridianInstance || meridianProcess) return `Meridian is already managed by this session at ${meridianBaseUrl()}`;
   if (await isReachable()) return `Meridian is already reachable at ${meridianBaseUrl()}`;
@@ -341,8 +346,7 @@ async function startMeridian(): Promise<string> {
     return `Started Meridian at ${meridianBaseUrl()} (${source})`;
   } catch (error) {
     failures.push(`${command}: ${error instanceof Error ? error.message : String(error)}`);
-    meridianProcess?.kill();
-    meridianProcess = undefined;
+    stopMeridianProcess();
   }
 
   if (process.env.OPPI_MERIDIAN_ALLOW_NPX === "1") {
@@ -351,8 +355,7 @@ async function startMeridian(): Promise<string> {
       return `Started Meridian at ${meridianBaseUrl()} (${source})`;
     } catch (error) {
       failures.push(`npx ${MERIDIAN_PACKAGE_NAME}: ${error instanceof Error ? error.message : String(error)}`);
-      meridianProcess?.kill();
-      meridianProcess = undefined;
+      stopMeridianProcess();
     }
   } else {
     failures.push("npx fallback disabled by default; run /meridian install or set OPPI_MERIDIAN_ALLOW_NPX=1 for an explicit one-off fallback");
@@ -368,8 +371,7 @@ async function stopMeridian(): Promise<string> {
     return "Stopped embedded Meridian.";
   }
   if (meridianProcess) {
-    meridianProcess.kill();
-    meridianProcess = undefined;
+    stopMeridianProcess();
     return "Stopped Meridian process started by OPPi.";
   }
   return "Meridian was not started by this OPPi session.";
@@ -423,7 +425,6 @@ export default function meridianExtension(pi: ExtensionAPI) {
   pi.on("session_shutdown", async () => {
     if (meridianInstance) await meridianInstance.close().catch(() => undefined);
     meridianInstance = undefined;
-    meridianProcess?.kill();
-    meridianProcess = undefined;
+    stopMeridianProcess();
   });
 }

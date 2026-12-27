@@ -2,7 +2,7 @@
 
 This package supplies extensions, skills, prompts and themes for Pi. To use the **Rust terminal on Windows x64**, install [@oppiai/native](https://www.npmjs.com/package/@oppiai/native) with `npm install --global @oppiai/native` and run `oppi-native`.
 
-Installing the Pi client includes the matching OPPi extensions. OPPi 1.1 uses Node.js 22.19 or later and the `@earendil-works` Pi packages.
+The Pi client includes the matching OPPi extensions. It requires Node.js 22.19 or later and uses the `@earendil-works` Pi packages. For Pi RPC on Windows, update to the latest 24.x or 26.x release. [Node.js 24.20](https://nodejs.org/en/blog/release/v24.20.0) and [26.7](https://nodejs.org/en/blog/release/v26.7.0) include a fix for a crash when the client disconnects after streaming.
 
 ```bash
 npm install -g @oppiai/cli
@@ -17,6 +17,8 @@ pi --no-extensions -e ./packages/pi-package
 ```
 
 The package registers OPPi defaults, model-facing feature routing guidance, docked UI, `/prompt-variant` A/B prompt selection, `/effort`, `/fast`, `/permissions`, `/review`, `/init`, `/agents`, `/runtime-loop`, `/independent @plan.md`, `/exit`, `/clear`/`/reset`, `todo_write`, `ask_user`, `suggest_next_message`, `shell_exec`/`shell_task`, feedback intake, `image_gen`, `render_mermaid`, themes, terminal setup, configurable usage/footer bars, follow-up chain context, Hindsight memory controls, the Hoppi map and compaction helpers.
+
+The `image_gen` tool uses the selected Codex or OpenAI API connection. Failed calls stop without trying another account. Set `OPPI_IMAGE_API_KEY` for separate image billing. Pair it with `OPPI_IMAGE_API_BASE_URL` to use a custom service.
 
 Use `/fast status` to compare priority and Standard usage on eligible ChatGPT models before switching with `/fast on` or `/fast off`. For Astra 6.3 and Sol 6.2, 1% of a plan limit normally becomes about 2%, or 10 credits become 20. See [OpenAI’s rates and temporary Business offer](https://learn.chatgpt.com/docs/pricing#speed-multipliers).
 

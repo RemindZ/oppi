@@ -150,6 +150,13 @@ async function applyOppiDefaults(cwd: string): Promise<void> {
   applyOppiKeybindingDefaults();
 }
 
+// shortcut: Retire this Windows grace period once supported Node versions include nodejs/node#61999.
+export function needsRpcShutdownDelay(platform: string, version: string): boolean {
+  if (platform !== "win32") return false;
+  const [major, minor] = version.split(".").map(Number);
+  return major === 24 ? minor < 20 : major < 26 || (major === 26 && minor < 7);
+}
+
 export default async function defaultsExtension(pi: ExtensionAPI) {
   await applyOppiDefaults(process.cwd());
 
@@ -157,11 +164,9 @@ export default async function defaultsExtension(pi: ExtensionAPI) {
     await applyOppiDefaults(ctx.cwd);
   });
 
-  // shortcut: Pi calls process.exit on RPC EOF. Allow Windows libuv to drain
-  // after streaming until Node resolves nodejs/node#56645.
-  if (process.platform === "win32") {
+  if (needsRpcShutdownDelay(process.platform, process.versions.node)) {
     pi.on("session_shutdown", async (event, ctx) => {
-      if (event.reason === "quit" && ctx.mode === "rpc") await new Promise(resolve => setTimeout(resolve, 40));
+      if (event.reason === "quit" && ctx.mode === "rpc") await new Promise(resolve => setTimeout(resolve, 200));
     });
   }
 }

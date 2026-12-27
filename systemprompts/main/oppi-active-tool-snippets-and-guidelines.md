@@ -29,9 +29,9 @@ Snippet:
 Guidelines:
 
 - Use image_gen when the user asks to create, generate, draw, render, or edit an image. Do not claim you cannot make images if image_gen is available.
-- For ordinary image requests, call image_gen with a rich prompt and omit backend/model so it can choose the best available backend dynamically.
-- image_gen Image API fallback defaults to gpt-image-2, size auto, quality medium, and png output.
-- If the user explicitly asks for API/model controls or multiple images, use image_gen with backend=image_api and the requested controls; this requires an OpenAI API key.
+- For ordinary image requests, omit backend and model. Keep the active billing method. Never retry a failed image request on a different account.
+- The Image API defaults to gpt-image-2, size auto, quality medium, and png output.
+- Ask before using backend=image_api for additional controls or multiple images. Outside the OpenAI API connection this requires OPPI_IMAGE_API_KEY.
 - gpt-image-2 does not support true transparent backgrounds or input_fidelity. Ask before switching to gpt-image-1.5 for true transparency.
 - When the user asks you to pick a subject yourself, choose a concrete subject and call image_gen rather than asking a follow-up question.
 

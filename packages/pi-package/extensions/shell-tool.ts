@@ -8,7 +8,8 @@ import { appendFile, mkdir, readFile, stat, unlink, writeFile } from "node:fs/pr
 import { dirname, delimiter, join, resolve } from "node:path";
 import { platform, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { shellEnvironment } from "./lib/shell-environment.mjs";
 import { registerBackgroundTask, updateBackgroundTask } from "./background-tasks";
 import { effectiveSandboxConfig, readPermissionConfig } from "./permissions";
 
@@ -72,7 +73,7 @@ type ShellExecDetails = {
 };
 
 type ShellTask = ShellExecDetails & {
-  child?: ChildProcessWithoutNullStreams;
+  child?: ChildProcess;
   cwdPath: string;
   outputPathAbs: string;
   lastOutputBytes: number;
@@ -306,7 +307,7 @@ function killProcessTree(task: ShellTask, signal: NodeJS.Signals = "SIGTERM"): v
   if (!child?.pid) return;
   try {
     if (platform() === "win32") {
-      spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore", windowsHide: true });
+      spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { env: shellEnvironment(), stdio: "ignore", windowsHide: true });
     } else {
       try { process.kill(-child.pid, signal); }
       catch { process.kill(child.pid, signal); }
@@ -366,7 +367,7 @@ function startRustSandboxExec(ctx: ExtensionContext, params: ShellExecInput, run
   };
   const child = spawn(serverBin, ["--stdio"], {
     cwd: ctx.cwd,
-    env: { ...process.env, OPPI_SERVER_AUTH_TOKEN: authToken, OPPI_EXPERIMENTAL_RUNTIME: "1" },
+    env: { ...shellEnvironment(), OPPI_SERVER_AUTH_TOKEN: authToken, OPPI_EXPERIMENTAL_RUNTIME: "1" },
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
@@ -568,10 +569,9 @@ function startShellCommand(ctx: ExtensionContext, params: ShellExecInput, choice
     cwd: runCwd,
     detached: true,
     env: {
-      ...process.env,
+      ...shellEnvironment(),
       CI: process.env.CI ?? "1",
       GIT_EDITOR: process.env.GIT_EDITOR ?? "true",
-      CLAUDECODE: process.env.CLAUDECODE ?? "1",
       OPPI: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],

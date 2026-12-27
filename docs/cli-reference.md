@@ -32,6 +32,8 @@ The older 1.0.0 npm package includes the Pi dependency tree. An audit on 22 Dece
 
 The Pi client uses `@earendil-works/pi-coding-agent` with Node.js 22.19 or later. On 27 December 2026 both the workspace production audit and a clean npm install of `@oppiai/cli` and `@oppiai/pi-package` 1.2.0 reported zero known production advisories. The clean install resolved Pi 1.12.0. Results can change as dependencies and advisories change.
 
+**For Pi RPC on Windows**, update to the latest 24.x or 26.x release. [Node.js 24.20](https://nodejs.org/en/blog/release/v24.20.0) and [26.7](https://nodejs.org/en/blog/release/v26.7.0) include a fix for a crash when the client disconnects after streaming. If `UV_HANDLE_CLOSING` appears after the last reply, check `node --version` and update Node. OPPi briefly waits for older runtimes to finish pending work. The portable Rust client runs independently.
+
 Keep the OPPi agent directory private. Existing `auth.json` entries can contain readable secrets. New native accounts use `oppi-accounts.dat` protected by Windows DPAPI or owner-only file permissions on Unix. See [credential storage and revocation](providers.md#remember-renew-or-disconnect) and the [privacy policy](privacy.md).
 
 ### If an npm install script cannot find Node on Windows
@@ -327,7 +329,7 @@ The following features belong to the Pi interface.
 
 - `/effort` offers the current model’s reasoning choices, including Max and Persistent on compatible Codex models. Use `/effort auto` to reset. Advanced overrides apply to the Pi session and clear on a model change.
 - `/fast` and `/fast status` compare Standard and Fast for the current model. Use `/fast on` or `/fast off` to change speed for this Pi session. See [Fast mode and usage](#fast-mode-and-usage).
-- `image_gen` for Codex-native image generation with OpenAI Images API fallback
+- `image_gen` uses the selected Codex or OpenAI API connection. A failed request stops there. Set `OPPI_IMAGE_API_KEY` for separate image billing. Pair it with `OPPI_IMAGE_API_BASE_URL` for a custom image service over HTTPS or loopback HTTP.
 - `/review` for Codex-style prioritized code review prompts
 - `/init` for AGENTS.md contributor-guide generation
 - `/agents` to browse built-in personalities (`general-purpose`, `Explore`, `Plan`, `oppi-code-guide`, `statusline-setup`, `verification`) and create/edit/delete OPPi agent definition markdown files under `.oppi/agents` or the personal OPPi agent dir, with read-only compatibility listing for `.claude/agents`; this manages definitions while full AgentTool dispatch remains Rust-runtime work
@@ -338,7 +340,7 @@ The following features belong to the Pi interface.
 - `/prompt-variant` for A/B testing system-prompt overlays (`a`/`promptname_a`, `b`/`promptname_b`/`caveman`, or `off`), with `OPPI_SYSTEM_PROMPT_VARIANT` for non-interactive runs
 - `/permissions` with `read-only`, `default`, `auto-review`, and `full-access` modes; `auto-review` is the OPPi default, avoids Meridian/Claude Code-backed reviewer sessions, records review history, and color-codes risk/authorization in the tool UI
 - cyan themes selectable with `/theme` or the docked live-preview `/themes` picker: `oppi-cyan` dark mode and `oppi-cyan-light` light mode
-- `shell_exec` and `shell_task` for bounded Bash/PowerShell commands with cwd tracking, timeouts, background tasks, output logs, and model guidance to prefer dedicated file tools for ordinary reads/edits
+- `shell_exec` and `shell_task` for bounded Bash/PowerShell commands with cwd tracking, timeouts, background tasks, output logs, and model guidance to prefer dedicated file tools for ordinary reads/edits. OPPi filters provider keys, tokens and cloud credentials from these shell jobs. Other Pi tools and extensions can have their own launchers.
 - collapsible, digest-first tool rendering with one-line recaps, grouped completed read/search/list/shell batches, and quieter hidden-thinking placeholders before tool-only turns
 - `/usage` for the active connection, per-model session totals and available rate limits. Some [providers](providers.md#workers) return account or key balances. Legacy Codex supports ChatGPT usage windows. `/login account kilo [name] --usage` also asks for permission to check Kilo credits. `/stats` is an alias.
 - a configurable custom footer below the chat input with session/weekly usage display levels, selected-model, permission, memory `mem:*`, context usage, and a toggleable second hotkey-help bar (`Alt+K`; `Ctrl+Alt+K` remains an alias)

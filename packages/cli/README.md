@@ -2,6 +2,8 @@
 
 The `oppi` command starts Pi with the OPPi extensions, settings and plugins. Use Node.js 22.19 or later. Install it with `npm install --global @oppiai/cli` and run `oppi`.
 
+For Pi RPC on Windows, update to the latest 24.x or 26.x release. [Node.js 24.20](https://nodejs.org/en/blog/release/v24.20.0) and [26.7](https://nodejs.org/en/blog/release/v26.7.0) include a fix for a crash when the client disconnects after streaming.
+
 Use Pi’s `/login` and `/model` for its built-in providers. `/login anthropic` shows the installed Pi runtime’s account and API-key options. OpenCode uses separate `opencode` (Zen) and `opencode-go` (Go plan) provider IDs. See the [Pi and Rust provider table](https://github.com/RemindZ/oppi/blob/main/docs/provider-parity.md).
 
 With a matching Rust server, `oppi runtime-worker "Explain the tests" --provider openai --auth account:work` uses the named profile from the Rust app. This sends a prompt. See [worker authentication](https://github.com/RemindZ/oppi/blob/main/docs/providers.md#workers).

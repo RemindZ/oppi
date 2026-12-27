@@ -1,5 +1,4 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { StringEnum } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -23,12 +22,12 @@ const GPT_IMAGE_2_MAX_PIXELS = 8_294_400;
 const GPT_IMAGE_2_MAX_EDGE = 3840;
 const GPT_IMAGE_2_MAX_RATIO = 3.0;
 
-const outputFormatSchema = (description: string) => StringEnum(["png", "jpeg", "jpg", "webp"] as const, { description });
-const qualitySchema = (description: string) => StringEnum(["low", "medium", "high", "auto"] as const, { description });
-const backgroundSchema = (description: string) => StringEnum(["transparent", "opaque", "auto"] as const, { description });
-const backendSchema = (description: string) => StringEnum(["auto", "codex_native", "image_api"] as const, { description });
-const inputFidelitySchema = (description: string) => StringEnum(["low", "high"] as const, { description });
-const moderationSchema = (description: string) => StringEnum(["low", "auto"] as const, { description });
+const outputFormatSchema = (description: string) => Type.String({ enum: ["png", "jpeg", "jpg", "webp"], description });
+const qualitySchema = (description: string) => Type.String({ enum: ["low", "medium", "high", "auto"], description });
+const backgroundSchema = (description: string) => Type.String({ enum: ["transparent", "opaque", "auto"], description });
+const backendSchema = (description: string) => Type.String({ enum: ["auto", "codex_native", "image_api"], description });
+const inputFidelitySchema = (description: string) => Type.String({ enum: ["low", "high"], description });
+const moderationSchema = (description: string) => Type.String({ enum: ["low", "auto"], description });
 
 const imageGenSchema = Type.Object(
   {
@@ -57,7 +56,7 @@ const imageGenSchema = Type.Object(
     n: Type.Optional(Type.Number({ description: "Number of images to generate, 1-10. Native Codex backend supports one image; n>1 requires image_api." })),
     backend: Type.Optional(
       backendSchema(
-        "Execution backend. auto prefers Codex native image_generation when no low-level API controls are requested, then falls back to Image API. Use image_api to force GPT Image model selection.",
+        "Auto keeps the active Codex or OpenAI API connection. Separate Image API billing requires a dedicated image key.",
       ),
     ),
     model: Type.Optional(
@@ -242,17 +241,36 @@ async function ensureWritable(paths: string[], overwrite: boolean | undefined): 
   }
 }
 
-async function readInputImage(path: string): Promise<{ path: string; data: Buffer; mimeType: string }> {
+async function readInputImage(path: string) {
   const info = await stat(path);
   if (!info.isFile()) throw new Error(`Input image is not a file: ${path}`);
   if (info.size > MAX_IMAGE_BYTES) throw new Error(`Input image exceeds 50MB limit: ${path}`);
   return { path, data: await readFile(path), mimeType: mimeForPath(path) };
 }
 
-async function resolveOpenAIApiKey(ctx: any): Promise<string | undefined> {
-  const fromRegistry = await ctx.modelRegistry.getApiKeyForProvider("openai").catch(() => undefined);
-  if (fromRegistry && !fromRegistry.includes(".") && fromRegistry.length > 10) return fromRegistry;
-  return process.env.OPENAI_API_KEY;
+async function imageApiConnection(ctx: any): Promise<{ apiKey: string; baseUrl: string }> {
+  const dedicatedKey = process.env.OPPI_IMAGE_API_KEY?.trim();
+  const endpoint = process.env.OPPI_IMAGE_API_BASE_URL?.trim();
+  const baseUrl = (endpoint || process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
+  const url = new URL(baseUrl);
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((url.protocol !== "https:" && !(local && url.protocol === "http:")) || url.username || url.password || url.search || url.hash) {
+    throw new Error("Use an HTTPS image endpoint or a loopback HTTP address without credentials or query parameters.");
+  }
+  if (dedicatedKey) {
+    if (!endpoint && baseUrl !== "https://api.openai.com/v1") {
+      throw new Error("Set OPPI_IMAGE_API_BASE_URL to explicitly pair a custom image endpoint with OPPI_IMAGE_API_KEY.");
+    }
+    return { apiKey: dedicatedKey, baseUrl };
+  }
+  const active = ctx.model;
+  if (endpoint || active?.provider !== "openai" || ctx.modelRegistry.isUsingOAuth(active) ||
+      (active.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "") !== baseUrl) {
+    throw new Error("Set OPPI_IMAGE_API_KEY for separate image billing or choose the matching OpenAI API connection.");
+  }
+  const apiKey = await ctx.modelRegistry.getApiKeyForProvider("openai");
+  if (!apiKey) throw new Error("Sign in to the selected OpenAI API connection to generate images.");
+  return { apiKey, baseUrl };
 }
 
 async function resolveCodexToken(ctx: any): Promise<string | undefined> {
@@ -277,8 +295,8 @@ function buildCodexHeaders(token: string): Headers {
   const headers = new Headers();
   headers.set("Authorization", `Bearer ${token}`);
   headers.set("chatgpt-account-id", accountId);
-  headers.set("originator", "pi");
-  headers.set("User-Agent", `pi (${platform()} ${release()}; ${arch()})`);
+  headers.set("originator", "oppi");
+  headers.set("User-Agent", `oppi (${platform()} ${release()}; ${arch()})`);
   headers.set("OpenAI-Beta", "responses=experimental");
   headers.set("accept", "text/event-stream");
   headers.set("content-type", "application/json");
@@ -330,11 +348,8 @@ async function imageUrlToBase64(url: string, signal?: AbortSignal): Promise<stri
 }
 
 async function runCodexNative(params: ImageGenInput, ctx: any, signal?: AbortSignal): Promise<{ images: GeneratedImage[]; details: Partial<ImageGenDetails> }> {
-  if (params.mask) throw new Error("mask requires backend=image_api; Codex native image_generation does not expose mask controls.");
-  if (params.n !== undefined && params.n !== 1) throw new Error("n>1 requires backend=image_api; Codex native image_generation returns one image per call.");
-
   const token = await resolveCodexToken(ctx);
-  if (!token) throw new Error("No openai-codex OAuth token available. Run /login and choose ChatGPT/Codex, or set OPENAI_API_KEY for backend=image_api.");
+  if (!token) throw new Error("Run /login and renew the selected ChatGPT or Codex account to generate images.");
 
   const outputFormat = normalizeOutputFormat(params.outputFormat);
   const inputImages = await Promise.all((params.images ?? []).map((p) => readInputImage(resolveCwd(ctx.cwd, p))));
@@ -363,24 +378,19 @@ async function runCodexNative(params: ImageGenInput, ctx: any, signal?: AbortSig
     method: "POST",
     headers: buildCodexHeaders(token),
     body: JSON.stringify(body),
+    redirect: "error",
     signal,
   });
 
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
-    throw new Error(`Codex native image_generation failed: HTTP ${response.status} ${response.statusText}${text ? `: ${text}` : ""}`);
+    await response.body?.cancel();
+    throw new Error(`Codex image generation failed (HTTP ${response.status}).`);
   }
 
   const images: GeneratedImage[] = [];
-  let responseError: string | undefined;
   for await (const event of parseSSE(response)) {
-    if (event.type === "error") {
-      responseError = event.message || event.code || JSON.stringify(event);
-      break;
-    }
-    if (event.type === "response.failed") {
-      responseError = event.response?.error?.message || JSON.stringify(event.response?.error ?? event);
-      break;
+    if (event.type === "error" || event.type === "response.failed") {
+      throw new Error("The selected Codex account rejected the image request. Check /usage or reconnect in /login.");
     }
     if (event.type === "response.output_item.done" && event.item?.type === "image_generation_call") {
       const item = event.item;
@@ -391,19 +401,13 @@ async function runCodexNative(params: ImageGenInput, ctx: any, signal?: AbortSig
       if (typeof item.result === "string" && item.result.length > 0) {
         images.push({ b64: item.result, revisedPrompt: item.revised_prompt });
       } else if (item.status && item.status !== "completed") {
-        responseError = `image_generation_call status: ${item.status}`;
-        break;
+        throw new Error("Codex stopped before returning a completed image.");
       }
     }
   }
 
-  if (responseError) throw new Error(`Codex native image_generation failed: ${responseError}`);
   if (images.length === 0) throw new Error("Codex native image_generation completed without an image result.");
   return { images, details: { backend: "codex_native", model, endpoint: DEFAULT_CODEX_BASE_URL, revisedPrompt: images[0]?.revisedPrompt } };
-}
-
-function imageApiBaseUrl(): string {
-  return (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
 }
 
 function appendFormValue(form: FormData, key: string, value: unknown): void {
@@ -412,17 +416,12 @@ function appendFormValue(form: FormData, key: string, value: unknown): void {
 }
 
 async function parseImageApiResponse(response: Response, signal?: AbortSignal): Promise<{ images: GeneratedImage[]; usage?: unknown }> {
-  const text = await response.text();
-  let json: any;
-  try {
-    json = text ? JSON.parse(text) : {};
-  } catch {
-    throw new Error(`Image API returned non-JSON response: ${text.slice(0, 500)}`);
-  }
   if (!response.ok) {
-    const message = json?.error?.message || json?.message || text || `${response.status} ${response.statusText}`;
-    throw new Error(`Image API failed: ${message}`);
+    await response.body?.cancel();
+    throw new Error(`Image API request failed (HTTP ${response.status}).`);
   }
+  const json = await response.json().catch(() => undefined);
+  if (!json) throw new Error("The Image API returned an invalid response.");
 
   const data = Array.isArray(json.data) ? json.data : [];
   const images: GeneratedImage[] = [];
@@ -433,13 +432,12 @@ async function parseImageApiResponse(response: Response, signal?: AbortSignal): 
       images.push({ b64: await imageUrlToBase64(item.url, signal), revisedPrompt: item.revised_prompt });
     }
   }
-  if (images.length === 0) throw new Error(`Image API returned no image data: ${text.slice(0, 500)}`);
+  if (images.length === 0) throw new Error("The Image API returned no image data.");
   return { images, usage: json.usage };
 }
 
 async function runImageApi(params: ImageGenInput, ctx: any, signal?: AbortSignal): Promise<{ images: GeneratedImage[]; details: Partial<ImageGenDetails> }> {
-  const apiKey = await resolveOpenAIApiKey(ctx);
-  if (!apiKey) throw new Error("No OpenAI API key available. Set OPENAI_API_KEY or log in with an OpenAI API key for backend=image_api.");
+  const { apiKey, baseUrl } = await imageApiConnection(ctx);
 
   const outputFormat = normalizeOutputFormat(params.outputFormat);
   validateImageApiParams(params, outputFormat);
@@ -463,8 +461,8 @@ async function runImageApi(params: ImageGenInput, ctx: any, signal?: AbortSignal
 
   if (endpoint === "/images/generations") {
     const payload = Object.fromEntries(Object.entries(common).filter(([, v]) => v !== undefined && v !== null));
-    const response = await fetch(`${imageApiBaseUrl()}${endpoint}`, {
-      method: "POST",
+    const response = await fetch(`${baseUrl}${endpoint}`, {
+      method: "POST", redirect: "error",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify(payload),
       signal,
@@ -497,8 +495,8 @@ async function runImageApi(params: ImageGenInput, ctx: any, signal?: AbortSignal
     form.append("mask", new Blob([mask.data], { type: "image/png" }), basename(mask.path));
   }
 
-  const response = await fetch(`${imageApiBaseUrl()}${endpoint}`, {
-    method: "POST",
+  const response = await fetch(`${baseUrl}${endpoint}`, {
+    method: "POST", redirect: "error",
     headers: { Authorization: `Bearer ${apiKey}` },
     body: form,
     signal,
@@ -524,49 +522,36 @@ export default function imageGenerationExtension(pi: ExtensionAPI) {
     name: "image_gen",
     label: "image_gen",
     description:
-      "Generate or edit images dynamically. Auto mode prefers the native Codex image_generation backend when available, otherwise uses the OpenAI Images API. Saves outputs to files and returns the image(s).",
+      "Generate or edit images using the selected connection and save the outputs. Separate API billing requires a dedicated image key.",
     promptSnippet: "Generate or edit images using Codex native image_generation or OpenAI GPT Image models",
     promptGuidelines: [
       "Use image_gen when the user asks to create, generate, draw, render, or edit an image. Do not claim you cannot make images if image_gen is available.",
-      "For ordinary image requests, call image_gen with a rich prompt and omit backend/model so it can choose the best available backend dynamically.",
-      "image_gen Image API fallback defaults to gpt-image-2, size auto, quality medium, and png output.",
-      "If the user explicitly asks for API/model controls or multiple images, use image_gen with backend=image_api and the requested controls; this requires an OpenAI API key.",
+      "For ordinary image requests, omit backend and model. Keep the active billing method. Never retry a failed image request on a different account.",
+      "The Image API defaults to gpt-image-2, size auto, quality medium, and png output.",
+      "Ask before using backend=image_api for additional controls or multiple images. Outside the OpenAI API connection this requires OPPI_IMAGE_API_KEY.",
       "gpt-image-2 does not support true transparent backgrounds or input_fidelity. Ask before switching to gpt-image-1.5 for true transparency.",
       "When the user asks you to pick a subject yourself, choose a concrete subject and call image_gen rather than asking a follow-up question.",
     ],
     parameters: imageGenSchema,
     async execute(_toolCallId, params: ImageGenInput, signal, onUpdate, ctx) {
       const outputFormat = normalizeOutputFormat(params.outputFormat);
-      onUpdate?.({ content: [{ type: "text", text: "Preparing image generation request..." }] });
-
-      const forceBackend = params.backend ?? "auto";
-      const advancedControls = hasLowLevelApiControls(params);
-      let result: { images: GeneratedImage[]; details: Partial<ImageGenDetails> } | undefined;
-      const errors: string[] = [];
-
-      if (forceBackend === "codex_native" || (forceBackend === "auto" && !advancedControls)) {
-        try {
-          onUpdate?.({ content: [{ type: "text", text: "Calling Codex native image_generation..." }] });
-          result = await runCodexNative(params, ctx, signal);
-        } catch (error) {
-          errors.push(error instanceof Error ? error.message : String(error));
-          if (forceBackend === "codex_native") throw error;
-        }
+      const codex = ctx.model?.provider === "openai-codex";
+      const backend = params.backend ?? "auto";
+      if (!["auto", "codex_native", "image_api"].includes(backend)) throw new Error("Unknown image backend.");
+      if (backend === "codex_native" && !codex) throw new Error("Select the Codex account before using it for images.");
+      const useCodex = codex && backend !== "image_api";
+      if (useCodex && hasLowLevelApiControls(params)) {
+        throw new Error("These controls require separate Image API billing. No request was sent.");
       }
-
-      if (!result) {
-        try {
-          onUpdate?.({ content: [{ type: "text", text: "Calling OpenAI Images API..." }] });
-          result = await runImageApi(params, ctx, signal);
-        } catch (error) {
-          errors.push(error instanceof Error ? error.message : String(error));
-          throw new Error(`image_gen failed. ${errors.join(" | ")}`);
-        }
-      }
+      const progress = useCodex ? "Generating with the selected Codex account…" : "Generating with the Images API…";
+      onUpdate?.({ content: [{ type: "text", text: progress }], details: undefined });
+      const result = useCodex
+        ? await runCodexNative(params, ctx, signal)
+        : await runImageApi(params, ctx, signal);
 
       const outputPaths = await saveImages(ctx.cwd, params, outputFormat, result.images);
       const details: ImageGenDetails = {
-        backend: result.details.backend as "codex_native" | "image_api",
+        backend: useCodex ? "codex_native" : "image_api",
         endpoint: result.details.endpoint,
         model: result.details.model,
         prompt: params.prompt,
@@ -607,7 +592,8 @@ export default function imageGenerationExtension(pi: ExtensionAPI) {
       const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
       const details = (result as { details?: ImageGenDetails }).details;
       if (!details) {
-        text.setText(theme.fg("toolOutput", "Image generation finished."));
+        const status = result.content.find(part => part.type === "text");
+        text.setText(theme.fg("toolOutput", status?.text ?? "No image result."));
       } else {
         text.setText(
           [

@@ -1,6 +1,6 @@
 ---
 name: imagegen
-description: Generate or edit images with Pi's image_gen tool, including Codex native image_generation and OpenAI GPT Image API fallback. Use when the user asks to create, generate, draw, render, or edit images.
+description: Generate or edit images with Pi's image_gen tool, including Codex native image_generation and the OpenAI Images API. Use when the user asks to create, generate, draw, render, or edit images.
 ---
 
 # Image Generation
@@ -16,9 +16,9 @@ Use this skill when the user asks to create, generate, draw, render, or edit an 
 
 ## Backend routing
 
-- Use `image_gen` with no explicit backend/model for ordinary requests. It dynamically prefers Codex native `image_generation` when available and falls back to the OpenAI Images API when configured.
-- Use `backend=image_api` only when the user explicitly asks for API/model controls, multiple outputs (`n > 1`), masks, or exact GPT Image parameters.
-- The Image API fallback defaults to `gpt-image-2`, `size=auto`, `quality=medium`, and `outputFormat=png`.
+- Omit `backend` and `model` for ordinary requests. Keep the active Codex or OpenAI API connection. Never retry a failed request on another billing method.
+- Ask before using `backend=image_api` for masks, multiple outputs or model controls. Outside the OpenAI API connection, the user must configure `OPPI_IMAGE_API_KEY` separately.
+- The Image API defaults to `gpt-image-2`, `size=auto`, `quality=medium`, and `outputFormat=png`.
 
 ## GPT Image 2 guidance
 
