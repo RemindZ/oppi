@@ -14,15 +14,17 @@
 
 ### Install with npm
 
-With x64 Node.js 20.6 or newer, open PowerShell in a project you trust.
+With x64 Node.js 20.6 or newer, run this in PowerShell to install **1.2.0** directly from GitHub.
 
 ```powershell
-npm i -g @oppiai/native
+npm i -g --ignore-scripts https://github.com/RemindZ/oppi/releases/download/v1.2.0/oppiai-native-1.2.0.tgz
 oppi-rs --version
 oppi-rs
 ```
 
-`oppi-native` launches the same app. Try `oppi-rs --mock "hello"` without signing in. To update, run `npm i -g @oppiai/native@latest`.
+`oppi-native` launches the same app. Try `oppi-rs --mock "hello"` without signing in.
+
+For the shorter command, check `npm view @oppiai/native version`. Once it shows 1.2.0 or later, use `npm i -g @oppiai/native`.
 
 [View on npm](https://www.npmjs.com/package/@oppiai/native) · [Windows installation help](docs/cli-reference.md#if-an-npm-install-script-cannot-find-node-on-windows) · [Install from GitHub](#install-with-npm-from-github)
 
@@ -81,7 +83,7 @@ Open `/login` to choose a saved connection, browser login, private key or local 
 | Connect | In the Rust terminal |
 | --- | --- |
 | ChatGPT | `/login account openai` or select an existing Codex connection |
-| Claude.ai plan | Install [Claude Code](https://code.claude.com/docs/en/setup), then use `/login subscription claude` and `/model sonnet`. Use `/login claude` → **Add Claude.ai profile** for [separate work and personal logins](docs/providers.md#claude). OPPi runs the tools and checks permissions. |
+| Claude.ai plan | Install [Claude Code](https://code.claude.com/docs/en/setup). On Windows, [check its signature](docs/cli-reference.md#claude-and-anthropic). Then use `/login subscription claude` and `/model sonnet`. Use `/login claude` → **Add Claude.ai profile** for [separate work and personal logins](docs/providers.md#claude). OPPi runs the tools and checks permissions. |
 | Google AI, Muse Code, Kimi, Grok, Copilot CLI, GitLab Duo, Kiro or Mistral Vibe | Choose a [subscription client](docs/providers.md#subscription-clients) in `/login`. For Google, install Antigravity CLI and run `/login subscription google`. |
 | Claude API | `/login claude` for a Console profile, developer key or workload identity. [Sign in by browser or code](docs/providers.md#claude) with the optional Anthropic helper. |
 | Claude through a cloud account | [Choose the billed workspace](docs/providers.md#claude-through-a-cloud-provider) in `/login claude`. Foundry, Claude on Google Cloud, Vertex, Claude Platform on AWS and Bedrock use separate connections. |
@@ -122,8 +124,8 @@ These screenshots show a sample project using local model fixtures. Select any i
 | Distribution | Launcher | What opens |
 | --- | --- | --- |
 | [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.2.0) | `oppi.exe` | Portable Rust terminal |
-| `npm i -g @oppiai/native` | `oppi-rs` or `oppi-native` | Rust terminal with package management |
-| `npm i -g @oppiai/cli` | `oppi` | Pi client and extensions, Node.js 22.19 or later |
+| [Rust package](#install-with-npm) | `oppi-rs` or `oppi-native` | Rust terminal with package management |
+| [Pi client and extensions](docs/cli-reference.md#test-the-packages-without-changing-your-global-installation) | `oppi` | Pi client and extensions, Node.js 22.19 or later |
 
 For [Pi RPC on Windows](docs/cli-reference.md#npm-dependencies), use a current Node.js 24.x or 26.x release with the shutdown fix.
 
@@ -216,6 +218,8 @@ Both session suites start local HTTP fixtures. They exercise the real clients, s
 ### Versioning and releases
 
 OPPi uses [Semantic Versioning](https://semver.org/). Add user-visible changes to **Unreleased** in the [changelog](CHANGELOG.md). Before packaging, move those entries under a dated version heading and keep the Rust workspace, root manifest, three shipping packages and their dependency pins in sync. Tag the tested commit `vMAJOR.MINOR.PATCH`. Publish stable packages under `latest` and prereleases under `rc`, in dependency order from `@oppiai/pi-package` to `@oppiai/cli` to `@oppiai/native`.
+
+To check for known dependency advisories, run `pnpm audit --prod` and [`cargo deny --locked --workspace check advisories`](https://embarkstudios.github.io/cargo-deny/checks/advisories/). The first command checks the JavaScript packages. The second checks the Rust dependencies in `Cargo.lock`.
 
 Follow the [Windows signing procedure](docs/windows-signing.md) for a SignPath release. A local `pnpm package:windows` build is unsigned.
 

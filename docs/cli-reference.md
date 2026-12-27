@@ -7,7 +7,7 @@
 [`@oppiai/native`](https://www.npmjs.com/package/@oppiai/native) bundles the Rust terminal and server for **Windows x64**. Use x64 Node.js 20.6 or newer. In PowerShell, open a project you trust.
 
 ```powershell
-npm i -g @oppiai/native
+npm i -g --ignore-scripts https://github.com/RemindZ/oppi/releases/download/v1.2.0/oppiai-native-1.2.0.tgz
 oppi-rs --version
 oppi-native doctor --json
 oppi-native --mock "hello"
@@ -16,11 +16,11 @@ oppi-native
 
 The mock uses a local scripted response. The final command opens setup. Use `/settings` to change preferences and `/help` for shortcuts.
 
-`oppi-native` and `oppi-rs` start the same Rust client. Installing the Rust package keeps your existing `oppi` command intact. For the separate [Pi client](https://www.npmjs.com/package/@oppiai/cli), use Node.js 22.19 or later and run `npm i -g @oppiai/cli`. It installs the matching OPPi extensions and replaces any previous global `oppi` launcher.
+`oppi-native` and `oppi-rs` start the same Rust client. Installing the Rust package keeps your existing `oppi` command intact. For the separate `oppi` command on Node.js 22.19 or later, [install the matching Pi packages](#test-the-packages-without-changing-your-global-installation).
 
 If npm reports an unsupported platform, run `node -p "process.platform + ' ' + process.arch"`. This package expects `win32 x64`. To install locally from GitHub, follow the [PowerShell instructions](../README.md#install-with-npm-from-github).
 
-- **Update** with `npm i -g @oppiai/native@latest`. To install this exact release, use `npm i -g @oppiai/native@1.2.0`.
+- **Update** to 1.2.0 with the GitHub URL above. When `npm view @oppiai/native version` shows 1.2.0 or later, you can also use `npm i -g @oppiai/native@latest`.
 - **Remove the global launcher** with `npm uninstall --global @oppiai/native`. This leaves your OPPi sessions and preferences in place.
 - **If a command is missing**, open a fresh PowerShell window. Run `npm prefix -g` and check that directory is on your PATH. If PowerShell blocks a script shim, try `oppi-native.cmd --version`.
 
@@ -48,7 +48,7 @@ $nodeDir = Split-Path -Parent (Get-Command node.exe).Source
 $previousPath = $env:Path
 try {
     $env:Path = "$nodeDir;$env:SystemRoot\System32;$env:SystemRoot"
-    & $npm i -g @oppiai/native
+    & $npm i -g --ignore-scripts https://github.com/RemindZ/oppi/releases/download/v1.2.0/oppiai-native-1.2.0.tgz
 } finally {
     $env:Path = $previousPath
 }
@@ -357,6 +357,15 @@ The following features belong to the Pi interface.
 - a `mermaid-diagrams` skill plus `render_mermaid` tool for concise Mermaid diagrams and terminal ASCII previews
 
 ## Claude and Anthropic
+
+**Check Claude Code on Windows before signing in.** In PowerShell, check the installed client from a folder outside your project. This reads the signature without running Claude Code.
+
+```powershell
+$client = (Get-Command claude.exe -CommandType Application -ErrorAction Stop).Source
+Get-AuthenticodeSignature -LiteralPath $client | Format-List Path, Status, SignerCertificate
+```
+
+Look for `Valid` and an Anthropic signing certificate. If you see `HashMismatch` or an unexpected signer, stop before using the client. [Check Anthropic’s signed manifest or reinstall from the official source](https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing). OPPi searches PATH outside the project. It does not check the client’s signature for you.
 
 **Use the Claude API.** Open `/login claude` for a private API key, [Claude Console profile, workload identity or cloud deployment](providers.md#claude). Claude Console requests go through [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create), including streaming, tool calls and cache-aware token counts. Use `/login account anthropic work --browser` with a trusted `OPPI_ANTHROPIC_CLI` for a new developer profile. Choose an unused name. On another device use `/login account anthropic work --no-browser` and paste the code only into the masked prompt. Omit both flags to select an existing profile.
 
