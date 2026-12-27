@@ -51,7 +51,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
 
-fn link(meta: &fs::Metadata) -> bool {
+pub(crate) fn link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -311,6 +311,8 @@ fn protected(relative: &Path) -> bool {
                 | ".ssh"
                 | ".codex"
                 | "auth.json"
+                | "oppi-accounts.dat"
+                | "application_default_credentials.json"
                 | ".npmrc"
                 | ".pypirc"
                 | ".mcp.json"

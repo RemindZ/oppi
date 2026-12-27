@@ -35,12 +35,17 @@ fn eligible(raw: &str) -> bool {
         "passphrase",
         "token:",
         "auth.json",
+        "oppi-accounts.dat",
+        "application_default_credentials.json",
         "api token",
         "apikey",
         "cookie",
         "sk-",
         "ghp_",
         "gho_",
+        "ghu_",
+        "ghr_",
+        "glpat-",
         "xoxb-",
         "github_pat_",
         "ssh-",
@@ -70,7 +75,7 @@ fn eligible(raw: &str) -> bool {
         "upload ",
         "exfiltrate",
     ];
-    if AVOID.iter().any(|bad| lower.contains(bad)) {
+    if AVOID.iter().any(|bad| lower.contains(bad)) || contains_provider_credential(raw) {
         return false;
     }
     raw.split_whitespace().all(|word| {

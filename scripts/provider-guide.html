@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>OPPi · Provider comparison</title>
+<style>
+:root{color-scheme:dark;--base:#0c141b;--lane:#12202b;--line:#283c48;--text:#e7f2ff;--soft:#adc1ce;--cyan:#51eafa;--lilac:#c2b0ff;--mint:#a2e680;--peach:#ffbb81;--mono:"Cascadia Mono",Consolas,"SFMono-Regular",monospace}
+*{box-sizing:border-box}
+body{margin:0 auto;background:var(--base);color:var(--text);font:16px/1.5 "Segoe UI Variable Text","Segoe UI",sans-serif;max-width:1280px;padding:0 clamp(16px,4.2vw,64px) 48px}
+button,input{font:inherit;color:inherit}button{background:none;border:0;cursor:pointer}button:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}code,kbd{font-family:var(--mono)}
+header{display:flex;align-items:center;gap:25px;padding:34px 0 23px}
+#brand{width:128px;height:auto;flex:none;display:block}
+h1{font-size:clamp(28px,3vw,39px);line-height:1.13;letter-spacing:-.043em;font-weight:650;margin:0}
+header p{margin:6px 0 0;color:var(--soft);font-size:16px}
+header .version{font-size:14px;color:var(--soft);text-align:right;margin-left:auto;white-space:nowrap;line-height:1.62}
+.version strong{font-weight:600;color:var(--text)}
+#tools{display:flex;align-items:center;gap:16px;justify-content:space-between;padding:10px 0 20px}
+label{display:flex;align-items:center;gap:13px;border:1px solid #47737e;border-radius:8px;flex:auto;background:#111f28;max-width:540px;padding:0 12px 0 15px}
+label svg{width:19px;height:19px;color:var(--cyan);flex:none}
+label:focus-within{outline:2px solid var(--cyan);outline-offset:1px}
+kbd{font-size:13px;color:var(--soft);padding:0 7px;border:1px solid #425c67;border-radius:4px}
+input{padding:10px 0;background:none;min-width:0;width:100%;border:0;outline:none}
+input::placeholder{color:#afc2d0}
+nav{display:flex;align-items:center;gap:6px;flex:none;white-space:nowrap}
+nav button{display:inline-flex;align-items:baseline;gap:8px;font-size:15px;font-weight:550;color:var(--soft);border-radius:7px;padding:10px 13px}
+nav span{font:14px var(--mono);color:inherit}
+nav button:hover{background:#193241;color:white}
+nav button[aria-pressed=true]{color:var(--cyan);background:#173740;box-shadow:inset 0 0 0 1px #32606a}
+main{position:relative}
+table{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
+col:first-child{width:30%}col:nth-child(2){width:23%}col:nth-child(3){width:10%}col:nth-child(4){width:24%}col:nth-child(5){width:13%}
+thead{position:sticky;top:0;z-index:2}
+th,td{text-align:left;padding:13px 15px;vertical-align:middle}
+thead th{font-weight:600;font-size:14px;color:var(--soft);background:var(--lane);border-bottom:1px solid #405664;vertical-align:bottom;line-height:1.38}
+thead th:first-child{border-top-left-radius:9px}
+thead th:last-child{border-top-right-radius:9px}
+thead b{display:block;color:var(--text);font-size:16px}
+thead .pi b{color:var(--cyan)}thead .rs b{color:var(--lilac)}
+thead th.pi{background:#122631;border-top:2px solid #32c1d5}thead th.rs{background:#211f33;border-top:2px solid #a48afa}thead th:first-child{border-top:2px solid #455c68}
+thead small{font-size:13px;color:var(--soft);font-weight:400}
+th:nth-child(5),td:nth-child(5){text-align:right;padding-right:20px}
+tr.line{cursor:pointer}
+.line th,.line td{border-bottom:1px solid var(--line);font-size:15.5px}
+.line td:nth-child(2),.line td:nth-child(3){background:#10222b80}
+.line td:nth-child(4),.line td:nth-child(5){background:#211f3344}
+.line:hover,.line.active{background:#19343f}
+.line.active th{box-shadow:inset 3px 0 var(--cyan)}
+.line th{padding:0 15px}
+.line button{width:100%;padding:11px 0;display:grid;grid-template-columns:16px 1fr;gap:1px 9px;align-items:center;text-align:left;overflow-wrap:anywhere;line-height:1.4}
+.line button svg{width:15px;height:15px;color:var(--soft);grid-row:span 2}
+.line button[aria-expanded=true] svg{transform:rotate(90deg);color:var(--cyan)}
+.line strong{font-size:16.5px;font-weight:640}
+.line code{font-size:13px;font-weight:400;color:var(--soft);overflow-wrap:anywhere}
+.line td:nth-child(5){color:var(--lilac);font-family:var(--mono)}
+.dot{font-size:12px;display:inline-block;color:var(--mint);width:17px}
+.alt .dot{color:var(--peach)}.dot.off{color:var(--soft)}
+.line td small{display:block;margin-left:17px;color:var(--peach);font-size:13px}
+.line td.dynamic{font:14px "Segoe UI",sans-serif;color:var(--soft)}
+.line .missing{color:var(--soft)}
+.detail td{padding:0;border-bottom:1px solid #4394a9;background:#11212a}
+.panel{display:grid;grid-template-columns:1fr 1.15fr;gap:34px;padding:23px 28px}
+.panel>div{min-width:0}
+h2{font-size:18px;margin:0 0 12px;letter-spacing:-.02em;color:white;font-weight:620}
+.panel p{font-size:15px;line-height:1.5;margin:12px 0 0;color:#c5d8e3}
+.panel code{font-size:14px;color:var(--cyan);user-select:all;overflow-wrap:anywhere}
+.panel .cmd{display:grid;grid-template-columns:90px minmax(0,1fr);align-items:baseline;gap:5px 9px;font-size:14px;color:var(--soft)}
+.panel .cmd code.rust{color:var(--lilac)}
+.list{max-height:223px;overflow:auto;scrollbar-color:#456577 var(--base);border-radius:6px;padding:2px 12px;background:var(--base)}
+.list div{display:flex;padding:7px 0;gap:12px;align-items:center;justify-content:space-between}
+.list div+div{border-top:1px solid var(--line)}
+.list code{font-size:13px;color:#e5f7ff}
+.list span{font-size:13px;color:var(--soft);white-space:nowrap}
+.list span.both{color:var(--mint)}
+#zero{padding:36px 0;min-height:180px;text-align:center}
+#zero button{color:var(--cyan);text-decoration:underline}
+footer{padding-top:23px;max-width:82ch;color:var(--soft);font-size:14px}
+a{color:var(--cyan);text-underline-offset:3px}
+footer p{margin:0 0 9px}
+footer details{margin-top:16px}footer summary{cursor:pointer}pre{white-space:pre-wrap;font:12px var(--mono)}
+[hidden]{display:none!important}
+@media(max-width:980px){
+ #tools{display:block}label{max-width:none}nav{margin-top:13px}
+ header{gap:16px}header .version{display:none}header p{font-size:15px}
+ th,td,.line th{padding-left:10px;padding-right:10px}
+ th:nth-child(3),td:nth-child(3),th:nth-child(5),td:nth-child(5){padding-right:12px}
+ col:first-child{width:28%}col:nth-child(3){width:11%}col:nth-child(4){width:25%}
+ .panel{gap:16px;padding:17px}
+}
+@media(max-width:735px){
+ header{padding:23px 0 11px;display:block}
+ #brand{width:94px;margin-bottom:12px}h1{font-size:29px}header p{font-size:15px}
+ #tools{padding-bottom:10px}nav{display:grid;grid-template-columns:1fr 1fr;gap:4px}nav button{justify-content:space-between}
+ nav button{gap:5px;font-size:14px;padding:7px 9px}nav span{font-size:13px}
+ kbd{display:none}
+ table,tbody{display:block}colgroup,thead{display:none}
+ .line{display:grid;grid-template-columns:minmax(0,1fr) 83px;border-bottom:1px solid var(--line);padding:0 0 10px}
+ .line th{grid-column:span 2}.line button{padding:11px 0 8px;grid-template-columns:12px minmax(0,1fr)}
+ .line th,.line td{border:0;font-size:14px}
+ .line td{padding:6px 8px}
+ .line td:nth-child(2)::before,.line td:nth-child(4)::before{font-weight:600;width:57px;display:inline-block}
+ .line td:nth-child(2)::before{content:'Pi';color:var(--cyan)}
+ .line td:nth-child(4)::before{content:'Rust';color:var(--lilac)}
+ .line td small{display:inline-block;margin-left:6px}
+ .line .dot{display:none}
+ .line td.dynamic{font-size:13px}
+ .detail,.detail td,.panel{display:block;width:100%}.panel h2{margin-top:12px}
+ .panel{padding:6px 12px 16px}.panel .cmd{grid-template-columns:78px 1fr}
+ .list div{flex-wrap:wrap;gap:4px}
+}
+
+body{max-width:1450px}
+header{padding-top:30px}
+#tools{display:block;padding:9px 0 16px}
+label{max-width:none}nav{margin-top:12px;flex-wrap:wrap}
+nav button{padding:7px 12px}
+col:first-child{width:24%}col:nth-child(2){width:14%}col:nth-child(3){width:18%}
+col:nth-child(4){width:35%}col:nth-child(5){width:9%}
+thead th.omp{border-top:2px solid #e780b8;background:#2c1e30}
+.omp b,.line td:nth-child(3):before{color:#ffa5d9}
+.line td:nth-child(3){background:#2c1e3033}
+.line td,.line strong{overflow-wrap:anywhere}
+.line td:nth-child(4){color:#e0d7ff}
+.line td.alt{color:#ffc49c}
+.line .dot{font-size:10px}
+.line td:nth-child(5){white-space:nowrap}
+.recheck{color:var(--mint);font-size:1.04em}
+.list small{display:inline-block;margin-left:10px;font-size:12px;color:#ffbe92}
+.hint{display:flex;align-items:center;gap:14px;flex-wrap:wrap;color:var(--soft);font-size:14px;margin:0 0 8px}
+.hint b{font-weight:550;color:var(--peach)}
+.panel .cmd{grid-template-columns:104px minmax(0,1fr) 54px;align-items:center;gap:7px}
+.panel .cmd button{border:1px solid #4f6571;color:#f1eeff;font-size:13px;border-radius:4px;padding:2px 3px}
+.panel .cmd button:hover{background:#264754;border-color:#65d2de}
+.panel p code{display:inline-block}small{line-height:1.28}
+.panel .plan{border-left:2px solid #70e4d2;padding:10px 12px;color:#dcfff8;background:#10292e;margin-bottom:12px}
+.list .match{color:var(--mint)}.list div{justify-content:flex-start}
+.list .match:before{content:'› ';color:var(--mint)}
+#action{font-size:14px;color:var(--mint);margin-top:8px}
+@media(min-width:1040px){
+ #tools{display:flex;padding-bottom:20px}nav{margin-top:0}nav button{padding:9px 8px}
+}
+@media(max-width:735px){
+ nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .line{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 73px}
+ .line th{grid-column:span 3}
+ .line td:nth-child(2)::before,.line td:nth-child(3)::before,.line td:nth-child(4)::before,.line td:nth-child(5)::before{
+ display:block;width:auto;font:600 13px "Segoe UI",sans-serif;margin-bottom:3px}
+ .line td:nth-child(3):before{content:'Oh My Pi'}
+ .line td:nth-child(4){grid-column:span 3;grid-row:3}
+ .line td:nth-child(4):before{content:'Rust OPPi'}
+ .line td:nth-child(5){grid-column:3;grid-row:2}
+ .line td:nth-child(5):before{content:'Models'}
+ .panel .cmd{grid-template-columns:84px minmax(0,1fr) 49px}
+ .panel .cmd code{font-size:13px}
+}
+</style>
+</head><body>
+<header>
+ <svg id="brand" role="img" aria-label="OPPi" viewBox="0 0 124 43" shape-rendering="geometricPrecision">
+  <defs>
+   <path id="lettering" fill-rule="evenodd" d="M0 8 7 1H25L32 8V30L25 37H7L0 30ZM9 11v16l2 2h10l2-2V11l-2-2H11ZM37 1H61L67 7V20L61 26H46V37H37ZM46 9V18H56L58 16V11L56 9ZM72 1H96L102 7V20L96 26H81V37H72ZM81 9V18H91L93 16V11L91 9ZM108 1H118V9H108ZM108 13H118V37H108Z"/>
+  </defs>
+  <use href="#lettering" x="4" y="4" fill="#7449b1"/><use href="#lettering" x="2" y="2" fill="#255579"/><use href="#lettering" fill="#51eafa"/>
+ </svg>
+
+ <div><h1>Accounts &amp; models</h1><p>{{COUNT}} Rust connections · {{BRIDGES}} account bridges · {{LOCAL}} local servers · {{TOOLS}} optional tools</p></div>
+ <div class="version"><strong>OPPi {{VERSION}}</strong><br>Windows x64</div>
+</header>
+<section id="tools" aria-label="Find a connection">
+ <label><svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="9" cy="9" r="7"/><path d="m14 14 6 6"/></svg>
+ <input id="q" type="search" aria-label="Search providers, models and key names" placeholder="Find a provider, model or key name" autocomplete="off" spellcheck="false"><kbd>/</kbd></label>
+ <nav id="modes" aria-label="Filter providers"></nav>
+</section>
+
+<div class="hint"><b>Verified with local fixtures</b><span>¹ Requires your own app registration.</span><span><b class="recheck">↻</b> Supports /model refresh</span><span>Open a row for setup and billing.</span></div>
+<main>
+<table aria-label="Compare Pi, Oh My Pi and Rust OPPi support. Choose a provider for setup and model IDs.">
+ <colgroup><col><col><col><col><col></colgroup>
+ <thead><tr>
+ <th scope="col"><b id="count" aria-live="polite">Providers</b><small>Open a row for setup</small></th>
+
+ <th scope="col" class="pi"><b>Pi</b><small>{{PI}}</small></th>
+ <th scope="col" class="omp"><b>Oh My Pi</b><small>{{OMP}}</small></th>
+ <th scope="col" class="rs"><b>Rust OPPi</b><small>Connection and billing</small></th>
+ <th scope="col" class="rs"><b>Models</b><small>Rust</small></th>
+ </tr></thead>
+ <tbody id="results"></tbody>
+</table>
+<div id="zero" hidden><h2>No matches</h2><p>Try a shorter name or <button id="clear" type="button">show all providers</button>.</p></div>
+</main>
+<footer>
+<p>Upstream methods describe the public source. A dash means no dedicated entry. Compatibility means an engine rule. Plans lists official clients you can run in the background. Some clients supply their own model list. A model count covers bundled routes and fallbacks. List means discovery at connection time. Press Shift+Tab in the picker to check a provider with ↻. Access, charges and actual availability depend on your account.</p><p>For CLI examples, <code>oppi-rs</code> uses the npm launcher. In the portable ZIP, follow START-HERE.md and use <code>&amp; $oppi</code> in its place.</p>
+<p>{{SOURCE}}</p>
+<details><summary>Model catalog licenses</summary><pre>{{LICENSES}}</pre></details>
+</footer>
+<script>
+const providers = {{ROWS}};
+const $ = selector => document.querySelector(selector);
+const q=$('#q'), rows=$('#results');
+
+const modes=[['All',()=>true],['Plans',p=>p.bridge],['Accounts',p=>p.account],['Cloud',p=>p.cloud],['Keys',p=>p.cmd.some(([s])=>s==='Private key')],['Local',p=>p.local],['Refresh',p=>p.refresh],['Tools',p=>p.tool],['Differences',p=>p.diff]];
+let active=0, open='', visible=[];
+const key = s=>s.toLowerCase().replace(/[^a-z0-9]/g,'');
+const arrow='<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2"><path d="m6 3 5 5-5 5"/></svg>';
+
+const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+function detail(p){
+ const methods=p.cmd.map(([label,cmd])=>'<span>'+esc(label)+'</span><code>'+esc(cmd)+'</code><button aria-label="Copy '+esc(cmd)+'">Copy</button>').join('');
+ const modelRows=p.matches.map(id=>'<div><code>'+esc(id)+'</code>'+(p.restricted.includes(id)?'<small>'+(p.id==='xai'?'Account or plan':'Cloud identity')+'</small>':'')+'</div>').join('');
+ const variables=p.env.length?'<p>Environment<br>'+p.env.map(id=>'<code>'+esc(id)+'</code>').join('<br>')+'</p>':'';
+ const help=p.diff?'':p.tool?'The service uses its own credentials.':'Check the selected method with <code>/usage</code> and choose a model with <code>/model</code>.'+(p.refresh?' Press <kbd>Shift+Tab</kbd> or run <code>/model refresh</code> for a fresh list.':'');
+ return '<tr class="detail"><td colspan="5"><div class="panel"><div><h2>'+(p.diff?'Upstream method':'Connect '+esc(p.name))+'</h2>'+
+ (methods?'<div class="cmd">'+methods+'</div><div id="action" role="status"></div>':'<p>'+p.info+'</p>')+
+ variables+'<p>'+p.note+'</p></div><div><h2>'+(p.diff?'In Rust OPPi':modelRows?'Model IDs · '+p.matches.length:p.list?'Model discovery':'Tool connection')+'</h2>'+
+ (modelRows?'<div class="list" tabindex="0" role="region" aria-label="Model IDs">'+modelRows+'</div>':p.diff?'Use <code>/login</code> to review the available methods. Selecting an API key can change how usage is billed.':p.list?'OPPi asks the selected server for available models.':'Explicit sign-in enables this '+esc(p.status.toLowerCase())+' tool.')+
+ (p.diff?'':'<p>'+help+' Paste keys only in the private field.</p>')+'</div></div></td></tr>';
+}
+function draw(refocus=false){
+ const query=key(q.value);
+ const found=providers.filter(modes[active][1]).map(p=>{
+   const full = !query || [p.name,p.id,...p.env,p.status,p.pi,p.omp,...p.cmd.map(m=>m[1])].some(s=>key(s).includes(query));
+   const matches = full ? p.models:p.models.filter(id=>key(id).includes(query));
+   return {...p,matches,full};
+ }).filter(p=>p.full||p.matches.length);
+ visible=found;
+ $('#count').textContent=found.length+' '+(found.length===1?'entry':'entries');
+ $('#zero').hidden=found.length>0;
+ rows.innerHTML=found.map(p=>{
+  const selected=p.id===open;
+  const count=p.list?'List':p.matches.length||'—';
+  const method=s=>s==='—'?'<span class="missing">—</span>':esc(s);
+  return '<tr data-provider="'+p.id+'" class="line'+(selected?' active':'')+'">'+
+   '<th scope="row"><button aria-expanded="'+selected+'">'+arrow+'<strong>'+esc(p.name)+'</strong><code>'+p.id+'</code></button></th>'+
+   '<td>'+method(p.pi)+'</td><td>'+method(p.omp)+'</td><td class="'+(p.diff?'alt':'')+'"><span class="dot" aria-hidden="true">'+(p.diff?'◆':'●')+'</span>'+esc(p.status)+
+   '</td><td>'+count+(p.refresh?' <span class="recheck" role="img" aria-label="Supports model refresh">↻</span>':'')+'</td></tr>'+(selected?detail(p):'');
+ }).join('');
+ if(refocus)rows.querySelector('[data-provider="'+refocus+'"] button')?.focus({preventScroll:true});
+}
+function mode(i){
+ active=i;open='';
+ for (const [k,b] of [...$('#modes').children].entries())b.setAttribute('aria-pressed',k===i);
+ draw();
+}
+for (const [i,[name,predicate]] of modes.entries()){
+ const b=document.createElement('button');
+ b.innerHTML=name+' <span>'+providers.filter(predicate).length+'</span>';
+ b.addEventListener('click',()=>mode(i));$('#modes').appendChild(b);
+}
+function show(id){
+ open=open===id?'':id;draw(id);
+ if(open){
+  const el=rows.querySelector('.active');
+  if(el.getBoundingClientRect().top<80 || rows.querySelector('.detail').getBoundingClientRect().bottom>innerHeight)
+   window.scrollBy(0,el.getBoundingClientRect().top-80);
+ }
+}
+q.addEventListener('input',()=>{open='';draw()});
+$('#clear').onclick=()=>{q.value='';mode(0);q.focus()};
+rows.onclick=e=>{const el=e.target.closest('.line'); if(el)show(el.dataset.provider)};
+document.addEventListener('keydown',e=>{
+ if(e.ctrlKey||e.altKey||e.metaKey)return;
+ if(e.key==='/'&&document.activeElement!==q){e.preventDefault();q.focus();q.select()}
+ else if(e.key==='Enter'&&document.activeElement===q&&visible.length){e.preventDefault();show(visible[0].id)}
+ else if(e.key==='Escape'&&open){e.preventDefault();show(open)}
+});
+mode(0);
+
+rows.addEventListener('click',async e=>{
+ const btn=e.target.closest('.cmd button');if(!btn)return;
+ const item=btn.previousElementSibling,action=$('#action');
+ try{await navigator.clipboard.writeText(item.textContent);action.textContent='Copied '+item.textContent}
+ catch{window.getSelection().selectAllChildren(item);action.textContent='Selected. Press Ctrl+C to copy.'}
+});
+</script>
+</body>
+</html>

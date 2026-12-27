@@ -1,6 +1,22 @@
 use super::*;
+#[path = "accounts.rs"]
+pub mod accounts;
+#[path = "bedrock.rs"]
+mod bedrock;
+#[path = "bridge/mod.rs"]
+pub mod bridge;
+#[path = "catalog_api.rs"]
+mod catalog_api;
+#[path = "cloud.rs"]
+mod cloud;
+#[path = "messages.rs"]
+mod messages;
+#[path = "structured.rs"]
+mod structured;
 #[path = "token_cost.rs"]
 mod token_cost;
+
+type ProviderReply = (ScriptedModelStep, Value, usize, Option<ProviderTokenUsage>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ProviderMessageRole {
@@ -32,6 +48,7 @@ pub(super) struct DirectProviderResumeState {
     pub(super) messages: Vec<Value>,
     pub(super) completed_model_steps: Option<u32>,
     pub(super) remaining_tool_calls: Vec<ToolCall>,
+    pub(super) subscription_agent: Option<bridge::agent::Session>,
 }
 
 impl DirectProviderResumeState {
@@ -51,6 +68,7 @@ impl DirectProviderResumeState {
             messages: snapshot.messages.clone(),
             completed_model_steps: snapshot.completed_model_steps,
             remaining_tool_calls: snapshot.remaining_tool_calls.clone(),
+            subscription_agent: None,
         }
     }
 }
@@ -133,7 +151,14 @@ pub struct CompletedDistillation {
 impl MemoryDistillation {
     pub fn run(self) -> CompletedDistillation {
         let request = ModelRequest {
-            thread_id: self.params.thread_id.clone(),
+            thread_id: if matches!(
+                self.params.model_provider.kind,
+                DirectModelProviderKind::Catalog(_)
+            ) {
+                format!("memory-{}-{}", now_millis(), self.job_id)
+            } else {
+                self.params.thread_id.clone()
+            },
             turn_id: self.job_id.clone(),
             input: memory_distiller_input(&self.params.user_text, &self.params.assistant_text),
             continuation: 0,
@@ -273,7 +298,10 @@ pub(super) struct ProviderTokenUsage {
     cached: Option<i64>,
     written: Option<i64>,
     nano_aiu: Option<u64>,
+    usd_ticks: Option<u64>,
     cost_usd: Option<f64>,
+    credits: Option<f64>,
+    list_price: Option<f64>,
 }
 
 impl ProviderTokenUsage {
@@ -1166,6 +1194,11 @@ pub(super) struct ModelRequest {
 }
 
 pub(super) trait ModelProvider: Send {
+    /// Keep a CLI child alive only as long as the runtime is waiting for its answer.
+    fn request_scope(&mut self, _project: &str) -> Option<Arc<str>> {
+        None
+    }
+
     fn next_step(
         &mut self,
         request: &ModelRequest,
@@ -1224,6 +1257,8 @@ impl ModelProvider for ScriptedModelProvider {
 }
 
 pub(super) struct OpenAiCompatibleModelProvider {
+    bridge_scope: Option<std::sync::Weak<str>>,
+    subscription_agent: Option<bridge::agent::Session>,
     pub(super) config: DirectModelProviderConfig,
     pub(super) agent: ureq::Agent,
     pub(super) messages: Vec<Value>,
@@ -1236,7 +1271,9 @@ impl OpenAiCompatibleModelProvider {
     }
 
     fn from_resume_state(state: DirectProviderResumeState, tools: Vec<ToolDefinition>) -> Self {
-        Self::with_messages(state.config, tools, state.messages)
+        let mut provider = Self::with_messages(state.config, tools, state.messages);
+        provider.subscription_agent = state.subscription_agent;
+        provider
     }
 
     fn with_messages(
@@ -1245,10 +1282,17 @@ impl OpenAiCompatibleModelProvider {
         messages: Vec<Value>,
     ) -> Self {
         let mut agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(90));
-        if config.kind == DirectModelProviderKind::GitHubCopilot {
+        if matches!(
+            config.kind,
+            DirectModelProviderKind::GitHubCopilot
+                | DirectModelProviderKind::Google
+                | DirectModelProviderKind::Catalog(_)
+        ) {
             agent = agent.redirects(0);
         }
         Self {
+            bridge_scope: None,
+            subscription_agent: None,
             config,
             agent: agent.build(),
             messages,
@@ -1275,7 +1319,27 @@ impl OpenAiCompatibleModelProvider {
     }
 
     pub(super) fn api_key(&self) -> Result<String, RuntimeError> {
-        let candidates = provider_api_key_env_candidates(self.config.api_key_env.as_deref())?;
+        // Keep Google credentials out of arbitrary compatible endpoints and image tools.
+        let candidates = if self.config.kind == DirectModelProviderKind::Google {
+            let name = self
+                .config
+                .api_key_env
+                .as_deref()
+                .unwrap_or_else(|| gemini_api_key_env());
+            if !GEMINI_KEY_NAMES.contains(&name) || self.config.base_url.is_some() {
+                return Err(RuntimeError::new(
+                    "invalid_gemini_config",
+                    RuntimeErrorCategory::InvalidRequest,
+                    "Gemini uses the Google endpoint and GEMINI_API_KEY or GOOGLE_API_KEY.",
+                ));
+            }
+            if !self.config.auth_source.is_environment() {
+                return accounts::secret(&self.config, None);
+            }
+            vec![name.to_owned()]
+        } else {
+            provider_api_key_env_candidates(self.config.api_key_env.as_deref())?
+        };
         for name in &candidates {
             if let Ok(value) = std::env::var(name) {
                 let value = value.trim().to_string();
@@ -1329,6 +1393,15 @@ impl OpenAiCompatibleModelProvider {
     }
 
     fn request_body(&self, stream: bool) -> Value {
+        let model = self.config.kind.catalog_model(&self.config.model);
+        if let Some(model) = model
+            && model.api == ModelApi::Messages
+        {
+            return messages::body(self, model);
+        }
+        if let Some(api) = structured::api(&self.config) {
+            return structured::body(self, api);
+        }
         let mut body = json!({
             "model": self.config.model,
             "messages": self.messages,
@@ -1361,23 +1434,66 @@ impl OpenAiCompatibleModelProvider {
         if let Some(max_output_tokens) = self.config.max_output_tokens {
             body["max_tokens"] = json!(max_output_tokens);
         }
+        if let Some(model) = model {
+            catalog_api::chat_options(&mut body, model, &self.config);
+        }
         body
     }
 }
 
+fn request_scope(
+    config: &DirectModelProviderConfig,
+    scope: &mut Option<std::sync::Weak<str>>,
+    project: &str,
+) -> Option<Arc<str>> {
+    if !config.auth_source.uses_client(config.kind.id()) {
+        return None;
+    }
+    let owner = Arc::<str>::from(project);
+    *scope = Some(Arc::downgrade(&owner));
+    Some(owner)
+}
+
 impl ModelProvider for OpenAiCompatibleModelProvider {
+    fn request_scope(&mut self, project: &str) -> Option<Arc<str>> {
+        request_scope(&self.config, &mut self.bridge_scope, project)
+    }
+
     fn next_step(
         &mut self,
         request: &ModelRequest,
         updates: Option<&mpsc::SyncSender<String>>,
     ) -> Result<ModelProviderStep, RuntimeError> {
         self.seed_messages(request);
-        let (endpoint, http) = if self.config.kind == DirectModelProviderKind::GitHubCopilot {
-            github_copilot_request(
+        if self
+            .config
+            .auth_source
+            .delegates_model(self.config.kind.id())
+        {
+            return bridge::turn(self, request, updates);
+        }
+        let model = self.config.kind.catalog_model(&self.config.model);
+        let api = structured::api(&self.config);
+        let stream = self.config.stream || api.is_some();
+        let body = self.request_body(stream);
+        let started = Instant::now();
+        let (endpoint, result) = if self.config.kind == DirectModelProviderKind::Google {
+            catalog_api::send_google(self, &body)?
+        } else if matches!(self.config.kind, DirectModelProviderKind::Catalog(_)) {
+            catalog_api::send(
                 &self.agent,
                 &self.config,
-                &self.messages,
-                "/chat/completions",
+                &request.thread_id,
+                &body,
+                self.bridge_scope.as_ref(),
+            )?
+        } else if self.config.kind == DirectModelProviderKind::GitHubCopilot {
+            copilot_send(
+                &self.agent,
+                &self.config.auth_source,
+                self.config.base_url.as_deref(),
+                copilot_path(&self.config.model),
+                CopilotRequest::Turn(&self.messages, &body, &request.thread_id),
             )?
         } else {
             let endpoint = self.endpoint();
@@ -1386,18 +1502,31 @@ impl ModelProvider for OpenAiCompatibleModelProvider {
                 .post(&endpoint)
                 .set("authorization", &format!("Bearer {}", self.api_key()?))
                 .set("content-type", "application/json");
-            (endpoint, http)
+            (endpoint, http.send_json(body))
         };
-        let stream = self.config.stream;
-        let body = self.request_body(stream);
-        let started = Instant::now();
-        let response = provider_http_response(self.config.kind, http.send_json(body))?;
+        let response = provider_http_response(&self.config, result)?;
         let status = response.status();
-        let (step, message, chunk_count, known_token_usage) = if stream {
+        let quota = rate_limits(self.config.kind.id(), &response);
+        let (step, message, chunk_count, known_token_usage) = if let Some(api) = api {
+            structured::read(
+                BufReader::new(response.into_reader()),
+                api,
+                &self.tools,
+                updates,
+            )?
+        } else if model.is_some_and(|m| m.api == ModelApi::Messages) {
+            messages::read(
+                BufReader::new(response.into_reader()),
+                stream,
+                &self.tools,
+                updates,
+            )?
+        } else if stream {
             parse_openai_compatible_stream(
                 BufReader::new(response.into_reader()),
                 &self.tools,
                 updates,
+                model.is_some_and(|m| m.replay),
             )?
         } else {
             let value = response.into_json::<Value>().map_err(|error| {
@@ -1414,7 +1543,7 @@ impl ModelProvider for OpenAiCompatibleModelProvider {
             (step, message, chunk_count, known_token_usage)
         };
         self.messages.push(message);
-        let diagnostics = vec![provider_diagnostic(
+        let mut diagnostics = vec![provider_diagnostic(
             &self.config,
             &endpoint,
             status,
@@ -1425,6 +1554,7 @@ impl ModelProvider for OpenAiCompatibleModelProvider {
             request.history.len(),
             known_token_usage,
         )];
+        diagnostics[0].metadata.extend(quota);
         let known_token_delta = known_token_usage
             .and_then(ProviderTokenUsage::total)
             .unwrap_or(0);
@@ -1440,16 +1570,29 @@ impl ModelProvider for OpenAiCompatibleModelProvider {
         call: &ToolCall,
         result: &ToolResult,
     ) -> Result<(), RuntimeError> {
-        self.messages.push(json!({
+        let mut message = json!({
             "role": "tool",
             "tool_call_id": call.id,
             "content": openai_tool_result_content(result),
-        }));
+        });
+        if result.status != ToolResultStatus::Ok
+            && (self.config.auth_source.uses_client(self.config.kind.id())
+                || structured::api(&self.config).is_some()
+                || self
+                    .config
+                    .kind
+                    .catalog_model(&self.config.model)
+                    .is_some_and(|m| m.api == ModelApi::Messages))
+        {
+            message["is_error"] = json!(true);
+        }
+        self.messages.push(message);
         Ok(())
     }
 
     fn snapshot(&self) -> Option<DirectProviderResumeState> {
         Some(DirectProviderResumeState {
+            subscription_agent: self.subscription_agent.clone(),
             config: self.config.clone(),
             messages: self.messages.clone(),
             completed_model_steps: None,
@@ -1471,7 +1614,15 @@ pub(super) struct GitHubCopilotAuth {
 }
 
 pub fn github_copilot_auth_path() -> PathBuf {
-    std::env::var_os("OPPI_GITHUB_COPILOT_AUTH_PATH")
+    legacy_auth_path("OPPI_GITHUB_COPILOT_AUTH_PATH")
+}
+
+fn legacy_auth_path(variable: &str) -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = accounts::TEST_PATH.with(|p| p.borrow().clone()) {
+        return path.with_file_name("auth.json");
+    }
+    std::env::var_os(variable)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| default_oppi_agent_dir().join("auth.json"))
@@ -1482,25 +1633,37 @@ pub(super) fn parse_github_copilot_auth(raw: &Value) -> Option<GitHubCopilotAuth
     if credential.get("type").and_then(Value::as_str) != Some("oauth") {
         return None;
     }
+    let mut enterprise_domain: Option<String> = None;
+    for key in ["enterpriseUrl", "enterpriseDomain"] {
+        let Some(value) = credential.get(key).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let host = value.as_str()?.trim().to_ascii_lowercase();
+        if host.is_empty() {
+            continue;
+        }
+        if !valid_host(&host)
+            || enterprise_domain
+                .as_ref()
+                .is_some_and(|prior| prior != &host)
+        {
+            return None;
+        }
+        enterprise_domain = Some(host);
+    }
     Some(GitHubCopilotAuth {
         access_token: credential
             .get("access")?
             .as_str()
-            .filter(|s| !s.trim().is_empty())?
+            .filter(|s| accounts::key_valid(s))?
             .to_string(),
         refresh_token: credential
             .get("refresh")?
             .as_str()
-            .filter(|s| !s.trim().is_empty())?
+            .filter(|s| accounts::key_valid(s))?
             .to_string(),
         expires: credential.get("expires")?.as_i64()?,
-        enterprise_domain: credential
-            .get("enterpriseUrl")
-            .or_else(|| credential.get("enterpriseDomain"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
+        enterprise_domain,
     })
 }
 
@@ -1527,14 +1690,30 @@ pub(super) fn read_github_copilot_auth_json(path: &Path) -> Result<Value, Runtim
     })
 }
 
-fn github_copilot_base_url_from_token(token: &str) -> Option<String> {
+pub(super) fn valid_host(host: &str) -> bool {
+    host.len() <= 253
+        && host.contains('.')
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+}
+
+pub(super) fn github_copilot_base_url_from_token(token: &str) -> Option<String> {
     token.split(';').find_map(|part| {
         let (key, value) = part.split_once('=')?;
         if key.trim() != "proxy-ep" {
             return None;
         }
         let api_host = value.trim().strip_prefix("proxy.").unwrap_or(value.trim());
-        Some(format!("https://api.{api_host}"))
+        (valid_host(api_host)
+            && (api_host == "githubcopilot.com" || api_host.ends_with(".githubcopilot.com")))
+        .then(|| format!("https://api.{api_host}"))
     })
 }
 
@@ -1542,13 +1721,16 @@ pub(super) fn github_copilot_base_url(
     auth: &GitHubCopilotAuth,
     base_url: Option<&str>,
 ) -> Result<String, RuntimeError> {
-    let account = github_copilot_base_url_from_token(&auth.access_token)
-        .or_else(|| {
-            auth.enterprise_domain
-                .as_ref()
-                .map(|domain| format!("https://copilot-api.{domain}"))
-        })
-        .unwrap_or_else(|| GITHUB_COPILOT_DEFAULT_BASE_URL.to_string());
+    let account = match auth.enterprise_domain.as_deref() {
+        Some(domain) if domain.ends_with(".ghe.com") => format!("https://copilot-api.{domain}"),
+        _ => github_copilot_base_url_from_token(&auth.access_token)
+            .or_else(|| {
+                auth.enterprise_domain
+                    .as_ref()
+                    .map(|domain| format!("https://copilot-api.{domain}"))
+            })
+            .unwrap_or_else(|| GITHUB_COPILOT_DEFAULT_BASE_URL.to_string()),
+    };
     let Some(url) = base_url else {
         return Ok(account);
     };
@@ -1578,38 +1760,45 @@ fn github_copilot_token_url(domain: Option<&str>) -> String {
     )
 }
 
-fn refresh_github_copilot_auth(
+pub(super) fn github_gateway(
     agent: &ureq::Agent,
-    auth: &GitHubCopilotAuth,
-) -> Result<GitHubCopilotAuth, RuntimeError> {
-    let url = github_copilot_token_url(auth.enterprise_domain.as_deref());
+    github_token: &str,
+    enterprise: Option<&str>,
+) -> Result<(String, i64), RuntimeError> {
+    let url = github_copilot_token_url(enterprise);
+    #[cfg(test)]
+    let url = accounts::fixture_url(&url);
     let response = github_copilot_headers(agent.get(&url))
         .set("accept", "application/json")
-        .set("authorization", &format!("Bearer {}", auth.refresh_token))
+        .set("authorization", &format!("Bearer {github_token}"))
         .call()
         .map_err(|error| match error {
             ureq::Error::Status(status, _) => RuntimeError::new(
-                "provider_auth_refresh_failed",
+                if status == 401 {
+                    "provider_auth_rejected"
+                } else {
+                    "provider_auth_refresh_failed"
+                },
                 RuntimeErrorCategory::Provider,
-                format!("GitHub Copilot token refresh failed with HTTP status {status}. Run `/login subscription copilot --force`."),
+                format!("GitHub Copilot token refresh failed with HTTP status {status}."),
             ),
-            other => RuntimeError::new(
+            _ => RuntimeError::new(
                 "provider_auth_refresh_failed",
                 RuntimeErrorCategory::Provider,
-                format!("GitHub Copilot token refresh transport failed: {other}"),
+                "GitHub Copilot token refresh failed. Check your connection.",
             ),
         })?;
-    let value = response.into_json::<Value>().map_err(|error| {
+    let value = accounts::sign_in_json(response).map_err(|e| {
         RuntimeError::new(
             "provider_auth_refresh_failed",
             RuntimeErrorCategory::Provider,
-            format!("GitHub Copilot token refresh returned invalid JSON: {error}"),
+            e,
         )
     })?;
     let access = value
         .get("token")
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
+        .filter(|value| accounts::key_valid(value))
         .ok_or_else(|| {
             RuntimeError::new(
                 "provider_auth_refresh_failed",
@@ -1628,21 +1817,44 @@ fn refresh_github_copilot_auth(
                 "GitHub Copilot token refresh did not return expires_at".to_string(),
             )
         })?;
+    let expires = expires_at.saturating_mul(1000);
+    let now = now_millis_i64();
+    if expires <= now {
+        return Err(RuntimeError::new(
+            "provider_auth_refresh_failed",
+            RuntimeErrorCategory::Provider,
+            "GitHub returned an expired Copilot token.",
+        ));
+    }
+    Ok((
+        access.to_owned(),
+        expires.saturating_sub(300_000.min((expires - now) / 4)),
+    ))
+}
+
+fn refresh_github_copilot_auth(
+    agent: &ureq::Agent,
+    auth: &GitHubCopilotAuth,
+) -> Result<GitHubCopilotAuth, RuntimeError> {
+    let (access_token, expires) = github_gateway(
+        agent,
+        &auth.refresh_token,
+        auth.enterprise_domain.as_deref(),
+    )?;
     Ok(GitHubCopilotAuth {
-        access_token: access.to_string(),
+        access_token,
         refresh_token: auth.refresh_token.clone(),
-        expires: expires_at
-            .saturating_mul(1000)
-            .saturating_sub(5 * 60 * 1000),
+        expires,
         enterprise_domain: auth.enterprise_domain.clone(),
     })
 }
 
 fn read_or_refresh_github_copilot_auth(
     agent: &ureq::Agent,
+    rejected: Option<&GitHubCopilotAuth>,
 ) -> Result<GitHubCopilotAuth, RuntimeError> {
     let path = github_copilot_auth_path();
-    let _lock = CodexAuthLock::acquire(&path)?;
+    let _lock = AuthStoreLock::acquire(&path)?;
     let mut data = read_github_copilot_auth_json(&path)?;
     let auth = parse_github_copilot_auth(&data).ok_or_else(|| {
         RuntimeError::new(
@@ -1654,28 +1866,27 @@ fn read_or_refresh_github_copilot_auth(
             ),
         )
     })?;
-    if auth.expires > now_millis_i64().saturating_add(60_000) {
+    if rejected.is_some_and(|prior| {
+        prior.refresh_token != auth.refresh_token
+            || prior.enterprise_domain != auth.enterprise_domain
+    }) {
+        return Err(RuntimeError::new(
+            "provider_account_changed",
+            RuntimeErrorCategory::Provider,
+            "GitHub Copilot account changed. Please resubmit the request.",
+        ));
+    }
+    if rejected.is_none_or(|prior| prior.access_token != auth.access_token)
+        && auth.expires > now_millis_i64().saturating_add(60_000)
+    {
         return Ok(auth);
     }
     let refreshed = refresh_github_copilot_auth(agent, &auth)?;
-    let mut credential = json!({
-        "type": "oauth",
-        "access": refreshed.access_token,
-        "refresh": refreshed.refresh_token,
-        "expires": refreshed.expires,
-    });
-    if let Some(domain) = &refreshed.enterprise_domain {
-        credential["enterpriseUrl"] = json!(domain);
-    }
-    data[GITHUB_COPILOT_PROVIDER_ID] = credential;
+    let credential = &mut data[GITHUB_COPILOT_PROVIDER_ID];
+    credential["access"] = json!(refreshed.access_token);
+    credential["expires"] = json!(refreshed.expires);
     write_auth_store(&path, &data)?;
-    parse_github_copilot_auth(&data).ok_or_else(|| {
-        RuntimeError::new(
-            "provider_auth_invalid",
-            RuntimeErrorCategory::Provider,
-            "GitHub Copilot OAuth credential could not be re-read after refresh".to_string(),
-        )
-    })
+    Ok(refreshed)
 }
 
 pub(super) fn github_copilot_initiator(messages: &[Value]) -> &'static str {
@@ -1690,67 +1901,240 @@ pub(super) fn github_copilot_initiator(messages: &[Value]) -> &'static str {
 }
 
 pub fn github_copilot_auth_present_at(path: &Path) -> bool {
-    read_github_copilot_auth_json(path)
-        .ok()
-        .and_then(|raw| parse_github_copilot_auth(&raw))
-        .is_some()
+    matches!(github_copilot_host_at(path), Ok(Some(_)))
+}
+
+pub fn github_copilot_host_at(path: &Path) -> Result<Option<String>, String> {
+    if !path
+        .try_exists()
+        .map_err(|_| "Cannot check the GitHub Copilot sign-in store.")?
+    {
+        return Ok(None);
+    }
+    let raw = read_github_copilot_auth_json(path).map_err(|e| e.message)?;
+    if raw[GITHUB_COPILOT_PROVIDER_ID]["type"] != "oauth" {
+        return Ok(None);
+    }
+    let auth = parse_github_copilot_auth(&raw).ok_or(
+        "The existing Copilot login is incomplete or has conflicting hosts. Choose a connection explicitly in /login copilot.",
+    )?;
+    Ok(Some(
+        auth.enterprise_domain
+            .unwrap_or_else(|| GITHUB_COPILOT_DEFAULT_DOMAIN.into()),
+    ))
 }
 
 pub fn github_copilot_headers(request: ureq::Request) -> ureq::Request {
     request
-        .set("User-Agent", "GitHubCopilotChat/0.35.0")
-        .set("Editor-Version", "vscode/1.107.0")
-        .set("Editor-Plugin-Version", "copilot-chat/0.35.0")
-        .set("Copilot-Integration-Id", "vscode-chat")
+        .set("User-Agent", concat!("OPPi/", env!("CARGO_PKG_VERSION")))
+        .set(
+            "Editor-Version",
+            concat!("oppi/", env!("CARGO_PKG_VERSION")),
+        )
+        .set(
+            "Editor-Plugin-Version",
+            concat!("oppi/", env!("CARGO_PKG_VERSION")),
+        )
+        .set("Copilot-Integration-Id", "oppi")
 }
 
-fn copilot_responses_model(id: &str) -> bool {
-    id.starts_with("gpt-5") || id.starts_with("gpt-6")
+fn copilot_path(id: &str) -> &'static str {
+    match DirectModelProviderKind::GitHubCopilot
+        .catalog_model(id)
+        .map(|m| m.api)
+    {
+        Some(ModelApi::Messages) => "/v1/messages",
+        Some(ModelApi::Responses) => "/responses",
+        None if id.starts_with("gpt-5") || id.starts_with("gpt-6") => "/responses",
+        _ => "/chat/completions",
+    }
+}
+
+fn reflects_credential(label: &str, secrets: &[impl AsRef<str>]) -> bool {
+    secrets.iter().any(|key| {
+        let key = key.as_ref();
+        !key.is_empty() && (label == key || key.len() >= 8 && label.contains(key))
+    })
+}
+
+enum CopilotRequest<'a> {
+    Turn(&'a [Value], &'a Value, &'a str),
+    Models(&'a mut Vec<String>),
+}
+
+fn copilot_send(
+    agent: &ureq::Agent,
+    source: &AuthSource,
+    base_url: Option<&str>,
+    path: &str,
+    request: CopilotRequest<'_>,
+) -> Result<(String, Result<ureq::Response, ureq::Error>), RuntimeError> {
+    let (turn, mut catalog_keys) = match request {
+        CopilotRequest::Turn(messages, body, session) => (Some((messages, body, session)), None),
+        CopilotRequest::Models(keys) => (None, Some(keys)),
+    };
+    let mut send = |base: &str, key: &str| {
+        if let Some(keys) = catalog_keys.as_mut() {
+            keys.push(key.to_owned());
+        }
+        #[cfg(test)]
+        let base = if base_url.is_none() {
+            accounts::fixture_url(base)
+        } else {
+            base.to_string()
+        };
+        #[cfg(test)]
+        let base = base.as_str();
+        let base = if path == "/v1/messages" {
+            base.strip_suffix("/v1").unwrap_or(base)
+        } else {
+            base
+        };
+        let endpoint = format!("{base}{path}");
+        let http = github_copilot_headers(
+            agent.request(if turn.is_some() { "POST" } else { "GET" }, &endpoint),
+        )
+        .set("authorization", &format!("Bearer {key}"));
+        let response = if let Some((messages, body, session)) = turn {
+            let http = if path == "/v1/messages" {
+                http.set("anthropic-version", "2023-06-01")
+            } else {
+                http
+            };
+            let http = if !session.is_empty()
+                && session.len() <= 128
+                && session.bytes().all(|b| b.is_ascii_graphic())
+            {
+                http.set("X-Client-Session-Id", session)
+            } else {
+                http
+            };
+            http.set("content-type", "application/json")
+                .set(
+                    "accept",
+                    if body["stream"] == true {
+                        "text/event-stream"
+                    } else {
+                        "application/json"
+                    },
+                )
+                .set("X-Initiator", github_copilot_initiator(messages))
+                .set("Openai-Intent", "conversation-edits")
+                .send_json(body)
+        } else {
+            http.set("accept", "application/json")
+                .set("X-GitHub-Api-Version", "2026-06-01")
+                .call()
+        };
+        (endpoint, response)
+    };
+    if source.is_environment() {
+        let mut request = |auth: &GitHubCopilotAuth| -> Result<_, RuntimeError> {
+            if turn.is_none()
+                && base_url.is_none()
+                && auth.enterprise_domain.is_none()
+                && !auth.access_token.contains("proxy-ep=")
+            {
+                return Err(RuntimeError::new(
+                    "provider_endpoint_invalid",
+                    RuntimeErrorCategory::Provider,
+                    "No Copilot account endpoint.",
+                ));
+            }
+            Ok(send(
+                &github_copilot_base_url(auth, base_url)?,
+                &auth.access_token,
+            ))
+        };
+        let auth = read_or_refresh_github_copilot_auth(agent, None)?;
+        let result = request(&auth)?;
+        if base_url.is_none() && matches!(result.1, Err(ureq::Error::Status(401, _))) {
+            return request(&read_or_refresh_github_copilot_auth(agent, Some(&auth))?);
+        }
+        return Ok(result);
+    }
+    if base_url.is_some() {
+        return Err(RuntimeError::new(
+            "provider_endpoint_invalid",
+            RuntimeErrorCategory::Provider,
+            "Copilot tokens require the GitHub endpoint.",
+        ));
+    }
+    let enterprise = match source {
+        AuthSource::Account(name) => accounts::copilot_enterprise(name, None)
+            .map_err(accounts::auth_error)?
+            .map(|host| (name, host)),
+        _ => None,
+    };
+    let token = |rejected: Option<&str>| {
+        match &enterprise {
+            Some((name, host)) => accounts::enterprise_gateway(agent, name, host, rejected),
+            None => accounts::resolve(DirectModelProviderKind::GitHubCopilot, source, rejected),
+        }
+        .map_err(accounts::auth_error)
+    };
+    let base = match &enterprise {
+        Some((_, host)) => format!("https://copilot-api.{host}"),
+        None => "https://api.githubcopilot.com".into(),
+    };
+    let key = token(None)?;
+    let result = send(&base, &key);
+    if matches!(source, AuthSource::Account(_))
+        && matches!(result.1, Err(ureq::Error::Status(401, _)))
+    {
+        return Ok(send(&base, &token(Some(&key))?));
+    }
+    Ok(result)
 }
 
 pub fn github_copilot_models(
     base_url: Option<&str>,
+    source: &AuthSource,
     timeout: Duration,
 ) -> Result<Vec<ModelRef>, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(timeout)
         .redirects(0)
         .build();
-    let auth = read_or_refresh_github_copilot_auth(&agent).map_err(|error| error.message)?;
-    if base_url.is_none()
-        && auth.enterprise_domain.is_none()
-        && !auth.access_token.contains("proxy-ep=")
-    {
-        return Err("no account endpoint".into());
+    let mut keys = Vec::new();
+    let (_, response) = copilot_send(
+        &agent,
+        source,
+        base_url,
+        "/models",
+        CopilotRequest::Models(&mut keys),
+    )
+    .map_err(|e| e.message)?;
+    let allowed = |s: &str| oppi_protocol::safe_model_label(s) && !reflects_credential(s, &keys);
+    let response = response.map_err(|error| match error {
+        ureq::Error::Status(status, _) => format!("HTTP {status}"),
+        _ => "connection failed".to_string(),
+    })?;
+    if response.status() != 200 {
+        return Err("Expected a direct GitHub model list.".into());
     }
-    let base = github_copilot_base_url(&auth, base_url).map_err(|error| error.message)?;
-    let response = github_copilot_headers(agent.get(&format!("{base}/models")))
-        .set("authorization", &format!("Bearer {}", auth.access_token))
-        .set("accept", "application/json")
-        .call()
-        .map_err(|error| match error {
-            ureq::Error::Status(status, _) => format!("HTTP {status}"),
-            _ => "connection failed".to_string(),
-        })?;
     let payload: Value = serde_json::from_reader(response.into_reader().take(4 * 1024 * 1024))
         .map_err(|_| "invalid catalog response".to_string())?;
     let mut models = Vec::new();
     let mut seen = BTreeSet::new();
-    for entry in payload["data"].as_array().ok_or("missing catalog")? {
+    let entries = payload["data"].as_array().ok_or("missing catalog")?;
+    let entries = &entries[..entries.len().min(4096)];
+    let has_picker = entries.iter().any(|e| {
+        e["model_picker_enabled"] == true
+            && e["policy"]["state"] != "disabled"
+            && e["capabilities"]["supports"]["tool_calls"] != false
+    });
+    for entry in entries {
         let Some(id) = entry["id"].as_str() else {
             continue;
         };
-        let path = if copilot_responses_model(id) {
-            "/responses"
-        } else {
-            "/chat/completions"
-        };
-        if id.is_empty()
-            || id.len() > 128
+        let path = copilot_path(id);
+        if !allowed(id)
             || !id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            || entry["model_picker_enabled"] == false
+            || (entry["model_picker_enabled"] == false
+                && (has_picker || entry["policy"]["state"] != "enabled"))
             || entry["policy"]["state"] == "disabled"
             || entry["capabilities"]["supports"]["tool_calls"] == false
             || entry["capabilities"]["type"]
@@ -1768,9 +2152,7 @@ pub fn github_copilot_models(
             provider: GITHUB_COPILOT_PROVIDER_ID.into(),
             display_name: entry["name"]
                 .as_str()
-                .filter(|s| {
-                    !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
-                })
+                .filter(|s| allowed(s))
                 .unwrap_or(id)
                 .to_string(),
             context_window: entry["capabilities"]["limits"]["max_context_window_tokens"]
@@ -1786,71 +2168,145 @@ pub fn github_copilot_models(
     Ok(models)
 }
 
-fn github_copilot_request(
-    agent: &ureq::Agent,
-    config: &DirectModelProviderConfig,
-    messages: &[Value],
-    path: &str,
-) -> Result<(String, ureq::Request), RuntimeError> {
-    let auth = read_or_refresh_github_copilot_auth(agent)?;
-    let base = github_copilot_base_url(&auth, config.base_url.as_deref())?;
-    let endpoint = format!("{base}{path}");
-    let request = github_copilot_headers(agent.post(&endpoint))
-        .set("authorization", &format!("Bearer {}", auth.access_token))
-        .set("content-type", "application/json")
-        .set("X-Initiator", github_copilot_initiator(messages))
-        .set("Openai-Intent", "conversation-edits");
-    Ok((endpoint, request))
-}
-
 fn provider_http_response(
-    kind: DirectModelProviderKind,
+    config: &DirectModelProviderConfig,
     result: Result<ureq::Response, ureq::Error>,
 ) -> Result<ureq::Response, RuntimeError> {
+    let kind = config.kind;
     let name = match kind {
         DirectModelProviderKind::OpenAiCodex => "Codex subscription provider",
         DirectModelProviderKind::GitHubCopilot => "GitHub Copilot",
+        DirectModelProviderKind::Google => "Gemini API",
+        DirectModelProviderKind::Kiro => "Kiro CLI",
+        DirectModelProviderKind::Catalog(p) => &p.spec().name,
         DirectModelProviderKind::OpenAiCompatible => "direct provider",
     };
+    if let Ok(r) = &result
+        && !(200..300).contains(&r.status())
+    {
+        return Err(RuntimeError::new(
+            "provider_http_error",
+            RuntimeErrorCategory::Provider,
+            format!(
+                "{name} returned HTTP {}. Redirects are disabled.",
+                r.status()
+            ),
+        ));
+    }
     result.map_err(|error| match error {
+        ureq::Error::Status(status, response) if matches!(kind,DirectModelProviderKind::Catalog(_)) => {
+            let request_id=response.header("x-request-id").filter(|s|s.starts_with("req_") && (12..=80).contains(&s.len())
+                && s.bytes().all(|c|c.is_ascii_alphanumeric() || c==b'_')).map(|s|format!(" Request {s}.")).unwrap_or_default();
+            let code:Value=serde_json::from_reader(response.into_reader().take(16384)).unwrap_or_default();
+            let hint=plan_error(&code).unwrap_or(match status {
+                401 | 403 if config.auth_source.is_cloud()=>"Check the selected workload identity, billing project and model permissions.",
+                401 | 403 if config.auth_source==AuthSource::Token=>"Renew the access token with its issuer. Check the token variable in /login.",
+                401 | 403 if matches!(config.auth_source,AuthSource::Account(_))=>"Check this account’s permissions and model access. Reconnect this profile in /login.",
+                401 | 403 => "Check the API key, selected plan and model access with /provider validate.",
+                402 => "Check your provider balance and billing settings.",
+                404 => "Check model availability with /model.",
+                429 => "Check your quota or wait before retrying.",
+                _ => "Check provider availability or choose another model with /model.",
+            });
+            RuntimeError::new("provider_http_error", RuntimeErrorCategory::Provider,format!("{name} HTTP {status}. {hint}{request_id}"))
+        }
         ureq::Error::Status(401, _) if kind == DirectModelProviderKind::OpenAiCodex => codex_login_rejected(),
+        ureq::Error::Status(401 | 403, _) if kind == DirectModelProviderKind::Google => RuntimeError::new(
+            "provider_auth_rejected",
+            RuntimeErrorCategory::Provider,
+            match &config.auth_source {
+                AuthSource::Account(_)|AuthSource::Cloud|AuthSource::CloudProfile(_)=>"Gemini denied access. Check your Google Cloud billing project, permissions and model access with /login.",
+                _=>"Gemini denied access. Check your API key and model access in Google AI Studio.",
+            },
+        ),
         ureq::Error::Status(401, _) if kind == DirectModelProviderKind::GitHubCopilot => RuntimeError::new(
             "provider_auth_rejected",
             RuntimeErrorCategory::Provider,
-            "GitHub Copilot rejected the sign-in. Run /login subscription copilot --force.",
+            match &config.auth_source{
+                AuthSource::Account(profile)=>format!("GitHub Copilot rejected this account. Run /login account github-copilot {profile} --force."),
+                AuthSource::KeyProfile(name)=>format!("Check Copilot Requests permission and replace this token with /login key github-copilot --name {name}."),
+                AuthSource::SavedKey=>"Check Copilot Requests permission and replace the token with /login key github-copilot.".into(),
+                AuthSource::Token=>"Check COPILOT_GITHUB_TOKEN and Copilot Requests permission.".into(),
+                _=>"GitHub Copilot rejected this sign-in. Reconnect with /login subscription copilot --force.".into(),
+            },
         ),
         ureq::Error::Status(403, _) if kind == DirectModelProviderKind::GitHubCopilot => RuntimeError::new(
             "provider_http_error",
             RuntimeErrorCategory::Provider,
             "GitHub Copilot denied access (403). Check your plan and organization settings or choose another model with /model.",
         ),
-        ureq::Error::Status(status, response) => {
-            let detail = response.into_string().unwrap_or_default();
-            let detail = if detail.trim().is_empty() {
-                String::new()
-            } else {
-                format!(": {}", compact_provider_error(&detail))
-            };
+        ureq::Error::Status(status, _) => {
             RuntimeError::new(
                 "provider_http_error",
                 RuntimeErrorCategory::Provider,
-                format!("{name} HTTP request failed with status {status}{detail}"),
+                format!("{name} HTTP request failed with status {status}"),
             )
         }
-        other => RuntimeError::new(
+        _ => RuntimeError::new(
             "provider_transport_error",
             RuntimeErrorCategory::Provider,
-            format!("{name} transport error: {other}"),
+            format!("{name} connection failed. Check your network and try again."),
         ),
     })
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct CodexAuth {
+fn plan_error(value: &Value) -> Option<&'static str> {
+    Some(
+        match value["error"]["code"]
+            .as_str()
+            .or_else(|| value["code"].as_str())?
+        {
+            "subscription_sharing_user_not_eligible" => {
+                "ChatGPT plan usage is unavailable for this account or workspace."
+            }
+            "subscription_sharing_usage_limit_exceeded" => {
+                "ChatGPT plan usage is limited for this app. Check https://chatgpt.com/settings/usage."
+            }
+            "subscription_sharing_usage_unavailable" => {
+                "ChatGPT usage could not be checked. Try again later."
+            }
+            "subscription_sharing_unsupported_capability" => {
+                "This model or feature is unavailable on the selected ChatGPT plan. Check /model."
+            }
+            "subscription_sharing_route_not_supported" => {
+                "This endpoint is unavailable to the ChatGPT plan."
+            }
+            "subscription_sharing_invalid_user" => {
+                "ChatGPT could not verify this profile. Check your selected account in /login."
+            }
+            "chatpass_v2_scope_not_authorized" | "chatpass_v2_invalid_authorization_context" => {
+                "This ChatGPT connection lacks permission for this operation. Review its grant in /login."
+            }
+            "subscription_sharing_user_unavailable" => {
+                "ChatGPT could not check this workspace. Try again later."
+            }
+            _ => return None,
+        },
+    )
+}
+
+#[derive(Clone)]
+pub struct CodexAuth {
     pub(super) access_token: String,
     pub(super) refresh_token: String,
-    pub(super) expires: i64,
+    pub expires: i64,
     pub(super) account_id: String,
+}
+
+impl CodexAuth {
+    pub fn allows_model_label(&self, label: &str) -> bool {
+        oppi_protocol::safe_model_label(label)
+            && !reflects_credential(
+                label,
+                &[&self.access_token, &self.refresh_token, &self.account_id],
+            )
+    }
+
+    pub fn authorize(&self, http: ureq::Request) -> ureq::Request {
+        http.set("authorization", &format!("Bearer {}", self.access_token))
+            .set("chatgpt-account-id", &self.account_id)
+            .set("originator", "oppi")
+    }
 }
 
 /// A model chosen for a main turn may also be reused by background helpers.
@@ -1868,6 +2324,7 @@ const PERSISTENT_PROMPT: &str =
 const MAX_PERSISTENT_MS: u64 = 24 * 60 * 60 * 1_000;
 
 pub(super) struct OpenAiResponsesModelProvider {
+    bridge_scope: Option<std::sync::Weak<str>>,
     pub(super) config: DirectModelProviderConfig,
     pub(super) agent: ureq::Agent,
     pub(super) messages: Vec<Value>,
@@ -1902,6 +2359,7 @@ impl OpenAiResponsesModelProvider {
             agent = agent.timeout(Duration::from_secs(120));
         }
         Self {
+            bridge_scope: None,
             config,
             agent: agent.build(),
             messages,
@@ -1909,24 +2367,6 @@ impl OpenAiResponsesModelProvider {
                 .into_iter()
                 .map(|definition| (openai_tool_name(&definition), definition))
                 .collect(),
-        }
-    }
-
-    fn endpoint(&self) -> String {
-        let base = self
-            .config
-            .base_url
-            .clone()
-            .or_else(|| std::env::var("OPPI_OPENAI_CODEX_BASE_URL").ok())
-            .or_else(|| std::env::var("OPPI_CODEX_BASE_URL").ok())
-            .unwrap_or_else(|| OPENAI_CODEX_DEFAULT_BASE_URL.to_string());
-        let base = base.trim_end_matches('/');
-        if base.ends_with("/codex/responses") {
-            base.to_string()
-        } else if base.ends_with("/codex") {
-            format!("{base}/responses")
-        } else {
-            format!("{base}/codex/responses")
         }
     }
 
@@ -1971,7 +2411,7 @@ impl OpenAiResponsesModelProvider {
             "tool_choice": "auto",
             "parallel_tool_calls": true,
         });
-        if self.config.kind == DirectModelProviderKind::GitHubCopilot {
+        if self.config.kind != DirectModelProviderKind::OpenAiCodex {
             if let Some(max) = self.config.max_output_tokens {
                 body["max_output_tokens"] = json!(max);
             }
@@ -2000,7 +2440,13 @@ impl OpenAiResponsesModelProvider {
         if self.config.fast_mode {
             body["service_tier"] = json!("priority");
         }
-        if let Some(deadline) = self.config.persistent_deadline_ms {
+        if let Some(model) = self.config.kind.catalog_model(&self.config.model) {
+            if model.levels == ["off"] {
+                body.as_object_mut().unwrap().remove("include");
+            } else if let Some(level) = catalog_api::effort(model, &self.config) {
+                body["reasoning"] = json!({"effort": if level=="off" {"none"} else {level}});
+            }
+        } else if let Some(deadline) = self.config.persistent_deadline_ms {
             // The ChatGPT Codex endpoint uses disabled fixed effort and a client-managed
             // turn budget. This is separate from the public Responses API clock tool.
             body["reasoning"] = json!({"effort": "disabled", "summary": "auto"});
@@ -2034,12 +2480,36 @@ impl OpenAiResponsesModelProvider {
                 "summary": "auto",
             });
         }
-        body["prompt_cache_key"] = json!(request.thread_id);
+        if self.config.kind.id() != "perplexity" {
+            body["prompt_cache_key"] = json!(request.thread_id);
+        }
+        if self.config.kind.id() == "openai"
+            && matches!(self.config.auth_source, AuthSource::Account(_))
+        {
+            let fields = body.as_object_mut().unwrap();
+            fields.remove("max_output_tokens");
+            fields.remove("temperature");
+            if let Some(tools) = fields.remove("tools") {
+                fields
+                    .get_mut("input")
+                    .unwrap()
+                    .as_array_mut()
+                    .unwrap()
+                    .insert(
+                        0,
+                        json!({"role":"developer","type":"additional_tools","tools":tools}),
+                    );
+            }
+        }
         body
     }
 }
 
 impl ModelProvider for OpenAiResponsesModelProvider {
+    fn request_scope(&mut self, project: &str) -> Option<Arc<str>> {
+        request_scope(&self.config, &mut self.bridge_scope, project)
+    }
+
     fn next_step(
         &mut self,
         request: &ModelRequest,
@@ -2060,15 +2530,24 @@ impl ModelProvider for OpenAiResponsesModelProvider {
         let body = self.request_body(request);
         let started = Instant::now();
         let (endpoint, response) = if self.config.kind == DirectModelProviderKind::GitHubCopilot {
-            let (endpoint, http) =
-                github_copilot_request(&self.agent, &self.config, &self.messages, "/responses")?;
-            (
-                endpoint,
-                http.set("accept", "text/event-stream").send_json(&body),
-            )
+            copilot_send(
+                &self.agent,
+                &self.config.auth_source,
+                self.config.base_url.as_deref(),
+                "/responses",
+                CopilotRequest::Turn(&self.messages, &body, &request.thread_id),
+            )?
+        } else if matches!(self.config.kind, DirectModelProviderKind::Catalog(_)) {
+            catalog_api::send(
+                &self.agent,
+                &self.config,
+                &request.thread_id,
+                &body,
+                self.bridge_scope.as_ref(),
+            )?
         } else {
+            let endpoint = openai_codex_responses_endpoint(Some(&self.config))?;
             let auth = self.auth()?;
-            let endpoint = self.endpoint();
             let authorized_request = |auth: &CodexAuth| {
                 let http = self.agent.post(&endpoint);
                 let http = if let Some(deadline) = self.config.persistent_deadline_ms {
@@ -2078,9 +2557,7 @@ impl ModelProvider for OpenAiResponsesModelProvider {
                 } else {
                     http
                 };
-                http.set("authorization", &format!("Bearer {}", auth.access_token))
-                    .set("chatgpt-account-id", &auth.account_id)
-                    .set("originator", "pi")
+                auth.authorize(http)
                     .set("User-Agent", &codex_user_agent())
                     .set("OpenAI-Beta", "responses=experimental")
                     .set("accept", "text/event-stream")
@@ -2104,22 +2581,25 @@ impl ModelProvider for OpenAiResponsesModelProvider {
             };
             (endpoint, response)
         };
-        let response = provider_http_response(self.config.kind, response)?;
+        let response = provider_http_response(&self.config, response)?;
         let status = response.status();
+        let quota = rate_limits(self.config.kind.id(), &response);
         let (step, output_items, chunk_count, known_token_usage) = parse_openai_codex_stream(
             BufReader::new(response.into_reader()),
             &self.tools,
             updates,
         )?;
-        if output_items.is_empty() {
+        let preserve_text = !output_items
+            .iter()
+            .any(|item| matches!(item["type"].as_str(), Some("message" | "function_call")));
+        self.messages.extend(output_items);
+        if preserve_text {
             let text = step.assistant_deltas.join("");
             if !text.trim().is_empty() {
                 self.messages.push(codex_assistant_message(&text));
             }
-        } else {
-            self.messages.extend(output_items);
         }
-        let diagnostics = vec![provider_diagnostic(
+        let mut diagnostics = vec![provider_diagnostic(
             &self.config,
             &endpoint,
             status,
@@ -2130,6 +2610,7 @@ impl ModelProvider for OpenAiResponsesModelProvider {
             request.history.len(),
             known_token_usage,
         )];
+        diagnostics[0].metadata.extend(quota);
         let known_token_delta = known_token_usage
             .and_then(ProviderTokenUsage::total)
             .unwrap_or(0);
@@ -2156,6 +2637,7 @@ impl ModelProvider for OpenAiResponsesModelProvider {
 
     fn snapshot(&self) -> Option<DirectProviderResumeState> {
         Some(DirectProviderResumeState {
+            subscription_agent: None,
             config: self.config.clone(),
             messages: self.messages.clone(),
             completed_model_steps: None,
@@ -2191,26 +2673,23 @@ pub(super) fn default_oppi_agent_dir() -> PathBuf {
         })
 }
 
-pub(super) fn codex_auth_path() -> PathBuf {
-    std::env::var_os("OPPI_OPENAI_CODEX_AUTH_PATH")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_oppi_agent_dir().join("auth.json"))
+pub fn codex_auth_path() -> PathBuf {
+    legacy_auth_path("OPPI_OPENAI_CODEX_AUTH_PATH")
 }
 
-pub(super) fn codex_auth_lock_path(path: &Path) -> PathBuf {
+pub fn codex_auth_lock_path(path: &Path) -> PathBuf {
     let mut lock_path = path.as_os_str().to_os_string();
     lock_path.push(".lock");
     PathBuf::from(lock_path)
 }
 
 #[derive(Debug)]
-struct CodexAuthLock {
+pub struct AuthStoreLock {
     pub(super) path: PathBuf,
 }
 
-impl CodexAuthLock {
-    fn acquire(auth_path: &Path) -> Result<Self, RuntimeError> {
+impl AuthStoreLock {
+    pub fn acquire(auth_path: &Path) -> Result<Self, RuntimeError> {
         if let Some(parent) = auth_path.parent() {
             fs::create_dir_all(parent).map_err(|error| {
                 RuntimeError::new(
@@ -2263,7 +2742,7 @@ impl CodexAuthLock {
     }
 }
 
-impl Drop for CodexAuthLock {
+impl Drop for AuthStoreLock {
     fn drop(&mut self) {
         let _ = remove_codex_auth_lock_path(&self.path);
     }
@@ -2301,10 +2780,22 @@ pub(super) fn parse_codex_auth(raw: &Value) -> Option<CodexAuth> {
         return None;
     }
     Some(CodexAuth {
-        access_token: credential.get("access")?.as_str()?.to_string(),
-        refresh_token: credential.get("refresh")?.as_str()?.to_string(),
+        access_token: credential
+            .get("access")?
+            .as_str()
+            .filter(|s| accounts::key_valid(s))?
+            .to_owned(),
+        refresh_token: credential
+            .get("refresh")?
+            .as_str()
+            .filter(|s| accounts::key_valid(s))?
+            .to_owned(),
         expires: credential.get("expires")?.as_i64()?,
-        account_id: credential.get("accountId")?.as_str()?.to_string(),
+        account_id: credential
+            .get("accountId")?
+            .as_str()
+            .filter(|s| accounts::key_valid(s))?
+            .to_owned(),
     })
 }
 
@@ -2377,7 +2868,7 @@ fn form_url_encode(input: &str) -> String {
         .collect()
 }
 
-fn codex_token_form(params: &[(&str, &str)]) -> String {
+pub fn oauth_form(params: &[(&str, &str)]) -> String {
     params
         .iter()
         .map(|(key, value)| format!("{}={}", form_url_encode(key), form_url_encode(value)))
@@ -2385,9 +2876,22 @@ fn codex_token_form(params: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-pub(super) fn codex_account_id_from_access_token(
-    access_token: &str,
-) -> Result<String, RuntimeError> {
+pub fn codex_client_id(previous_access: Option<&str>) -> Result<String, String> {
+    // Renew an existing grant only with its original client. New grants require an OPPi registration.
+    if let Some(token) = previous_access
+        && let Ok(claims) = codex_claims(token)
+        && let Some(id) = claims["client_id"]
+            .as_str()
+            .or_else(|| claims["azp"].as_str())
+        && accounts::key_valid(id)
+    {
+        return Ok(id.to_owned());
+    }
+    std::env::var("OPPI_CODEX_CLIENT_ID").ok().filter(|s|accounts::key_valid(s))
+        .ok_or_else(||"New Codex authorization needs a client registered for OPPi. Use /login account openai for native ChatGPT plan sign-in.".to_owned())
+}
+
+fn codex_claims(access_token: &str) -> Result<Value, RuntimeError> {
     let payload = access_token.split('.').nth(1).ok_or_else(|| {
         RuntimeError::new(
             "provider_auth_invalid",
@@ -2411,6 +2915,11 @@ pub(super) fn codex_account_id_from_access_token(
             format!("Could not parse Codex OAuth access-token payload: {error}"),
         )
     })?;
+    Ok(value)
+}
+
+pub fn codex_account_id_from_access_token(access_token: &str) -> Result<String, RuntimeError> {
+    let value = codex_claims(access_token)?;
     value
         .get("https://api.openai.com/auth")
         .and_then(|auth| auth.get("chatgpt_account_id"))
@@ -2427,13 +2936,21 @@ pub(super) fn codex_account_id_from_access_token(
 }
 
 fn refresh_codex_auth(agent: &ureq::Agent, auth: &CodexAuth) -> Result<CodexAuth, RuntimeError> {
-    let body = codex_token_form(&[
+    let client = codex_client_id(Some(&auth.access_token)).map_err(|e| {
+        RuntimeError::new("provider_auth_missing", RuntimeErrorCategory::Provider, e)
+    })?;
+    let body = oauth_form(&[
         ("grant_type", "refresh_token"),
         ("refresh_token", &auth.refresh_token),
-        ("client_id", OPENAI_CODEX_CLIENT_ID),
+        ("client_id", &client),
     ]);
+    let url = OPENAI_CODEX_TOKEN_URL;
+    #[cfg(test)]
+    let url = accounts::fixture_url(url);
+    #[cfg(test)]
+    let url = url.as_str();
     let response = agent
-        .post(OPENAI_CODEX_TOKEN_URL)
+        .post(url)
         .set("content-type", "application/x-www-form-urlencoded")
         .send_string(&body)
         .map_err(|error| match error {
@@ -2442,23 +2959,23 @@ fn refresh_codex_auth(agent: &ureq::Agent, auth: &CodexAuth) -> Result<CodexAuth
                 RuntimeErrorCategory::Provider,
                 format!("Codex OAuth refresh failed with HTTP status {status}. Use /login subscription codex --force to reconnect."),
             ),
-            other => RuntimeError::new(
+            _ => RuntimeError::new(
                 "provider_auth_refresh_failed",
                 RuntimeErrorCategory::Provider,
-                format!("Codex OAuth refresh transport failed: {other}"),
+                "Codex OAuth refresh failed. Check your connection.",
             ),
         })?;
-    let value = response.into_json::<Value>().map_err(|error| {
+    let value = accounts::sign_in_json(response).map_err(|e| {
         RuntimeError::new(
             "provider_auth_refresh_failed",
             RuntimeErrorCategory::Provider,
-            format!("Codex OAuth refresh returned invalid JSON: {error}"),
+            e,
         )
     })?;
     let access = value
         .get("access_token")
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
+        .filter(|value| accounts::key_valid(value))
         .ok_or_else(|| {
             RuntimeError::new(
                 "provider_auth_refresh_failed",
@@ -2469,7 +2986,7 @@ fn refresh_codex_auth(agent: &ureq::Agent, auth: &CodexAuth) -> Result<CodexAuth
     let refresh = value
         .get("refresh_token")
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
+        .filter(|value| accounts::key_valid(value))
         .ok_or_else(|| {
             RuntimeError::new(
                 "provider_auth_refresh_failed",
@@ -2508,38 +3025,37 @@ pub(super) fn read_or_refresh_codex_auth(agent: &ureq::Agent) -> Result<CodexAut
     codex_request_auth(agent, None)
 }
 
-pub(super) fn codex_request_auth(
+pub fn read_codex_auth_at(path: &Path) -> Result<CodexAuth, RuntimeError> {
+    parse_codex_auth(&read_codex_auth_json(path)?).ok_or_else(|| missing_codex_auth(path))
+}
+
+fn missing_codex_auth(path: &Path) -> RuntimeError {
+    RuntimeError::new(
+        "provider_auth_missing",
+        RuntimeErrorCategory::Provider,
+        format!(
+            "No ChatGPT/Codex OAuth credential named `{OPENAI_CODEX_PROVIDER_ID}` found in {}. Run `/login subscription codex` first.",
+            path.display()
+        ),
+    )
+}
+
+pub fn codex_request_auth(
     agent: &ureq::Agent,
     rejected: Option<&CodexAuth>,
 ) -> Result<CodexAuth, RuntimeError> {
     let path = codex_auth_path();
-    let data = read_codex_auth_json(&path)?;
-    let auth = parse_codex_auth(&data).ok_or_else(|| {
-        RuntimeError::new(
-            "provider_auth_missing",
-            RuntimeErrorCategory::Provider,
-            format!(
-                "No ChatGPT/Codex OAuth credential named `{OPENAI_CODEX_PROVIDER_ID}` found in {}. Run `/login subscription codex` first.",
-                path.display()
-            ),
-        )
-    })?;
+    let auth = read_codex_auth_at(&path)?;
     if rejected.is_none() && auth.expires > now_millis_i64().saturating_add(60_000) {
         return Ok(auth);
     }
-    let _lock = CodexAuthLock::acquire(&path)?;
+    let _lock = AuthStoreLock::acquire(&path)?;
     let mut data = read_codex_auth_json(&path)?;
-    let auth = parse_codex_auth(&data).ok_or_else(|| {
-        RuntimeError::new(
-            "provider_auth_missing",
-            RuntimeErrorCategory::Provider,
-            format!(
-                "No ChatGPT/Codex OAuth credential named `{OPENAI_CODEX_PROVIDER_ID}` found in {}. Run `/login subscription codex` first.",
-                path.display()
-            ),
-        )
-    })?;
-    if rejected.is_some_and(|prior| prior.account_id != auth.account_id) {
+    let previous_id = &auth.account_id;
+    let auth = parse_codex_auth(&data).ok_or_else(|| missing_codex_auth(&path))?;
+    if *previous_id != auth.account_id
+        || rejected.is_some_and(|prior| prior.account_id != auth.account_id)
+    {
         return Err(RuntimeError::new(
             "provider_account_changed",
             RuntimeErrorCategory::Provider,
@@ -2555,26 +3071,17 @@ pub(super) fn codex_request_auth(
     if refreshed.account_id != auth.account_id {
         return Err(codex_login_rejected());
     }
-    data[OPENAI_CODEX_PROVIDER_ID] = json!({
-        "type": "oauth",
-        "access": refreshed.access_token,
-        "refresh": refreshed.refresh_token,
-        "expires": refreshed.expires,
-        "accountId": refreshed.account_id,
-    });
+    let credential = &mut data[OPENAI_CODEX_PROVIDER_ID];
+    credential["access"] = json!(refreshed.access_token);
+    credential["refresh"] = json!(refreshed.refresh_token);
+    credential["expires"] = json!(refreshed.expires);
     write_auth_store(&path, &data)?;
-    parse_codex_auth(&data).ok_or_else(|| {
-        RuntimeError::new(
-            "provider_auth_invalid",
-            RuntimeErrorCategory::Provider,
-            "Codex OAuth credential could not be re-read after refresh".to_string(),
-        )
-    })
+    Ok(refreshed)
 }
 
 pub(super) fn codex_user_agent() -> String {
     format!(
-        "pi ({} {}; {})",
+        "oppi ({} {}; {})",
         std::env::consts::OS,
         std::env::consts::FAMILY,
         std::env::consts::ARCH
@@ -2686,7 +3193,7 @@ fn push_codex_function_call(
 ) {
     if let Some(raw) = codex_function_call_to_openai_raw(&item)
         && let Some(id) = raw.get("id").and_then(Value::as_str)
-        && seen_ids.insert(id.to_string())
+        && seen_ids.insert(item["call_id"].as_str().unwrap_or(id).to_string())
     {
         raw_tool_calls.push(raw);
         final_items.push(item);
@@ -2733,6 +3240,7 @@ pub(super) fn parse_openai_codex_stream<R: BufRead>(
     RuntimeError,
 > {
     let mut content_chunks = Vec::new();
+    let mut completed_items = Vec::new();
     let mut final_items = Vec::new();
     let mut raw_tool_calls = Vec::new();
     let mut partial_calls: BTreeMap<String, PartialCodexFunctionCall> = BTreeMap::new();
@@ -2762,7 +3270,7 @@ pub(super) fn parse_openai_codex_stream<R: BufRead>(
                     .join("\n");
                 block.clear();
                 if data == "[DONE]" {
-                    break;
+                    return Err(incomplete_stream());
                 }
                 if !data.is_empty() {
                     let event: Value = serde_json::from_str(&data).map_err(|error| {
@@ -2787,7 +3295,8 @@ pub(super) fn parse_openai_codex_stream<R: BufRead>(
                                 content_chunks.push(delta.to_string());
                             }
                         }
-                        "response.function_call_arguments.delta" => {
+                        "response.function_call_arguments.delta"
+                        | "response.function_call_arguments.done" => {
                             let item_id = event
                                 .get("item_id")
                                 .or_else(|| event.get("itemId"))
@@ -2796,7 +3305,9 @@ pub(super) fn parse_openai_codex_stream<R: BufRead>(
                                 .to_string();
                             let entry = partial_calls.entry(item_id.clone()).or_default();
                             entry.item_id.get_or_insert(item_id);
-                            if let Some(delta) = event.get("delta").and_then(Value::as_str) {
+                            if let Some(full) = event["arguments"].as_str() {
+                                entry.arguments = full.to_owned();
+                            } else if let Some(delta) = event.get("delta").and_then(Value::as_str) {
                                 entry.arguments.push_str(delta);
                             }
                         }
@@ -2821,80 +3332,38 @@ pub(super) fn parse_openai_codex_stream<R: BufRead>(
                         }
                         "response.output_item.done" => {
                             if let Some(item) = event.get("item") {
-                                match item.get("type").and_then(Value::as_str) {
-                                    Some("message") => {
-                                        let text = codex_item_text(item);
-                                        if !text.is_empty() && content_chunks.is_empty() {
-                                            forward_delta(updates, &text)?;
-                                            content_chunks.push(text);
-                                        }
-                                        final_items.push(item.clone());
-                                    }
-                                    Some("function_call") => push_codex_function_call(
-                                        &mut raw_tool_calls,
-                                        &mut final_items,
-                                        &mut seen_tool_ids,
-                                        item.clone(),
-                                    ),
-                                    _ => {}
-                                }
+                                completed_items.push(item.clone());
                             }
                         }
                         "response.incomplete" => return Err(incomplete_stream()),
                         "response.completed" | "response.done" => {
+                            if event["response"]["status"]
+                                .as_str()
+                                .is_some_and(|s| s != "completed")
+                                || !event["response"]["error"].is_null()
+                            {
+                                return Err(incomplete_stream());
+                            }
                             known_token_usage = provider_usage(&event, known_token_usage);
                             if let Some(items) = event
                                 .get("response")
                                 .and_then(|response| response.get("output"))
                                 .and_then(Value::as_array)
                             {
-                                for item in items {
-                                    match item.get("type").and_then(Value::as_str) {
-                                        Some("message") => {
-                                            let text = codex_item_text(item);
-                                            if !text.is_empty() && content_chunks.is_empty() {
-                                                forward_delta(updates, &text)?;
-                                                content_chunks.push(text);
-                                            }
-                                            if final_items.iter().all(|existing| existing != item) {
-                                                final_items.push(item.clone());
-                                            }
-                                        }
-                                        Some("function_call") => push_codex_function_call(
-                                            &mut raw_tool_calls,
-                                            &mut final_items,
-                                            &mut seen_tool_ids,
-                                            item.clone(),
-                                        ),
-                                        _ => {}
-                                    }
+                                // The terminal array is ordered. Some gateways send only item events.
+                                if !items.is_empty() {
+                                    completed_items.clone_from(items);
                                 }
                             }
                             break;
                         }
-                        "response.failed" => {
-                            let message = event
-                                .get("response")
-                                .and_then(|response| response.get("error"))
-                                .and_then(|error| error.get("message"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("Response failed");
+                        "response.failed" | "error" => {
+                            let message=plan_error(&event["response"]).or_else(||plan_error(&event))
+                                .unwrap_or("The provider failed to complete the response. Check your connection, model and quota.");
                             return Err(RuntimeError::new(
                                 "provider_response_failed",
                                 RuntimeErrorCategory::Provider,
-                                message.to_string(),
-                            ));
-                        }
-                        "error" => {
-                            let message = event
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .or_else(|| event.get("code").and_then(Value::as_str))
-                                .unwrap_or("Responses API returned an error event");
-                            return Err(RuntimeError::new(
-                                "provider_response_failed",
-                                RuntimeErrorCategory::Provider,
-                                message.to_string(),
+                                message,
                             ));
                         }
                         _ => {}
@@ -2909,6 +3378,44 @@ pub(super) fn parse_openai_codex_stream<R: BufRead>(
         }
     }
 
+    for mut item in completed_items {
+        match item["type"].as_str() {
+            Some("message") => {
+                let text = codex_item_text(&item);
+                if !text.is_empty() && content_chunks.is_empty() {
+                    forward_delta(updates, &text)?;
+                    content_chunks.push(text);
+                }
+                final_items.push(item);
+            }
+            Some("reasoning") => {
+                if let Some(opaque) = item["encrypted_content"].as_str().filter(|s| !s.is_empty()) {
+                    let mut replay =
+                        json!({"type":"reasoning","encrypted_content":opaque,"summary":[]});
+                    if let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) {
+                        replay["id"] = json!(id);
+                    }
+                    final_items.push(replay);
+                }
+            }
+            Some("function_call") => {
+                if let Some(id) = item["id"].as_str()
+                    && let Some(partial) = partial_calls.remove(id)
+                    && item["arguments"].as_str().is_none_or(str::is_empty)
+                    && !item["arguments"].is_object()
+                {
+                    item["arguments"] = json!(partial.arguments);
+                }
+                push_codex_function_call(
+                    &mut raw_tool_calls,
+                    &mut final_items,
+                    &mut seen_tool_ids,
+                    item,
+                );
+            }
+            _ => {}
+        }
+    }
     for partial in partial_calls.values() {
         if let Some(item) = partial.to_item() {
             push_codex_function_call(
@@ -2934,9 +3441,16 @@ pub(super) fn parse_openai_codex_stream<R: BufRead>(
 }
 
 pub(super) fn uses_responses(config: &DirectModelProviderConfig) -> bool {
+    if config.auth_source.delegates_model(config.kind.id()) {
+        return false;
+    }
     config.kind == DirectModelProviderKind::OpenAiCodex
+        || config
+            .kind
+            .catalog_model(&config.model)
+            .is_some_and(|m| m.api == ModelApi::Responses)
         || (config.kind == DirectModelProviderKind::GitHubCopilot
-            && copilot_responses_model(&config.model))
+            && copilot_path(&config.model) == "/responses")
 }
 
 pub(super) fn model_provider(
@@ -2945,6 +3459,32 @@ pub(super) fn model_provider(
     tools: Vec<ToolDefinition>,
     resume_state: Option<DirectProviderResumeState>,
 ) -> Result<Box<dyn ModelProvider>, RuntimeError> {
+    if let Some(options) = config
+        .as_ref()
+        .or_else(|| resume_state.as_ref().map(|s| &s.config))
+    {
+        accounts::validate_source(options.kind, &options.auth_source).map_err(|e| {
+            RuntimeError::new(
+                "invalid_provider_config",
+                RuntimeErrorCategory::InvalidRequest,
+                e,
+            )
+        })?;
+        if !options.auth_source.is_environment()
+            && (options.base_url.is_some() || options.api_key_env.is_some())
+        {
+            return Err(RuntimeError::new(
+                "invalid_provider_config",
+                RuntimeErrorCategory::InvalidRequest,
+                "Saved credentials require a fixed provider destination and no key overrides.",
+            ));
+        }
+        if options.auth_source.delegates_model(options.kind.id()) {
+            bridge::validate(options)?;
+        } else if matches!(options.kind, DirectModelProviderKind::Catalog(_)) {
+            catalog_api::spec(options)?;
+        }
+    }
     if let Some(options) = config
         .as_ref()
         .or_else(|| resume_state.as_ref().map(|state| &state.config))
@@ -2967,6 +3507,20 @@ pub(super) fn model_provider(
     match (resume_state, config) {
         (Some(mut state), config) => {
             if let Some(mut config) = config {
+                if (state.subscription_agent.is_some()
+                    && (config.model != state.config.model
+                        || config.reasoning_effort != state.config.reasoning_effort))
+                    || config.kind != state.config.kind
+                    || config.auth_source != state.config.auth_source
+                    || config.base_url != state.config.base_url
+                    || config.api_key_env != state.config.api_key_env
+                {
+                    return Err(RuntimeError::new(
+                        "provider_connection_changed",
+                        RuntimeErrorCategory::InvalidRequest,
+                        "Resume with the same provider and connection. Start a new turn to switch.",
+                    ));
+                }
                 // A client may supply the provider again on resume. It cannot
                 // extend a running Persistent turn by recreating its deadline.
                 if config.reasoning_effort.as_deref() == Some("persistent")
@@ -3073,14 +3627,17 @@ struct PartialOpenAiToolCall {
     pub(super) call_type: Option<String>,
     pub(super) function_name: Option<String>,
     pub(super) arguments: String,
+    thought_signature: Option<String>,
 }
 
 pub(super) fn parse_openai_compatible_stream<R: BufRead>(
     reader: R,
     tools: &BTreeMap<String, ToolDefinition>,
     updates: Option<&mpsc::SyncSender<String>>,
-) -> Result<(ScriptedModelStep, Value, usize, Option<ProviderTokenUsage>), RuntimeError> {
+    replay_reasoning: bool,
+) -> Result<ProviderReply, RuntimeError> {
     let mut content_chunks = Vec::new();
+    let mut reasoning = String::new();
     let mut partial_calls: BTreeMap<u64, PartialOpenAiToolCall> = BTreeMap::new();
     let mut chunk_count = 0usize;
     let mut known_token_usage = None;
@@ -3113,11 +3670,11 @@ pub(super) fn parse_openai_compatible_stream<R: BufRead>(
             )
         })?;
         chunk_count += 1;
-        if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
+        if !value["error"].is_null() {
             return Err(RuntimeError::new(
                 "provider_response_failed",
                 RuntimeErrorCategory::Provider,
-                compact_provider_error(&error.to_string()),
+                "The provider reported an error while streaming. Check your connection, model and quota.",
             ));
         }
         if let Some(reason) = value["choices"][0]["finish_reason"].as_str() {
@@ -3135,6 +3692,9 @@ pub(super) fn parse_openai_compatible_stream<R: BufRead>(
         else {
             continue;
         };
+        if replay_reasoning && let Some(part) = delta["reasoning_content"].as_str() {
+            reasoning.push_str(part);
+        }
         if let Some(content) = delta.get("content").and_then(Value::as_str)
             && !content.is_empty()
         {
@@ -3168,6 +3728,11 @@ pub(super) fn parse_openai_compatible_stream<R: BufRead>(
                 {
                     partial.call_type = Some(call_type.to_string());
                 }
+                if let Some(signature) =
+                    raw["extra_content"]["google"]["thought_signature"].as_str()
+                {
+                    partial.thought_signature = Some(signature.to_owned());
+                }
                 if let Some(function) = raw.get("function") {
                     if let Some(name) = function.get("name").and_then(Value::as_str)
                         && !name.is_empty()
@@ -3199,6 +3764,9 @@ pub(super) fn parse_openai_compatible_stream<R: BufRead>(
             if let Some(id) = partial.id {
                 raw["id"] = json!(id);
             }
+            if let Some(signature) = partial.thought_signature {
+                raw["extra_content"] = json!({"google": {"thought_signature": signature}});
+            }
             raw
         })
         .collect::<Vec<_>>();
@@ -3211,6 +3779,9 @@ pub(super) fn parse_openai_compatible_stream<R: BufRead>(
         },
     });
     if !raw_tool_calls.is_empty() {
+        if !reasoning.is_empty() {
+            message["reasoning_content"] = Value::String(reasoning);
+        }
         message["tool_calls"] = Value::Array(raw_tool_calls);
     }
     let mut step = parse_openai_compatible_message(&message, tools)?;
@@ -3250,13 +3821,67 @@ fn provider_usage(
         result.cached = count(&details["cached_tokens"]).or(result.cached);
         result.written = count(&details["cache_write_tokens"]).or(result.written);
     }
+    // Messages reports cache reads and writes separately from fresh input.
+    if usage.get("cache_read_input_tokens").is_some()
+        || usage.get("cache_creation_input_tokens").is_some()
+    {
+        result.cached = count(&usage["cache_read_input_tokens"]);
+        result.written = count(&usage["cache_creation_input_tokens"]);
+        result.input_tokens = count(&usage["input_tokens"]).map(|n| {
+            n.saturating_add(result.cached.unwrap_or(0))
+                .saturating_add(result.written.unwrap_or(0))
+        });
+    } else if let Some(cached) = count(&usage["prompt_cache_hit_tokens"]) {
+        result.cached = Some(cached);
+    }
     result.nano_aiu = charge.or(result.nano_aiu);
+    result.usd_ticks = usage["cost_in_usd_ticks"].as_u64().or(result.usd_ticks);
     // A provider's unqualified "cost" may be credits in a custom unit.
     result.cost_usd = ["cost_usd", "costUsd"]
         .iter()
         .find_map(|key| usage[*key].as_f64().filter(|n| n.is_finite() && *n >= 0.))
         .or(result.cost_usd);
-    (result != ProviderTokenUsage::default()).then_some(result)
+    if result == ProviderTokenUsage::default() {
+        return None;
+    }
+    let amount = |v: &Value| v.as_f64().filter(|n| n.is_finite() && *n >= 0.);
+    result.credits = amount(&usage["cost"]).or(result.credits);
+    result.list_price = amount(&usage["cost"]["total_cost"]).or(result.list_price);
+    Some(result)
+}
+
+fn rate_limits(id: &str, response: &ureq::Response) -> Vec<(String, String)> {
+    let names: &[(&str, &str)] = match id {
+        "anthropic" => &[
+            (
+                "requestsRemaining",
+                "anthropic-ratelimit-requests-remaining",
+            ),
+            ("tokensRemaining", "anthropic-ratelimit-tokens-remaining"),
+            (
+                "inputTokensRemaining",
+                "anthropic-ratelimit-input-tokens-remaining",
+            ),
+            (
+                "outputTokensRemaining",
+                "anthropic-ratelimit-output-tokens-remaining",
+            ),
+        ],
+        "openai" | "openai-compatible" | "azure" => &[
+            ("requestsRemaining", "x-ratelimit-remaining-requests"),
+            ("tokensRemaining", "x-ratelimit-remaining-tokens"),
+        ],
+        _ => &[],
+    };
+    names
+        .iter()
+        .filter_map(|(name, header)| {
+            Some((
+                (*name).to_owned(),
+                response.header(header)?.parse::<u64>().ok()?.to_string(),
+            ))
+        })
+        .collect()
 }
 
 pub(super) fn provider_diagnostic(
@@ -3270,11 +3895,7 @@ pub(super) fn provider_diagnostic(
     history_message_count: usize,
     usage: Option<ProviderTokenUsage>,
 ) -> Diagnostic {
-    let provider_label = match config.kind {
-        DirectModelProviderKind::OpenAiCompatible => "openai-compatible",
-        DirectModelProviderKind::OpenAiCodex => "openai-codex",
-        DirectModelProviderKind::GitHubCopilot => "github-copilot",
-    };
+    let provider_label = config.kind.id();
     let mut metadata = BTreeMap::from([
         ("component".to_string(), "provider".to_string()),
         ("provider".to_string(), provider_label.to_string()),
@@ -3290,6 +3911,9 @@ pub(super) fn provider_diagnostic(
             history_message_count.to_string(),
         ),
     ]);
+    if !config.auth_source.is_environment() {
+        metadata.insert("authSource".into(), config.auth_source.label());
+    }
     if let Some(usage) = usage {
         if let Some(input) = usage.input_tokens {
             metadata.insert("inputTokens".to_string(), input.to_string());
@@ -3533,6 +4157,21 @@ pub(super) fn tool_call_from_provider_snapshot(
     call_id: &str,
 ) -> Option<ToolCall> {
     for message in state.messages.iter().rev() {
+        if message["role"] == "assistant"
+            && let Some(parts) = message["content"].as_array()
+        {
+            for part in parts {
+                if part["type"] == "tool_use" && part["id"] == call_id {
+                    let (namespace, name) = decode_openai_tool_name(part["name"].as_str()?);
+                    return Some(ToolCall {
+                        id: call_id.to_owned(),
+                        name,
+                        namespace,
+                        arguments: part["input"].clone(),
+                    });
+                }
+            }
+        }
         if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
             for raw in calls {
                 if raw.get("id").and_then(Value::as_str) != Some(call_id) {
@@ -3647,17 +4286,13 @@ fn openai_tool_result_content(result: &ToolResult) -> String {
     .to_string()
 }
 
-pub(super) fn compact_provider_error(detail: &str) -> String {
-    let compact = detail.split_whitespace().collect::<Vec<_>>().join(" ");
-    truncate_chars(&compact, 300)
-}
-
 pub(super) fn redacted_endpoint(endpoint: &str) -> String {
     let (scheme, rest) = endpoint
         .split_once("://")
         .map(|(scheme, rest)| (format!("{scheme}://"), rest))
         .unwrap_or_else(|| (String::new(), endpoint));
     let without_auth = rest.rsplit('@').next().unwrap_or(rest);
+    let without_auth = without_auth.split(['?', '#']).next().unwrap_or_default();
     format!("{scheme}{without_auth}")
 }
 

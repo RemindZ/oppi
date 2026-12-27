@@ -13,7 +13,8 @@ pub(super) fn render_settings_overlay(
     let theme = view.theme;
     let title = view.overlay_title.as_str();
     let grouped = matches!(title, "settings" | "help");
-    let query = grouped
+    let account = title.starts_with("login") || title.starts_with("Claude › cloud");
+    let query = (grouped || account)
         .then(|| view.settings_filter.trim())
         .filter(|q| !q.is_empty());
     let sections = if grouped {
@@ -25,7 +26,8 @@ pub(super) fn render_settings_overlay(
         .iter()
         .position(|section| section.indices.contains(&view.settings_selected))
         .unwrap_or(0);
-    let indices = if let Some(q) = query {
+    // Account rows already match the provider ID and each word in the query.
+    let indices = if let Some(q) = query.filter(|_| grouped) {
         filtered_settings_overlay_indices(&view.overlay_items, q)
     } else if let Some(section) = sections.get(active) {
         section.indices.clone()
@@ -57,18 +59,19 @@ pub(super) fn render_settings_overlay(
             .unwrap_or(0)
             .clamp(4, 10)
     } else {
-        indices.len().clamp(2, 13)
+        indices.len().clamp(2, if account { 20 } else { 13 })
     };
     let compact = width < 62;
     let setting = title.starts_with("setup ");
     let roomy = width >= 92
         && (grouped
+            || account
             || setting
             || title.starts_with("memory")
             || title.starts_with("Hoppi")
             || title.starts_with("settings ›")
             || title == "permissions");
-    let desired = if speed {
+    let desired = if speed || (setting && !roomy) {
         // Keep both alternatives and the full comparison visible as selection changes.
         let details = view
             .overlay_items
@@ -80,7 +83,12 @@ pub(super) fn render_settings_overlay(
     } else if roomy {
         (list_rows + 6 + usize::from(grouped || setting)).max(if setting { 15 } else { 14 })
     } else {
-        (list_rows + 6 + usize::from(grouped) + usize::from(compact) + usize::from(setting)).max(9)
+        (list_rows
+            + 6
+            + usize::from(grouped || query.is_some())
+            + usize::from(compact)
+            + usize::from(setting))
+        .max(9)
     } as u16;
     let height = max_height.min(desired);
     let popup = Rect::new(
@@ -116,7 +124,10 @@ pub(super) fn render_settings_overlay(
     if rows >= 4 {
         if let Some(query) = query {
             lines.push(Line::from(vec![
-                Span::styled(" filter: ", Style::new().fg(theme.accent).bold()),
+                Span::styled(
+                    if grouped { " filter: " } else { " Find  " },
+                    Style::new().fg(theme.accent).bold(),
+                ),
                 Span::styled(
                     truncate_plain(query, width.saturating_sub(12)),
                     Style::new().fg(theme.fg).bold(),
@@ -131,7 +142,8 @@ pub(super) fn render_settings_overlay(
             lines.push(progress);
         }
     }
-    if !speed
+    if roomy
+        && !speed
         && split_details(
             view,
             inner,
@@ -149,6 +161,11 @@ pub(super) fn render_settings_overlay(
     let divider = usize::from(rows >= 7);
     let detail_rows = if speed {
         rows.saturating_sub(lines.len() + indices.len() + divider + footer_rows)
+    } else if setting {
+        let detail = selected.map_or("", |item| item.detail.as_str());
+        wrap_plain(detail, width.saturating_sub(4))
+            .len()
+            .min(rows.saturating_sub(lines.len() + divider + footer_rows + 1))
     } else if title == "help" && rows >= 10 {
         4
     } else if (title == "help" || compact) && rows >= 8 {
@@ -227,7 +244,7 @@ pub(super) fn render_settings_overlay(
         lines.push(Line::from(Span::styled(format!("  {text}"), line_style)));
     }
     if footer_rows > 0 {
-        lines.push(key_hints(title, width, query.is_some(), theme));
+        lines.push(key_hints(view, width, query.is_some()));
     }
     frame.render_widget(Paragraph::new(lines), inner);
 }
@@ -252,18 +269,8 @@ fn split_details(
     else {
         return false;
     };
-    let setup = title.starts_with("setup ");
     let help = title == "help";
-    if w < 90
-        || size.height < 11
-        || !(setup
-            || help
-            || title == "settings"
-            || title.starts_with("settings ›")
-            || title.starts_with("Hoppi")
-            || title.starts_with("memory")
-            || title == "permissions")
-    {
+    if size.height < 11 {
         return false;
     }
     if item.value.contains('▏') || item.detail.starts_with("Error:") {
@@ -367,7 +374,7 @@ fn split_details(
         header.push(Line::from(parts));
     }
     header.push(divider());
-    header.push(key_hints(title, w, filtering, t));
+    header.push(key_hints(view, w, filtering));
     true
 }
 
@@ -387,6 +394,10 @@ fn setup_progress(title: &str, width: usize, t: RatatuiThemeTokens) -> Option<Li
         "Project memory" => "Use Hindsight for project notes?",
         "Appearance" => "Preview a theme for this terminal.",
         "Review" => "Review your choices before saving.",
+        "Hindsight" => "Where should project memories live?",
+        "Memory model" => "How should Hindsight process new notes?",
+        "Saving memories" => "What should OPPi remember?",
+        "Review memory" => "Review storage, processing and sharing.",
         _ => "Set up OPPi",
     };
     let mut spans = vec![Span::raw("  ")];
@@ -564,21 +575,35 @@ pub(super) fn section_bar(
     Line::from(spans)
 }
 
-fn key_hints(
-    title: &str,
-    width: usize,
-    filtering: bool,
-    theme: RatatuiThemeTokens,
-) -> Line<'static> {
+fn key_hints(view: &RatatuiViewModel, width: usize, filtering: bool) -> Line<'static> {
+    let title = view.overlay_title.as_str();
+    let theme = view.theme;
     let hints = match title {
+        t if t.contains("login › save a key") && width >= 62 => {
+            "↑↓ select  Type to search  Tab name key  Enter save  Esc back"
+        }
+        t if t.contains("login › save a key") => "↑↓ pick  Tab name key  Enter  Esc",
+        t if (t.starts_with("login") && !t.contains("external options"))
+            || t.starts_with("Claude › cloud") =>
+        {
+            "↑↓ select  Type to search  Enter choose  Esc back"
+        }
         "settings" | "help" if filtering => "↑↓ select  Type to search  Enter open  Esc clear",
         "settings" => "←/→ sections  ↑/↓ settings  Type to search  Enter/Space open  Esc close",
         "help" => "←/→ sections  ↑/↓ select  Type to search  Enter use  Esc close",
         t if t.starts_with("edit ›") => "Enter save  Esc cancel",
         t if t.starts_with("confirm ›") => "↑↓ select  Enter choose  Esc cancel",
         t if t.starts_with("setup 1/") => "↑↓ choose  Enter select  Esc skip",
-        t if t.starts_with("setup") && t.ends_with("Review") => "↑↓ choose  Enter select  Esc back",
+        t if t.starts_with("setup") && (t.ends_with("Review") || t.ends_with("Review memory")) => {
+            "↑↓ choose  Enter select  Esc back"
+        }
         t if t.starts_with("setup") => "↑↓ select  Enter next  Esc back",
+        t if t.starts_with("main model") && view.can_refresh_models && width >= 70 => {
+            "↑↓ select  Type to search  Tab scope  Shift+Tab refresh  Enter  Esc"
+        }
+        t if t.starts_with("main model") && view.can_refresh_models && width >= 41 => {
+            "↑↓ pick  Shift+Tab refresh  Enter  Esc"
+        }
         t if t.starts_with("main model") => {
             "↑↓ select  Type to search  Tab scope  Enter apply  Esc back"
         }

@@ -23,6 +23,18 @@ pub(crate) use conversation::*;
 pub(crate) use presets::{FillResult, Presets, PromptFields, SLOTS, number as preset_number};
 pub(crate) use reports::*;
 
+/// Shell-managed programs must never be selected from a project checkout.
+pub(super) fn external_program(name: &str, cwd: &Path) -> Option<PathBuf> {
+    let root = cwd.canonicalize().ok()?;
+    let name = format!("{name}{}", env::consts::EXE_SUFFIX);
+    env::split_paths(&env::var_os("PATH")?)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(&name))
+        .filter(|p| p.is_file())
+        .filter_map(|p| p.canonicalize().ok())
+        .find(|p| !p.starts_with(&root))
+}
+
 pub(crate) fn split(line: &str) -> (&str, &str) {
     let raw = line.trim();
     raw.split_once(char::is_whitespace)

@@ -71,7 +71,7 @@ pub(crate) fn ready(session: &ShellSession) -> Result<(), String> {
         return Err("Memory is off. Use /memory on to access saved notes.".into());
     }
     if selected() && !connected(&session.memory_settings) {
-        return Err("Use /memory setup to check Hindsight, then /memory connect.".into());
+        return Err("Use /memory setup to connect Hindsight.".into());
     }
     Ok(())
 }
@@ -118,13 +118,13 @@ fn settings(session: &mut ShellSession, setup: bool, as_json: bool) -> Result<()
         "OPPI_HINDSIGHT_URL"
     };
     let tips = if state == "Available" && !linked {
-        "Run /memory connect to enable project recall. Only new manual notes are saved by default."
+        "Use /memory setup for guided saving or /memory connect for manual notes only."
     } else if state == "Unavailable" && managed_endpoint() {
         "Run /memory start to review local Docker setup. For an existing service set OPPI_HINDSIGHT_URL before launch."
     } else if state == "Unavailable" {
-        "Check OPPI_HINDSIGHT_URL and OPPI_HINDSIGHT_API_KEY. Retry with /memory connect."
+        "Check OPPI_HINDSIGHT_URL and OPPI_HINDSIGHT_API_KEY. Retry with /memory check."
     } else if !linked {
-        "Run /memory setup to check a local or configured Hindsight service."
+        "Use /memory setup to connect or /memory check to test the service."
     } else if !s.enabled {
         "Run /memory on to use this connection again."
     } else {
@@ -169,6 +169,136 @@ fn settings(session: &mut ShellSession, setup: bool, as_json: bool) -> Result<()
     session.print_text(&text, false)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Extraction {
+    Keep,
+    Text,
+    Service,
+    Model(service::model::Model),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Setup {
+    pub install: bool,
+    pub extraction: Extraction,
+    pub automatic: bool,
+}
+
+impl Setup {
+    pub(crate) fn new(settings: &MemorySettings) -> Self {
+        let linked = connected(settings);
+        let install = managed_endpoint() && !linked;
+        Self {
+            install,
+            extraction: if install {
+                Extraction::Text
+            } else {
+                Extraction::Keep
+            },
+            automatic: !linked || settings.hindsight_capture,
+        }
+    }
+
+    pub(crate) fn apply(
+        &self,
+        session: &mut ShellSession,
+        provider: &ProviderConfig,
+    ) -> Result<(), String> {
+        idle(session)?;
+        let pending = PendingSetup {
+            thread: session.thread_id.clone(),
+            previous: session.memory_settings.clone(),
+            endpoint: fingerprint(),
+            choice: self.clone(),
+        };
+        if self.install {
+            if let Extraction::Model(model) = &self.extraction {
+                service::model::check(model)?;
+                let args = format!("{} {} --yes", model.provider, model.id);
+                service::command(session, provider, "model", &args, false)?;
+            } else {
+                service::command(session, provider, "start", "--yes", false)?;
+            }
+            if let Some(job) = &mut session.hindsight_job {
+                job.setup = Some(Box::new(pending));
+                return Ok(());
+            }
+        }
+        let message = pending.finish(session)?;
+        session.print_text(&message, false)
+    }
+}
+
+// A download may span /new, /memory off or edits from another session.
+pub(super) struct PendingSetup {
+    thread: String,
+    previous: MemorySettings,
+    endpoint: String,
+    choice: Setup,
+}
+
+impl PendingSetup {
+    pub(super) fn finish(self, session: &mut ShellSession) -> Result<String, String> {
+        if self.thread != session.thread_id
+            || self.endpoint != fingerprint()
+            || self.previous != session.memory_settings
+            || self.previous != load_memory_settings(&session.role_profile_path)
+        {
+            return Err(
+                "The session or memory preferences changed. Run /memory setup again.".into(),
+            );
+        }
+        let info = status(session, false)?;
+        let mode = match self.choice.extraction {
+            Extraction::Keep => None,
+            Extraction::Text => Some("chunks"),
+            Extraction::Service | Extraction::Model(_) => Some("facts"),
+        };
+        if let Some(mode) = mode {
+            extraction(session, Some(mode), true)?;
+        }
+        let mut next = self.previous;
+        next.enabled = true;
+        next.hindsight_connection = Some(self.endpoint);
+        next.hindsight_capture = self.choice.automatic;
+        save_memory_settings(&session.role_profile_path, &next)?;
+        let was_enabled = session.memory_settings.enabled;
+        session.memory_settings = next;
+        if !was_enabled {
+            session.sync_memory_enabled(true)?;
+        }
+        session.sync_ui_docks();
+        let saving = if self.choice.automatic {
+            "Saving new completed turns automatically. Use /memory capture off to pause."
+        } else {
+            "Saving only notes you add with /memory remember."
+        };
+        Ok(format!(
+            "Hindsight connected · {} project notes. {saving}",
+            info["memoryCount"]
+        ))
+    }
+}
+
+fn extraction(
+    session: &mut ShellSession,
+    mode: Option<&str>,
+    confirmed: bool,
+) -> Result<Value, String> {
+    if confirmed && (session.plan.active() || session.permission_mode == PermissionMode::ReadOnly) {
+        return Err(
+            "Extraction changes are unavailable in read-only mode or while planning.".into(),
+        );
+    }
+    if confirmed && mode == Some("facts") {
+        service::require_fact_model()?;
+    }
+    session.rpc.request(
+        "memory/backend/extraction",
+        json!({"threadId":session.thread_id,"mode":mode,"confirmed":confirmed}),
+    )
+}
+
 fn change(session: &mut ShellSession, setting: &str, as_json: bool) -> Result<(), String> {
     let mut next = session.memory_settings.clone();
     let message = match setting {
@@ -179,8 +309,13 @@ fn change(session: &mut ShellSession, setting: &str, as_json: bool) -> Result<()
                 next.hindsight_capture = false;
             }
             next.hindsight_connection = Some(fingerprint());
+            let saving = if next.hindsight_capture {
+                "Automatic saving is on."
+            } else {
+                "Use /memory capture on for automatic saving."
+            };
             format!(
-                "Connected to Hindsight  ·  {} project notes. Use /memory remember to save a note.",
+                "Connected to Hindsight  ·  {} project notes. {saving}",
                 value["memoryCount"]
             )
         }
@@ -324,7 +459,7 @@ pub(crate) fn command(
                 settings(session, false, as_json)?;
                 return Ok(true);
             }
-            ("setup", "") => {
+            ("setup" | "check", "") => {
                 settings(session, true, as_json)?;
                 return Ok(true);
             }
@@ -349,22 +484,7 @@ pub(crate) fn command(
                     }
                 };
                 ready(session)?;
-                if confirmed
-                    && (session.plan.active()
-                        || session.permission_mode == PermissionMode::ReadOnly)
-                {
-                    return Err(
-                        "Extraction changes are unavailable in read-only mode or while planning."
-                            .into(),
-                    );
-                }
-                if confirmed && mode == Some("facts") {
-                    service::require_fact_model()?;
-                }
-                let result = session.rpc.request(
-                    "memory/backend/extraction",
-                    json!({"threadId":session.thread_id,"mode":mode,"confirmed":confirmed}),
-                )?;
+                let result = extraction(session, mode, confirmed)?;
                 if as_json {
                     session.print_value("memoryExtraction", result, true)?;
                 } else {
@@ -510,4 +630,21 @@ pub(crate) fn capture(
         "sourceSessionId":format!("{}:{turn_id}",session.thread_id)
     }))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_connection_suggests_automatic_saves_without_changing_a_connected_preference() {
+        let mut settings = MemorySettings::default();
+        assert!(Setup::new(&settings).automatic);
+        assert!(!active(&settings) && !settings.hindsight_capture);
+        settings.hindsight_connection = Some(fingerprint());
+        assert!(!Setup::new(&settings).automatic);
+        assert_eq!(Setup::new(&settings).extraction, Extraction::Keep);
+        settings.hindsight_capture = true;
+        assert!(Setup::new(&settings).automatic);
+    }
 }

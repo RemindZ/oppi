@@ -23,6 +23,7 @@ fn safe(raw: &str) -> Result<()> {
         "gho_",
     ];
     if AVOID.iter().any(|key| lower.contains(key))
+        || oppi_core::contains_provider_credential(raw)
         || lower
             .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_'))
             .any(|s| s.starts_with("sk-") && s.len() >= 12)
@@ -507,6 +508,15 @@ mod tests {
             "Authorization: Bearer abc.xyz",
             "github_pat_0123",
             "sk-12345-ABCDEFGHI",
+            "oc_sk_fixture-local-hidden",
+            "LLM_1234567890_test_model_key",
+            "ghs_test_only_organization",
+            "fpk_example_not_live",
+            "kilo_pat_example_not_live",
+            "kilo_bot_example_not_live",
+            "fw_example_not_live",
+            "xai-fixture-local-hidden",
+            "key=AQ.this_is_only_a_fixture",
         ] {
             let error = safe(value).unwrap_err();
             assert!(!error.message.contains(value));

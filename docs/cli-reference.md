@@ -20,19 +20,19 @@ The mock uses a local scripted response. The final command opens setup. Use `/se
 
 If npm reports an unsupported platform, run `node -p "process.platform + ' ' + process.arch"`. This package expects `win32 x64`. To install locally from GitHub, follow the [PowerShell instructions](../README.md#install-with-npm-from-github).
 
-- **Update** with `npm i -g @oppiai/native@latest`. To install this exact release, use `npm i -g @oppiai/native@1.1.0`.
+- **Update** with `npm i -g @oppiai/native@latest`. To install this exact release, use `npm i -g @oppiai/native@1.2.0`.
 - **Remove the global launcher** with `npm uninstall --global @oppiai/native`. This leaves your OPPi sessions and preferences in place.
 - **If a command is missing**, open a fresh PowerShell window. Run `npm prefix -g` and check that directory is on your PATH. If PowerShell blocks a script shim, try `oppi-native.cmd --version`.
 
 ### npm dependencies
 
-`@oppiai/native` 1.1.0 bundles its management commands and has no npm runtime dependencies. The [portable ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.1.0) needs no Node.js installation.
+`@oppiai/native` 1.2.0 bundles its management commands and has no npm runtime dependencies. The [portable ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.2.0) needs no Node.js installation.
 
-The older 1.0.0 npm package includes the Pi dependency tree. An audit on 22 December 2026 flagged upstream advisories including [Pi credential storage](https://github.com/advisories/GHSA-r95r-rj6r-c39x) and [extract-zip](https://github.com/advisories/GHSA-jmr9-qjv8-65gv). [Upgrade to 1.1.0](#install-the-rust-app-with-npm) to run the Rust client without those packages.
+The older 1.0.0 npm package includes the Pi dependency tree. An audit on 22 December 2026 flagged upstream advisories including [Pi credential storage](https://github.com/advisories/GHSA-r95r-rj6r-c39x) and [extract-zip](https://github.com/advisories/GHSA-jmr9-qjv8-65gv). [Upgrade to 1.2.0](#install-the-rust-app-with-npm) to run the Rust client without those packages.
 
-The separate Pi client uses `@earendil-works/pi-coding-agent` 1.11 with Node.js 22.19 or later. On 22 December the workspace audit passed with semver 7.8.6. A separate npm install of the Pi packages still reported the [semver advisory](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) through Pi's pinned dependency. The workspace override applies only to builds using this lockfile.
+The Pi client uses `@earendil-works/pi-coding-agent` with Node.js 22.19 or later. On 27 December 2026 both the workspace production audit and a clean npm install of `@oppiai/cli` and `@oppiai/pi-package` 1.2.0 reported zero known production advisories. The clean install resolved Pi 1.12.0. Results can change as dependencies and advisories change.
 
-Keep `~/.oppi/agent/auth.json` private. On Unix, the native app creates credential files with owner-only access before writing and replacing them. Windows updates the existing file in place to preserve access permissions. New Windows files inherit permissions from the profile folder. Check access on shared computers and revoke exposed keys or logins through the provider. See the [privacy policy](privacy.md).
+Keep the OPPi agent directory private. Existing `auth.json` entries can contain readable secrets. New native accounts use `oppi-accounts.dat` protected by Windows DPAPI or owner-only file permissions on Unix. See [credential storage and revocation](providers.md#remember-renew-or-disconnect) and the [privacy policy](privacy.md).
 
 ### If an npm install script cannot find Node on Windows
 
@@ -56,11 +56,11 @@ Open a fresh PowerShell window and run `oppi-rs --mock "hello"` to verify the la
 
 ## Test the packages without changing your global installation
 
-With Node.js 22.19 or later, download the three `.tgz` files from the [release page](https://github.com/RemindZ/oppi/releases/tag/v1.1.0) into `output/npm`, or build them with `pnpm package:windows` from the repository root. This example installs all three local release packages into a separate directory. npm downloads upstream dependencies.
+With Node.js 22.19 or later, download the three `.tgz` files from the [release page](https://github.com/RemindZ/oppi/releases/tag/v1.2.0) into `output/npm`, or build them with `pnpm package:windows` from the repository root. This example installs all three local release packages into a separate directory. npm downloads upstream dependencies.
 
 ```powershell
-$install = Join-Path $env:TEMP "oppi-1.1.0"
-npm install --prefix $install .\output\npm\oppiai-pi-package-1.1.0.tgz .\output\npm\oppiai-cli-1.1.0.tgz .\output\npm\oppiai-native-1.1.0.tgz
+$install = Join-Path $env:TEMP "oppi-1.2.0"
+npm install --prefix $install .\output\npm\oppiai-pi-package-1.2.0.tgz .\output\npm\oppiai-cli-1.2.0.tgz .\output\npm\oppiai-native-1.2.0.tgz
 $bin = Join-Path $install 'node_modules\.bin'
 & "$bin\oppi.cmd" doctor --json
 & "$bin\oppi-native.cmd" smoke --mock --json
@@ -155,9 +155,39 @@ A minimal catalog looks like this.
 
 OPPi accepts compatible Pi package sources from Claude-style catalogs. If a listing requires Claude-specific hooks, agents or MCP configuration, the CLI explains how to port it.
 
+## Choosing a provider
+
+See the [setup guide](providers.md) and [provider comparison](provider-parity.md) for registrations, billing and key names. A configured variable does not prove access. `/provider validate` checks the configuration. `/provider smoke` sends a request and may cost money.
+
+| In the Rust terminal | Action |
+| --- | --- |
+| `/login`, `/login account <id> [profile]` | Choose a connection or authorize a named account |
+| `/login account openrouter [profile] --no-browser` | Approve a key on a trusted device, then paste the one-time code into the private field |
+| `/login key <id> [browser] [--name <profile>]` | Enter a key privately. Press **Tab** on a key row to add a named key |
+| `/login saved <id> [profile]`, `/login api <id>` | Select a saved key or environment key |
+| `/login cloud <id> [profile]`, `/login token <id>`, `/login local <id>` | Use a workload identity, managed token or local server. Named profiles support AWS and Google. |
+| `/model`, [`/model refresh`](providers.md#model-lists) | Search the active connection or request its current list. **Shift+Tab** also refreshes in the picker. Set `PI_OFFLINE=1` to defer automatic model and usage checks. |
+| `/logout provider` | Leave this session disconnected and keep saved credentials |
+| `/logout key <id> [profile]`, `/logout account <id> [profile]` | Remove the specified credential |
+| `/logout cloud <id> <profile>` | Unlink the named cloud profile and keep the original credentials |
+| `/logout tool <id>` | Disable a connected search or decision tool |
+
+Type a profile name in `/login` to filter saved connections. `/login claude` opens on the active Console profile. If its SDK workspace changes, choose **Relink Claude** in `/login manage` and review where future calls will be billed. The screenshots use local test profiles.
+
+| Choose a connection | Check Claude billing |
+| --- | --- |
+| [![Subscription choices in the Windows app](images/oppi-accounts.png)](images/oppi-accounts.png) | [![Claude.ai plan, Console and API options](images/oppi-claude.png)](images/oppi-claude.png) |
+
+| OpenCode account | Select in either client | Start the Rust terminal |
+| --- | --- | --- |
+| [Zen / Console](https://opencode.ai/docs/console/models/) | `/login opencode` | `oppi-rs --provider opencode` |
+| [Go plan](https://opencode.ai/docs/console/go/) | `/login opencode-go` | `oppi-rs --provider opencode-go` |
+
+Both use `OPENCODE_API_KEY` with different endpoints. Go can draw from your Console balance beyond plan limits if **Use balance** is enabled. Choose a model with `/model`. For the Rust worker use `oppi runtime-worker "Explain the tests" --provider opencode-go --no-memory` with a current `oppi-server`.
+
 ## GitHub Copilot
 
-In the Windows app or Pi, run `/login github-copilot` and enter the device code on GitHub. Open `/model` to select a model. See [Pi subscriptions](https://docs.earendil.com/pi/latest/subscriptions) and [GitHub model access](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-access-to-ai-models).
+On Windows, open `/login copilot`. Choose [Copilot CLI or a direct profile](providers.md#github-copilot). For CLI browser login use `/login subscription copilot-cli login --browser`. To switch the CLI to an enterprise account add `--enterprise studio.ghe.com`. For private token entry use `/login key github-copilot browser` with a fine-grained token and **Copilot Requests** access. `/login account github-copilot` uses device flow with `OPPI_GITHUB_CLIENT_ID`. Existing `/login github-copilot` connections remain available. See [GitHub authentication](https://docs.github.com/en/copilot/how-tos/copilot-sdk/auth/authenticate) and [model access](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-access-to-ai-models).
 
 | Interface | Start with Copilot |
 | --- | --- |
@@ -166,9 +196,25 @@ In the Windows app or Pi, run `/login github-copilot` and enter the device code 
 | Pi | `oppi --provider github-copilot` |
 | Headless worker | `oppi runtime-worker "Explain the tests" --provider github-copilot --no-memory` |
 
-The Windows app checks GitHub’s account catalog and filters out disabled models and incompatible endpoints. Use `/setup` to save a Copilot default independently of ChatGPT. With both logins saved, pass `--provider github-copilot` to select Copilot explicitly. The native shell also accepts `/login copilot` and `/login subscription copilot --force`.
+The Windows app checks GitHub’s account catalog and filters out disabled models and incompatible endpoints. Use `/setup` to save a Copilot default independently of ChatGPT. With both logins saved, pass `--provider github-copilot` to select Copilot explicitly. For a separate enterprise device login, use `/login account github-copilot work --enterprise studio.ghe.com`. Replace the host with your organization’s GitHub Enterprise Cloud host. Reconnect with `/login account github-copilot work --force`. Workers select that profile with `--provider github-copilot --auth account:work`.
 
-The native client and worker read the `github-copilot` OAuth entry in the OPPi agent’s `auth.json`. Use `OPPI_GITHUB_COPILOT_AUTH_PATH` for a separate store or `OPPI_GITHUB_COPILOT_MODEL` for a model override. An explicit `--model` takes precedence. The worker uses `gpt-5.3-codex` by default. Fast and Persistent are specific to supported ChatGPT models.
+The launch examples use the existing `github-copilot` entry in `auth.json`. Set `OPPI_GITHUB_COPILOT_AUTH_PATH` for a separate legacy store. To select a new connection, add `--auth saved-key`, `--auth saved-key:work`, `--auth account:main` or `--auth token` for `COPILOT_GITHUB_TOKEN`. An explicit `--model` takes precedence. Fast and Persistent require supported ChatGPT models.
+
+## Google Gemini
+
+| Access | How to start | Where tools run |
+| --- | --- | --- |
+| [Gemini API](https://ai.google.dev/gemini-api/docs/oauth) | Open `/login key google browser`, `/login api gemini`, `/login account google` or `/login cloud google` with the [required credentials](providers.md#account-requirements). | Native OPPi tools, permissions and memory |
+| Google AI plan through [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) | Install Google's `agy` on PATH. Use `/login subscription google` or start with `oppi-rs --provider gemini-subscription`. Choose your personal plan in Google's login. | Google's agent requests OPPi project tools over MCP. OPPi enforces the selected permissions. |
+| [Google AI Ultra in Pi](https://ai.dev/connect) | Start `oppi`, run `/login google-ai-ultra` and choose the Ultra model in `/model`. For API billing choose `/login google`. | Pi with the OPPi extension |
+
+**Remember a provider.** Run `/setup` and review **Save and finish** to store the provider, credential source and model. Secrets stay out of settings. An explicit provider, endpoint or key option takes precedence on launch.
+
+**API billing.** A Gemini API key uses your [Google API account](https://ai.google.dev/gemini-api/docs/pricing). With both variables present, the Rust app prefers `GOOGLE_API_KEY`. To select explicitly, pass `--api-key-env GEMINI_API_KEY`. Never paste a key into a prompt or a command. OPPi fixes the API endpoint to Google. Use `/provider validate` for a local check and `/model` for Helium, Hydrogen, Neon, Carbon or 3.5 Flash-Lite. Receipts show estimates when usage and rates are available.
+
+**Plan billing.** [Antigravity](https://antigravity.google/docs/faq/) manages sign-in, model availability and plan usage. Run `/login subscription google status` to check the login and availability of plan quota. For manual sign-in use `/login subscription google login --no-browser`. Paste the code only in Antigravity. Pick an available model in `/model` or use `/model refresh`. A prompt like `oppi-rs --provider gemini-subscription "Explain the tests"` requires an existing login. The [subscription guide](providers.md#subscription-clients) covers quotas, permissions and privacy.
+
+**Pi subscriptions.** Pi handles its own provider catalog, login and token refresh. The Ultra pilot is limited to eligible accounts and is scheduled through January 9, 2027. Google may log and review requests under the pilot terms. See [eligibility and limits](https://ai.dev/connect).
 
 ## Connect an MCP server
 
@@ -223,6 +269,8 @@ Use `--mock` for an offline shell check. Without it, `tui smoke` uses the select
 
 For a direct model request outside the UI, use `oppi runtime-worker "summarize this repository" --json`. Hindsight recall follows your saved connection and memory settings. An explicit `--memory` allows recall for that run. Saving requires an enabled connection and a separate capture preference. Use `--no-memory` or `OPPI_RUNTIME_WORKER_MEMORY=off` for a memory-free worker.
 
+Both the Rust executable and `runtime-worker` accept `--provider <id> --auth env|saved-key[:name]|account[:name]|cloud[:name]|token|local`. With a saved connection try `oppi runtime-worker "Explain the tests" --provider anthropic --auth account:work --no-memory`. The [worker guide](providers.md#workers) covers precedence and billing.
+
 The headless worker accepts `--effort persistent` on Codex Astra 6.3 and `--fast` or `--effort max` on Codex Astra 6.3 and Sol 6.2. These options require a compatible account. For example, `oppi runtime-worker "Explain the tests" --provider codex --model gpt-6.3-astra --effort medium --no-fast` uses standard speed. Use the native model picker to see account-specific options.
 
 ## Native workspace commands
@@ -238,6 +286,7 @@ These commands are available in the native Windows build and the native npm laun
 | `/diff [stage] [path]` | Browse the whole Git worktree. Choose `staged`, `unstaged` or `untracked`. Type to filter and use Enter to inspect a file. Use [ and ] to jump between hunks. Tab and Shift+Tab go to the next and previous files in that list. Return to the list with Esc and use F5 to refresh. |
 | `/status` | Switch tabs with ←, → or Tab. Enter copies the selected value. C copies the report, including the project path and session ID. `/usage` requests updated limits where available. |
 | `/mcp help` | [Connect and review servers](#connect-an-mcp-server), then browse resources and prompts. |
+| `/memory setup` | Install or connect Hindsight, choose how it processes notes and review automatic saving. `/memory check` only checks the service. |
 | `/memory model` | Review a separate [Hindsight model connection](memory.md#choose-a-model-for-facts). Use `/memory extraction` for the current project's setting. |
 | `/context` | Open the context tab directly. Input share compares the last reported input to the model window. It does not predict the size of the next request. |
 | `/tasks` | See the current conversation’s goal, to-dos, approvals, questions, queued work and agents. Background jobs are scoped to this project. F5 refreshes the report. |
@@ -291,11 +340,11 @@ The following features belong to the Pi interface.
 - cyan themes selectable with `/theme` or the docked live-preview `/themes` picker: `oppi-cyan` dark mode and `oppi-cyan-light` light mode
 - `shell_exec` and `shell_task` for bounded Bash/PowerShell commands with cwd tracking, timeouts, background tasks, output logs, and model guidance to prefer dedicated file tools for ordinary reads/edits
 - collapsible, digest-first tool rendering with one-line recaps, grouped completed read/search/list/shell batches, and quieter hidden-thinking placeholders before tool-only turns
-- `/usage` for unified model/subscription/context usage across connected non-Claude providers, including live ChatGPT/Codex buckets, plus `/stats` as an OPPi alias
+- `/usage` for the active connection, per-model session totals and available rate limits. Some [providers](providers.md#workers) return account or key balances. Legacy Codex supports ChatGPT usage windows. `/login account kilo [name] --usage` also asks for permission to check Kilo credits. `/stats` is an alias.
 - a configurable custom footer below the chat input with session/weekly usage display levels, selected-model, permission, memory `mem:*`, context usage, and a toggleable second hotkey-help bar (`Alt+K`; `Ctrl+Alt+K` remains an alias)
 - OPPi defaults for Pi settings: steering mode `all`, follow-up mode `all`, and collapsed changelog
 - todo-aware scoped compaction: during long todo-driven runs, OPPi evaluates context after `todo_write` checkpoints; by default at 65% context it compacts around remaining todos, stores completed todo outcomes in compaction metadata, and carries them into the final response alongside post-compaction work/validation. After that archive point, future todo updates can prune completed items from the visible list. This is separate from idle compaction.
-- optional Meridian integration for using a Claude subscription through the official Claude Code SDK bridge (`/meridian start|stop|status`, provider `meridian`)
+- Pi’s own `/login anthropic` choices and an optional local Meridian integration (`/meridian start|stop|status`)
 - docked command panels: selection/input/custom command UIs render directly above the text input and push chat content upward instead of floating over it
 - `/settings:oppi` opens the unified OPPi settings panel for General, Footer, Memory, Compaction, Permissions, and Theme; Stage 1 uses this namespaced command until the OPPi wrapper can own `/settings`
 - `/exit` shuts down the current OPPi session
@@ -305,28 +354,35 @@ The following features belong to the Pi interface.
 - feedback intake commands/tools: `/bug-report`, `/feature-request`, and `oppi_feedback_submit`
 - a `mermaid-diagrams` skill plus `render_mermaid` tool for concise Mermaid diagrams and terminal ASCII previews
 
-## Claude subscription via Meridian
+## Claude and Anthropic
 
-OPPi does not scrape Claude's web usage endpoints. For Claude subscription access, the Pi package registers a `meridian` provider that points at a local [Meridian](https://github.com/rynfar/meridian) server.
+**Use the Claude API.** Open `/login claude` for a private API key, [Claude Console profile, workload identity or cloud deployment](providers.md#claude). Claude Console requests go through [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create), including streaming, tool calls and cache-aware token counts. Use `/login account anthropic work --browser` with a trusted `OPPI_ANTHROPIC_CLI` for a new developer profile. Choose an unused name. On another device use `/login account anthropic work --no-browser` and paste the code only into the masked prompt. Omit both flags to select an existing profile.
 
-```bash
-# one-time Claude Code auth
-claude login
+**Organization keys.** Run `/login key anthropic workspace` to save a `wrkspc_…` ID with an organization-scoped developer key. For environment keys, set `ANTHROPIC_WORKSPACE_ID` with `ANTHROPIC_API_KEY` when needed. Check `/usage` for the workspace and review your API spend limit.
 
-# from OPPi interactive mode
-/meridian start
-/model meridian/claude-sonnet-4-6
-```
+**Cloud accounts.** [Claude through a cloud provider](providers.md#claude-through-a-cloud-provider) covers `anthropic-foundry`, `anthropic-aws`, `anthropic-google`, `google-vertex`, `amazon-bedrock` and `bedrock-mantle`. A saved key or named cloud profile stays tied to its selected deployment settings.
 
-You can also run Meridian externally and let OPPi connect to it:
+**Use a Claude.ai account.** Install [Claude Code](https://code.claude.com/docs/en/cli-reference) on PATH and run `/login subscription claude`. Append `status` to check the account or `login` to sign in or switch. Run `/model sonnet` and check `/usage`. [The Rust bridge](providers.md#claude) keeps your tools, permissions and memory in OPPi. The official client manages its login under [Anthropic's rules](https://code.claude.com/docs/en/legal-and-compliance). Use `/logout subscription claude` to disconnect in OPPi. To run a separate Claude Code session with its own tools, choose `/login subscription claude open`.
 
-```bash
-meridian
-```
+**Switch Claude.ai plans.** Choose **Add Claude.ai profile** in `/login claude`, or use `/login subscription claude --name work`. Use `/login subscription claude login --sso --name work` for organization SSO and `/login subscription claude status --name work` to check the login. After `/model refresh`, `/effort` lists the levels offered for the selected model by Claude Code. For a worker, specify `--provider anthropic --auth bridge:work`. The similarly named `account:work` uses Claude Console API billing. `/logout subscription claude --name work` disconnects the active plan for this session. Claude Code retains its login.
 
-To keep global OPPi installs Windows-safe, Meridian is not installed as a hard npm dependency. `/meridian start` uses an embedded/dev package when available, then a `meridian` command on PATH, then an `npx @rynfar/meridian` fallback.
+[![A local Claude.ai fixture requesting the OPPi read tool and using the file contents](images/oppi-subscription.png)](images/oppi-subscription.png)
 
-Configuration:
+*Windows terminal with a simulated account and model. OPPi reads the sample file locally.*
+
+**Other subscription clients.** Use `/login subscription google`, `meta`, `kimi`, `kimi-cn`, `grok`, `copilot-cli`, `kiro` or `vibe` with the corresponding [official client](providers.md#subscription-clients). `/login subscription copilot` is the separate direct GitHub connection. Choose one connection explicitly and check `/usage` for its billing source.
+
+For GitLab Duo, connect the GitLab.com account in `glab` with `/login subscription gitlab`. Both `/login account gitlab-duo` and `/login subscription gitlab-duo` keep the separate registered browser flow. Use `oppi-rs --provider glab "Check the tests"` for a worker. See [subscription setup](providers.md#subscription-clients) for sign-in and billing.
+
+For Kiro automation, set `KIRO_API_KEY` privately, then run `oppi-rs --provider kiro --auth token "Check the tests"`. Interactive sessions require `/login subscription kiro`.
+
+**Pi client.** `/login anthropic` uses your installed Pi runtime’s choices. Review [Anthropic’s credential rules](https://code.claude.com/docs/en/legal-and-compliance). OPPi does not scrape the Claude web dashboard.
+
+### Optional Meridian bridge
+
+Existing [Meridian](https://github.com/rynfar/meridian) users can select the `meridian` provider separately. In Pi, use `/meridian status`, `/meridian start` or `/meridian stop`. In Rust, select **Separate clients** in `/login claude` or use `/meridian status`. Use `/meridian login` for sign-in without changing the active provider. It is independent of the two native paths above. Check your provider terms and account billing before connecting an external service.
+
+The bridge supports these settings.
 
 - `OPPI_MERIDIAN_BASE_URL` / `MERIDIAN_BASE_URL` — default `http://127.0.0.1:3456`
 - `OPPI_MERIDIAN_API_KEY` / `MERIDIAN_API_KEY` — optional when Meridian auth is enabled
@@ -334,12 +390,12 @@ Configuration:
 
 ## Native preferences
 
-Run `/setup` to choose the defaults for your native terminal. It opens automatically on a fresh interactive ChatGPT or GitHub Copilot profile. Sign-in is optional and saves separately. The review step lets you revisit any choice before saving. Setup leaves existing profiles and scripted launches alone.
+Run `/setup` to choose the defaults for your native terminal. It opens automatically on a fresh interactive profile without a connected account. Sign-in is optional and saves separately. The review step lets you revisit any choice before saving. Use `/login` for a session switch and save `/setup` when you want to launch with that provider.
 
 - In `/settings` and `/help`, use the left and right arrows or Tab to change sections. Type to search, then press Enter. Esc clears the search or returns to the previous screen. F1 toggles the guide and Alt+K toggles the shortcut strip.
-- Use `/memory` or `/settings memory`. Space and Enter change switches in place. For new profiles, connect explicitly under **Hindsight setup**. Choose what to send under **Recall & saving**. Inspect and edit notes under **Notes & map**.
+- Use `/memory` or `/settings memory`. Space and Enter change switches in place. For new profiles, select **Guided setup** to connect. Choose what to send under **Recall & saving**. Inspect and edit notes under **Notes & map**.
 - `/memory map` opens Hoppi in the native terminal. Use ← and → to rotate or Tab for the list. `/memory dashboard` opens a browser map with orbit, zoom and 2D controls. Press M for an expanded map.
-- `/memory setup` checks the running service. Preview `/memory update` or `/memory rollback` before confirming with `--yes`. For OPPi-managed Docker installations you can also run `oppi mem install`, `oppi mem update` or `oppi mem rollback`. See the [update and recovery guide](memory.md#update-a-local-installation).
+- `/memory check` checks the running service. Preview `/memory update` or `/memory rollback` before confirming with `--yes`. For OPPi-managed Docker installations you can also run `oppi mem install`, `oppi mem update` or `oppi mem rollback`. See the [update and recovery guide](memory.md#update-a-local-installation).
 - `/model`, `/effort` and `/fast` show the active options. A saved setup model is used when available. `--model <id>`, `--effort <level>`, `--fast` and `--no-fast` override defaults for one launch.
 - `/effort auto` follows the recommended effort for each model. Max and Persistent are distinct choices on compatible models. The native shell saves the advanced choice in `oppi.reasoningEffort` and a compatible fallback in `defaultThinkingLevel` for Pi.
 - `/fast on` saves `oppi.fastMode` and requests [priority service](https://learn.chatgpt.com/docs/agent-configuration/speed) on eligible ChatGPT models. Use `/fast off` for Standard. Persistent is a separate effort setting. Its longer runs can use more tokens. Native Persistent turns have a maximum budget of 24 hours and 256 model steps, including steps after an approval. A shorter account budget takes precedence.
@@ -353,6 +409,8 @@ Each completed conversation turn shows input ↑, output ↓, total tokens and a
 | GitHub Copilot | [Reported AI credits](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing) and their USD equivalent. One credit equals $0.01. Included allowance can cover the charge. If the provider omits it, a known [model rate](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing) yields an estimate. |
 | Direct API | The provider’s reported USD cost, or an estimate from the matching provider, model and token counts. |
 | ChatGPT subscription | The plan label and available token counts. Use `/usage` to check limits. |
+| OpenCode Go, Z.AI Coding, Qwen and Xiaomi Token Plans | Tokens and the plan name. Check the provider for allowances and any overage. |
+| Anthropic in Pi with an account | Tokens and an extra-usage warning. Any estimate uses model rates. Your account determines the actual charge. |
 
 `est.` marks a calculation from [published rates](../packages/pi-package/extensions/lib/token-rates.json) or configured prices. Rates can change. OPPi shows partial usage or unavailable cost when data is missing. For a compatible custom endpoint, specify the model's `cost` fields in `models.json`. The fields `input`, `cacheRead`, `cacheWrite` and `output` are USD per million tokens. Match the endpoint and ID exactly. Avoid putting a secret in the URL.
 
@@ -427,7 +485,7 @@ Open `/settings:oppi` to choose a settings tab.
 
 Pi’s own settings remain available under `/settings`.
 
-In the Pi launcher, use `/memory setup` to check the configured Hindsight service, `/memory connect` to link it, and `/memory remember #tag <text>` to save a note. Try `/memory recall <query>` or `/memory dashboard`. Install the matching `@oppiai/native` package alongside the CLI, or provide an absolute `OPPI_SERVER_BIN`. Running the extension in stock Pi also needs this path for memory. The extension also accepts `/memory update` and `/memory rollback` when it can access the matching native shell. For stock Pi, supply a trusted absolute `OPPI_SHELL_BIN`.
+In the Pi launcher, use `/memory setup` to configure Hindsight, `/memory check` to test it, and `/memory remember #tag <text>` to save a note. Try `/memory recall <query>` or `/memory dashboard`. Install the matching `@oppiai/native` package alongside the CLI, or provide an absolute `OPPI_SERVER_BIN`. Running the extension in stock Pi also needs this path for memory. The extension also accepts `/memory update` and `/memory rollback` when it can access the matching native shell. For stock Pi, supply a trusted absolute `OPPI_SHELL_BIN`.
 
 `oppi mem install` shows the managed Docker setup. Add `--yes` to start it. The original Node storage and maintenance features are available through `OPPI_MEMORY_BACKEND=node`. The default installation never launches the old worker.
 

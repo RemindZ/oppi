@@ -193,6 +193,7 @@ export default function enterRoutingExtension(pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
+    if (event.messageType === "custom") return;
     const queuedFollowUp = takeQueuedFollowUp(event.prompt);
     if (!queuedFollowUp || !activeChain) {
       resetForNewStandalone(event.prompt);

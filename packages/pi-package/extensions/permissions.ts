@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { join, normalize, sep, resolve, relative } from "node:path";
-import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext, ToolCallEvent, Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext, ToolCallEvent, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
@@ -80,7 +80,7 @@ type RiskAssessment = {
   hints: string[];
 };
 
-type PermissionRenderDecision = {
+export type PermissionRenderDecision = {
   kind: "auto-reviewing" | "auto-review-allowed" | "auto-review-cached" | "auto-review-denied" | "auto-review-circuit";
   mode: PermissionMode;
   riskLevel?: RiskLevel;
@@ -112,7 +112,7 @@ type CacheEntry = {
 
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const LOW_RISK_BYPASS_TOOLS = new Set(["read", "grep", "find", "ls", "todo_write", "ask_user"]);
-const PROTECTED_BASENAMES = new Set([".npmrc", ".pypirc", ".mcp.json", ".claude.json"]);
+const PROTECTED_BASENAMES = new Set([".npmrc", ".pypirc", ".mcp.json", ".claude.json", "oppi-accounts.dat", "application_default_credentials.json", "auth.json"]);
 const PROTECTED_SUFFIXES = [".pem", ".key"];
 const REVIEW_TOOL_EXCLUDED_DIRS = new Set([".git", "node_modules", "dist", "build", ".next", ".turbo", "coverage"]);
 
@@ -981,47 +981,33 @@ export async function showPermissionHistory(ctx: ExtensionCommandContext): Promi
   await ctx.ui.editor("Permissions history", text);
 }
 
-function themeFg(theme: Theme, color: string, text: string, fallback = "muted"): string {
-  try { return theme.fg(color as any, text); } catch { return theme.fg(fallback as any, text); }
-}
-
-function recordColor(record: ReviewRecord): string {
-  if (record.status === "reviewing") return "permissionAutoReviewing";
+function recordColor(record: ReviewRecord): ThemeColor {
+  if (record.status === "reviewing") return "accent";
   if (record.status === "approved" || record.status === "cached" || record.status === "manual_allowed") return riskColor(record.decision?.risk_level);
-  return "permissionRiskCritical";
+  return "error";
 }
 
-function riskColor(level: RiskLevel | undefined): string {
-  switch (level) {
-    case "low": return "permissionRiskLow";
-    case "medium": return "permissionRiskMedium";
-    case "high": return "permissionRiskHigh";
-    case "critical": return "permissionRiskCritical";
-    default: return "muted";
-  }
+export function riskColor(level: RiskLevel | undefined): ThemeColor {
+  if (level === "low") return "success";
+  if (level === "medium") return "warning";
+  return level ? "error" : "muted";
 }
 
-function authColor(level: AuthorizationLevel | undefined): string {
-  switch (level) {
-    case "high": return "permissionAuthHigh";
-    case "medium": return "permissionAuthMedium";
-    case "low": return "permissionAuthLow";
-    case "unknown": return "permissionAuthUnknown";
-    default: return "muted";
-  }
+export function authColor(level: AuthorizationLevel): ThemeColor {
+  return level === "high" ? "success" : level === "medium" ? "warning" : "error";
 }
 
 function renderReviewMessage(message: any, _options: any, theme: Theme) {
   const record = message.details as ReviewRecord | undefined;
-  if (!record) return new Text(themeFg(theme, "muted", String(message.content ?? "")), 0, 0);
+  if (!record) return new Text(theme.fg("muted", String(message.content ?? "")), 0, 0);
   const icon = record.status === "approved" || record.status === "cached" || record.status === "manual_allowed" ? "✓" : record.status === "reviewing" ? "◌" : "✗";
   const chunks = [
-    themeFg(theme, recordColor(record), icon),
+    theme.fg(recordColor(record), icon),
     " ",
-    themeFg(theme, "toolOutput", `${record.status.replace(/_/g, "-")} ${record.toolName}`),
-    record.decision?.risk_level ? themeFg(theme, riskColor(record.decision.risk_level), ` · risk ${record.decision.risk_level}`) : "",
-    record.decision?.user_authorization ? themeFg(theme, authColor(record.decision.user_authorization), ` · auth ${record.decision.user_authorization}`) : "",
-    record.decision?.rationale ? themeFg(theme, "dim", ` — ${record.decision.rationale}`) : "",
+    theme.fg("toolOutput", `${record.status.replace(/_/g, "-")} ${record.toolName}`),
+    record.decision?.risk_level ? theme.fg(riskColor(record.decision.risk_level), ` · risk ${record.decision.risk_level}`) : "",
+    record.decision?.user_authorization ? theme.fg(authColor(record.decision.user_authorization), ` · auth ${record.decision.user_authorization}`) : "",
+    record.decision?.rationale ? theme.fg("dim", ` — ${record.decision.rationale}`) : "",
   ];
   return new Text(chunks.join(""), 0, 0);
 }

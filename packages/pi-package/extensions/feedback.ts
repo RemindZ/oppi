@@ -1,5 +1,4 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { StringEnum } from "@earendil-works/pi-ai";
 import { Type, type Static } from "typebox";
 import { mkdir, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -13,7 +12,9 @@ const DEFAULT_ENDPOINT = "https://oppi-intake.mesh-medic.workers.dev";
 const MAX_FIELD_CHARS = 12_000;
 const MAX_LOG_CHARS = 24_000;
 
-const feedbackTypeSchema = StringEnum(["bug-report", "feature-request"] as const, {
+const feedbackKinds = ["bug-report", "feature-request"] as const;
+const feedbackTypeSchema = Type.Enum(feedbackKinds, {
+  type: "string",
   description: "Feedback type. Use bug-report for broken behavior and feature-request for requested behavior.",
 });
 
@@ -43,7 +44,7 @@ const feedbackSubmitSchema = Type.Object(
 );
 
 type FeedbackSubmitParams = Static<typeof feedbackSubmitSchema>;
-type FeedbackKind = FeedbackSubmitParams["type"];
+type FeedbackKind = typeof feedbackKinds[number];
 
 type FeedbackDetails = {
   type: FeedbackKind;
@@ -69,19 +70,20 @@ function sanitize(value: string | undefined, max = MAX_LOG_CHARS): string | unde
     .replace(/(authorization\s*[:=]\s*bearer\s+)[^\s\n]+/gi, "$1<redacted>")
     .replace(/((?:api[_-]?key|token|password|secret|client[_-]?secret)\s*[:=]\s*)[^\s\n]+/gi, "$1<redacted>")
     .replace(/(gh[pousr]_[A-Za-z0-9_]+)/g, "<redacted-github-token>")
+    .replace(/(?:oc_sk_|gsk_|xai-|hf_|nvapi-|LLM_|fw_|fpk_|kilo_(?:pat|bot)_|github_pat_|gh[pousr]_|glpat-|ksk_|cfut_|\bwk-[\w-]+\.ws-|\bws-|\bttp-|\btp-|AKIA|ASIA|AIza|ya29\.|AQ\.)[A-Za-z0-9_-]{12,}/g, "<redacted-provider-key>")
     .replace(/(sk-[A-Za-z0-9_-]{16,})/g, "<redacted-openai-key>")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "<redacted-private-key>")
     .replace(/([A-Z0-9_]{8,}\s*=\s*)[A-Za-z0-9_./+=:-]{16,}/g, "$1<redacted>");
 }
 
 function markdownSection(title: string, body: string | undefined): string {
-  const trimmed = clamp(body);
+  const trimmed = sanitize(body, MAX_FIELD_CHARS);
   if (!trimmed) return "";
   return `## ${title}\n\n${trimmed}\n\n`;
 }
 
 function listSection(title: string, items: string[] | undefined): string {
-  const filtered = (items ?? []).map((item) => clamp(item, 500)).filter((item): item is string => Boolean(item));
+  const filtered = (items ?? []).map((item) => sanitize(item, 500)).filter((item): item is string => Boolean(item));
   if (filtered.length === 0) return "";
   return `## ${title}\n\n${filtered.map((item) => `- ${item}`).join("\n")}\n\n`;
 }
@@ -161,7 +163,7 @@ function renderBody(params: FeedbackSubmitParams, diagnostics?: Record<string, s
 
 function titleFor(params: FeedbackSubmitParams): string {
   const prefix = params.type === "bug-report" ? "[Bug]" : "[Feature]";
-  const summary = clamp(params.summary, 120) || (params.type === "bug-report" ? "Bug report" : "Feature request");
+  const summary = sanitize(params.summary, 120) || (params.type === "bug-report" ? "Bug report" : "Feature request");
   return `${prefix} ${summary}`.replace(/\s+/g, " ").trim().slice(0, 140);
 }
 
@@ -235,7 +237,7 @@ async function submitToWorker(endpoint: string, repo: string, token: string | un
       type: params.type,
       title: titleFor(params),
       body,
-      summary: clamp(params.summary, 200),
+      summary: sanitize(params.summary, 200),
       labels: params.type === "bug-report" ? ["bug"] : ["enhancement"],
     }),
   });

@@ -821,21 +821,37 @@ pub(super) fn open(
     prompt: &str,
 ) -> Result<bool, String> {
     let (cmd, args) = ws::split(prompt);
+    if matches!(cmd, "/memory" | "/mem") && args == "setup" && ws::hindsight::selected() {
+        if session.is_turn_running()
+            || session.has_pending_pause()
+            || session.signing_in()
+            || session.hindsight_job.is_some()
+        {
+            return Err(
+                "Finish the current task, sign-in or Hindsight operation before setup.".into(),
+            );
+        }
+        state.open_child(TuiOverlay::Setup(setup::Setup::memory(session, provider)));
+        return Ok(true);
+    }
     if let Some(p) = workflows::open(session, cmd, args)? {
         state.open_child(TuiOverlay::Panel(Box::new(p)));
         return Ok(true);
     }
     let panel = match cmd {
-        "/status" | "/context" if args.is_empty() => {
+        "/status" | "/context" | "/usage" | "/stats" if args.is_empty() => {
             let title = ws::session_title(session)?;
+            let usage = matches!(cmd, "/usage" | "/stats");
+            if usage {
+                session.refresh_native_usage(provider, true);
+            }
+            // Snapshot local account information once. Painting live counters must not open the vault.
+            session.usage_state.account_details = account_details(provider);
             let report = ws::status(session, provider, &title);
             let mut panel = Panel::new(Page::Status(title), report.rows);
-            if cmd == "/context" {
-                panel.tab = panel
-                    .tabs()
-                    .iter()
-                    .position(|&s| s == "Context")
-                    .unwrap_or(0);
+            if cmd == "/context" || usage {
+                let target = if usage { "Usage" } else { "Context" };
+                panel.tab = panel.tabs().iter().position(|&s| s == target).unwrap_or(0);
                 panel.filter();
             }
             panel

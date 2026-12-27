@@ -5,12 +5,12 @@
 • OPPi · OpenAI - GPT 5.5 · High · Standard · perms: auto-review · ready                                   thread-123456
 │  tool     ✓ write_file crates/oppi-shell/src/tui.rs · 11ms · +148 / −62
 │  tool     + const SUPPORTS_SYNC: bool = detect_sync_caps();
-            - if !sync_supported() { write_unsynchronized(out)?; }
+│           - if !sync_supported() { write_unsynchronized(out)?; }
 │  artifact artifact://run-2f1a/snapshot_narrow.txt · text/plain · 1.2 KB · overwrites prior
 !  denied   write blocked: .oppi/auth-store.json is on the protected-files list — escalate with /permissions
-            full-access or use /approve
+│           full-access or use /approve
 
-▍  oppi     snapshot recorded; protected file left untouched. Ready to retry the cargo test once you confirm.
+▍  OPPi     snapshot recorded; protected file left untouched. Ready to retry the cargo test once you confirm.
 
 
 
@@ -37,8 +37,8 @@ Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  /thinking effort  ·  / commands
 
 -- FRAME_04_ASK_USER_120X32 --
 ⏸ OPPi · OpenAI - GPT 5.5 · High · Standard · perms: auto-review · waiting                                 thread-123456
+▍  OPPi     I can wire CSI 2026 detection three ways. Which do you want?
 
-▍  oppi     I can wire CSI 2026 detection three ways. Which do you want?
 
 
 
@@ -208,15 +208,15 @@ Alt+Enter follow-up  ·  Ctrl+Enter steer  ·  /thinking effort  ·  / commands
 -- FRAME_09_NARROW_58X22 --
 • OPPi · OpenAI - GPT 5.5
 High · Standard · perms: auto-review · ready
+     ╭─ You ───────────────────╮
+     │  tighten narrow header  │
+     ╰─────────────────────────╯
 
-▍  you      tighten narrow header
-
-▍  oppi     Plan
-            · drop perm + thread
-            · middle-truncate model
-            · hide hotkey row 2
+▍  OPPi     Plan
+▏           · drop perm + thread
+▏           · middle-truncate model
+▏           · hide hotkey row 2
 │  tool     ✓ grep …/header.rs · 9ms
-
 
 
 
@@ -231,7 +231,7 @@ Alt+Enter follow-up  ·  Ctrl+Enter steer
 
 -- FRAME_10_TINY_90X14 --
 ⠹ OPPi · working · OpenAI - GPT 5.5 · High · Standard · perms: auto-review
-▍  oppi     executing snapshot tests▍
+▍  OPPi     executing snapshot tests▍
 │  tool     ⠋ run cargo test --quiet · 3s
 
 

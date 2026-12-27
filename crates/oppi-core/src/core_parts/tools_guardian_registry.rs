@@ -28,7 +28,6 @@ fn image_api_base_url(call: &ToolCall) -> String {
         .and_then(Value::as_str)
         .map(str::to_string)
         .or_else(|| std::env::var("OPPI_IMAGE_API_BASE_URL").ok())
-        .or_else(|| std::env::var("OPPI_OPENAI_BASE_URL").ok())
         .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
     base.trim_end_matches('/').to_string()
 }
@@ -141,7 +140,53 @@ pub(super) fn selected_image_backend(
     n: usize,
     has_mask: bool,
 ) -> Result<ImageGenBackend, (ToolResultStatus, String)> {
-    match image_backend_arg(call)? {
+    let backend = image_backend_arg(call)?;
+    if let Some(parent) = parent_provider_config {
+        if ["baseUrl", "base_url", "apiKeyEnv", "api_key_env"]
+            .iter()
+            .any(|k| call.arguments.get(k).is_some())
+        {
+            return Err((
+                ToolResultStatus::Denied,
+                "Image credentials and endpoints cannot be selected by a model.".into(),
+            ));
+        }
+        let codex = parent.kind == DirectModelProviderKind::OpenAiCodex;
+        if backend == "codex_native" && !codex {
+            return Err((
+                ToolResultStatus::Denied,
+                "The selected connection cannot use a different Codex login for images.".into(),
+            ));
+        }
+        if codex && backend == "auto" && image_has_low_level_api_controls(call, n, has_mask) {
+            return Err(image_validation_error(
+                "Codex image generation does not support these options. No API billing was selected.",
+            ));
+        }
+    } else if let Some(base) = call
+        .arguments
+        .get("baseUrl")
+        .or_else(|| call.arguments.get("base_url"))
+    {
+        if !base
+            .as_str()
+            .and_then(|v| url::Url::parse(v).ok())
+            .is_some_and(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.host_str().is_some_and(is_loopback_host)
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+        {
+            return Err((
+                ToolResultStatus::Denied,
+                "Configure image service destinations with OPPI_IMAGE_API_BASE_URL.".into(),
+            ));
+        }
+    }
+    match backend {
         "codex_native" => Ok(ImageGenBackend::CodexNative),
         "image_api" => Ok(ImageGenBackend::ImageApi),
         _ if parent_provider_config
@@ -324,22 +369,47 @@ pub(super) fn validate_codex_native_image_options(
     Ok(())
 }
 
-pub(super) fn openai_codex_responses_endpoint(
-    config: Option<&DirectModelProviderConfig>,
-) -> String {
-    let base = config
-        .and_then(|config| config.base_url.clone())
+pub fn codex_base_url(base_url: Option<&str>) -> Result<String, String> {
+    let base = base_url
+        .map(str::to_owned)
         .or_else(|| std::env::var("OPPI_OPENAI_CODEX_BASE_URL").ok())
         .or_else(|| std::env::var("OPPI_CODEX_BASE_URL").ok())
         .unwrap_or_else(|| OPENAI_CODEX_DEFAULT_BASE_URL.to_string());
-    let base = base.trim_end_matches('/');
-    if base.ends_with("/codex/responses") {
-        base.to_string()
-    } else if base.ends_with("/codex") {
-        format!("{base}/responses")
-    } else {
-        format!("{base}/codex/responses")
+    let base = base
+        .trim()
+        .trim_end_matches('/')
+        .trim_end_matches("/responses")
+        .trim_end_matches("/codex");
+    let local = url::Url::parse(base).is_ok_and(|u| {
+        matches!(u.scheme(), "http" | "https")
+            && u.host_str().is_some_and(is_loopback_host)
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+    });
+    if !local && base != OPENAI_CODEX_DEFAULT_BASE_URL {
+        return Err("Codex credentials require the ChatGPT endpoint. Omit --base-url.".into());
     }
+    Ok(base.to_owned())
+}
+
+pub(super) fn openai_codex_responses_endpoint(
+    config: Option<&DirectModelProviderConfig>,
+) -> Result<String, RuntimeError> {
+    codex_base_url(
+        config
+            .filter(|c| c.kind == DirectModelProviderKind::OpenAiCodex)
+            .and_then(|c| c.base_url.as_deref()),
+    )
+    .map(|base| format!("{base}/codex/responses"))
+    .map_err(|s| {
+        RuntimeError::new(
+            "provider_endpoint_invalid",
+            RuntimeErrorCategory::Provider,
+            s,
+        )
+    })
 }
 
 pub(super) fn codex_native_image_model(config: Option<&DirectModelProviderConfig>) -> String {
@@ -414,27 +484,10 @@ pub(super) fn parse_codex_image_generation_stream<R: BufRead>(
             )
         })?;
         match event.get("type").and_then(Value::as_str) {
-            Some("error") => {
-                let message = event
-                    .get("message")
-                    .or_else(|| event.get("code"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown error");
+            Some("error" | "response.failed") => {
                 return Err((
                     ToolResultStatus::Error,
-                    format!("image_gen Codex native image_generation failed: {message}"),
-                ));
-            }
-            Some("response.failed") => {
-                let message = event
-                    .get("response")
-                    .and_then(|response| response.get("error"))
-                    .and_then(|error| error.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("response failed");
-                return Err((
-                    ToolResultStatus::Error,
-                    format!("image_gen Codex native image_generation failed: {message}"),
+                    "Codex image generation failed.".into(),
                 ));
             }
             Some("response.output_item.done") => {
@@ -798,26 +851,13 @@ pub(super) fn decode_base64(raw: &str) -> Result<Vec<u8>, String> {
 pub(super) fn download_image_url(url: &str) -> Result<Vec<u8>, (ToolResultStatus, String)> {
     let response = match ureq::get(url).call() {
         Ok(response) => response,
-        Err(ureq::Error::Status(status, response)) => {
-            let detail = response.into_string().unwrap_or_default();
+        Err(ureq::Error::Status(status, _)) => {
             return Err((
                 ToolResultStatus::Error,
-                format!(
-                    "image_gen generated image URL download failed with status {status}{}",
-                    if detail.trim().is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {}", compact_provider_error(&detail))
-                    }
-                ),
+                format!("image_gen download failed with HTTP {status}"),
             ));
         }
-        Err(error) => {
-            return Err((
-                ToolResultStatus::Error,
-                format!("image_gen generated image URL download failed: {error}"),
-            ));
-        }
+        Err(_) => return Err((ToolResultStatus::Error, "image_gen download failed.".into())),
     };
     let mut bytes = Vec::new();
     response
@@ -1362,6 +1402,7 @@ pub(super) fn feedback_sanitize(text: &str) -> String {
         .map(|token| {
             let lower = token.to_lowercase();
             if lower.starts_with("sk-")
+                || contains_provider_credential(token)
                 || lower.starts_with("ghp_")
                 || lower.starts_with("gho_")
                 || lower.contains("token=")
@@ -1851,7 +1892,7 @@ pub(super) fn guardian_review_counts_as_denial(record: &GuardianReviewRecord) ->
 
 fn guardian_reviewer_provider_is_meridian(config: &DirectModelProviderConfig) -> bool {
     config.api_key_env.as_deref() == Some(MERIDIAN_API_KEY_ENV)
-        || (config.kind != DirectModelProviderKind::GitHubCopilot
+        || (config.kind == DirectModelProviderKind::OpenAiCompatible
             && config.model.to_ascii_lowercase().starts_with("claude-"))
 }
 
@@ -1877,21 +1918,17 @@ fn guardian_reviewer_config_from_setting(
         "openai-compatible" | "openai" => DirectModelProviderKind::OpenAiCompatible,
         "openai-codex" => DirectModelProviderKind::OpenAiCodex,
         "github-copilot" => DirectModelProviderKind::GitHubCopilot,
-        other => {
-            return Err(RuntimeError::new(
-                "provider_auth_missing",
-                RuntimeErrorCategory::Provider,
-                format!(
-                    "no non-Meridian reviewer provider is available for reviewer model provider `{other}`"
-                ),
-            ));
-        }
+        "google" | "gemini" => DirectModelProviderKind::Google,
+        other => PiProvider::find(other).map(DirectModelProviderKind::Catalog).ok_or_else(||
+            RuntimeError::new("provider_auth_missing",RuntimeErrorCategory::Provider,
+                format!("no non-Meridian reviewer provider is available for reviewer model provider `{other}`")))? ,
     };
     Ok(DirectModelProviderConfig {
         kind,
         model: model.to_string(),
         base_url: None,
         api_key_env: None,
+        auth_source: Default::default(),
         system_prompt: Some(GUARDIAN_REVIEWER_SYSTEM_PROMPT.to_string()),
         temperature: None,
         reasoning_effort: None,
@@ -1912,7 +1949,24 @@ pub(super) fn guardian_reviewer_provider_config(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        return guardian_reviewer_config_from_setting(setting);
+        let mut reviewer = guardian_reviewer_config_from_setting(setting)?;
+        if let Some(parent) = parent
+            && (reviewer.kind == parent.kind
+                || (parent.kind.id() == "openai" && setting.starts_with("openai/")))
+        {
+            reviewer.kind = parent.kind;
+            reviewer.auth_source = parent.auth_source.clone();
+            reviewer.api_key_env = parent.api_key_env.clone();
+            reviewer.base_url = parent.base_url.clone();
+            if guardian_reviewer_provider_is_meridian(&reviewer) {
+                return Err(RuntimeError::new(
+                    "provider_auth_missing",
+                    RuntimeErrorCategory::Provider,
+                    "Auto-review requires a non-Meridian reviewer.",
+                ));
+            }
+        }
+        return Ok(reviewer);
     }
     let Some(parent) = parent else {
         return Err(RuntimeError::new(
@@ -1921,14 +1975,7 @@ pub(super) fn guardian_reviewer_provider_config(
             "auto-review failed closed: no non-Meridian reviewer provider is available",
         ));
     };
-    if guardian_reviewer_provider_is_meridian(parent)
-        || !matches!(
-            parent.kind,
-            DirectModelProviderKind::OpenAiCompatible
-                | DirectModelProviderKind::OpenAiCodex
-                | DirectModelProviderKind::GitHubCopilot
-        )
-    {
+    if guardian_reviewer_provider_is_meridian(parent) {
         return Err(RuntimeError::new(
             "provider_auth_missing",
             RuntimeErrorCategory::Provider,
@@ -2208,6 +2255,7 @@ fn string_contains_raw_secret(text: &str) -> bool {
     text.split_whitespace().any(|token| {
         let lower = token.to_ascii_lowercase();
         lower.starts_with("sk-")
+            || contains_provider_credential(token)
             || lower.starts_with("ghp_")
             || lower.starts_with("gho_")
             || lower.starts_with("xoxb-")
@@ -2982,6 +3030,7 @@ fn model_registry_provider_aliases(provider: &str) -> Vec<String> {
         }
         "openai-codex" => vec!["openai-codex".to_string()],
         "github-copilot" => vec!["github-copilot".to_string()],
+        "google" | "gemini" => vec!["google".into(), "gemini".into()],
         "anthropic" | "meridian" => vec!["meridian".to_string(), "anthropic".to_string()],
         other => vec![other.to_string()],
     }
@@ -2993,6 +3042,7 @@ pub(super) fn model_registry_builtin_model_ids(provider: &str) -> &'static [&'st
         "openai-compatible" | "openai" => OPENAI_DIRECT_MODEL_CATALOG,
         "openai-codex" => OPENAI_CODEX_MODEL_CATALOG,
         "github-copilot" => GITHUB_COPILOT_MODEL_CATALOG,
+        "google" | "gemini" => &GEMINI_MODEL_CATALOG,
         "anthropic" | "meridian" => MERIDIAN_MODEL_CATALOG,
         _ => &[],
     }
@@ -3031,21 +3081,22 @@ pub(super) fn model_registry_builtin_auth_configured(
     provider: &str,
     providers: Option<&serde_json::Map<String, Value>>,
 ) -> bool {
-    if providers
-        .is_some_and(|providers| model_registry_registered_auth_configured(provider, providers))
-    {
-        return true;
+    if let Some(p) = PiProvider::find(provider) {
+        return std::env::var(accounts::key_env(p)).is_ok_and(|v| accounts::key_valid(v.trim()));
     }
     match provider {
         "mock" => true,
-        "openai-codex" => read_codex_auth_json(&codex_auth_path())
-            .ok()
-            .and_then(|raw| parse_codex_auth(&raw))
-            .is_some(),
-        "github-copilot" => read_github_copilot_auth_json(&github_copilot_auth_path())
-            .ok()
-            .and_then(|raw| parse_github_copilot_auth(&raw))
-            .is_some(),
+        "openai-codex" => read_codex_auth_at(&codex_auth_path()).is_ok(),
+        "github-copilot" => github_copilot_auth_present_at(&github_copilot_auth_path()),
+        "google" | "gemini" => {
+            std::env::var(gemini_api_key_env()).is_ok_and(|v| !v.trim().is_empty())
+        }
+        _ if providers.is_some_and(|providers| {
+            model_registry_registered_auth_configured(provider, providers)
+        }) =>
+        {
+            true
+        }
         "openai-compatible" | "openai" => ["OPPI_OPENAI_API_KEY", "OPENAI_API_KEY"]
             .into_iter()
             .any(|name| {

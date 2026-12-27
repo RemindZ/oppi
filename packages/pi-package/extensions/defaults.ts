@@ -156,4 +156,12 @@ export default async function defaultsExtension(pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     await applyOppiDefaults(ctx.cwd);
   });
+
+  // shortcut: Pi calls process.exit on RPC EOF. Allow Windows libuv to drain
+  // after streaming until Node resolves nodejs/node#56645.
+  if (process.platform === "win32") {
+    pi.on("session_shutdown", async (event, ctx) => {
+      if (event.reason === "quit" && ctx.mode === "rpc") await new Promise(resolve => setTimeout(resolve, 40));
+    });
+  }
 }

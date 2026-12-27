@@ -2,6 +2,7 @@
 import { cargoTargets, nativeManifestIssue, nativeShellArgs, shellSmokeError } from "../native-shell.mjs";
 import { HindsightSession, connectionId, endpointLabel, manageHindsight, memoryBackend } from "@oppiai/pi-package/extensions/lib/hindsight.mjs";
 import { fastUsage } from "@oppiai/pi-package/extensions/lib/fast-usage.mjs";
+import { providerDefaults } from "./provider-defaults.js";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -43,7 +44,8 @@ const OPPI_PROTOCOL_VERSION = "0.1.0";
 
 export type RuntimeWorkerMemoryMode = "auto" | "on" | "off";
 export type RuntimeWorkerEffort = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
-export type RuntimeWorkerProvider = "openai-compatible" | "openai-codex" | "github-copilot";
+export type RuntimeWorkerProvider = "openai-compatible" | "openai-codex" | "github-copilot" | "google" | "kiro" | keyof typeof providerDefaults;
+type RuntimeWorkerAuth = "environment" | "bridge" | "token" | "cloud" | "local" | "saved-key" | { "key-profile": string } | { "bridge-profile": string } | { account: string } | { "cloud-profile": string };
 export type PromptVariant = "off" | "promptname_a" | "promptname_b";
 type RuntimeWorkerFollowUpStatus = "queued" | "running" | "completed";
 type RuntimeWorkerFollowUpChain = {
@@ -86,6 +88,7 @@ export type OppiCommand =
     json: boolean;
     prompt: string;
     provider?: RuntimeWorkerProvider;
+    authSource?: RuntimeWorkerAuth;
     model?: string;
     baseUrl?: string;
     apiKeyEnv?: string;
@@ -140,7 +143,7 @@ function expandHome(value: string): string {
 
 function redactText(value: string): string {
   return value
-    .replace(/(?:sk-[a-zA-Z0-9_-]{12,}|[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,})/g, "[redacted-secret]")
+    .replace(/(?:(?:sk-|oc_sk_|gsk_|xai-|hf_|nvapi-|LLM_|fw_|fpk_|kilo_(?:pat|bot)_|github_pat_|gh[pousr]_|glpat-|ksk_|cfut_|\bwk-[\w-]+\.ws-|\bws-|\bttp-|\btp-|AKIA|ASIA|AIza|ya29\.|AQ\.)[a-zA-Z0-9_-]{12,}|[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,})/g, "[redacted-secret]")
     .replace(/(token|secret|password|api[_-]?key)(["'`\s:=]+)([^\s"'`,}]+)/gi, "$1$2[redacted]");
 }
 
@@ -485,13 +488,80 @@ export function parseRuntimeWorkerEffort(value: string | undefined, throwOnInval
   return undefined;
 }
 
+function workerAuthLabel(auth: RuntimeWorkerAuth): string {
+  if (typeof auth === "string") return auth;
+  if ("key-profile" in auth) return "saved-key:" + auth["key-profile"];
+  if ("bridge-profile" in auth) return "bridge:" + auth["bridge-profile"];
+  return "account" in auth ? "account:" + auth.account : "cloud:" + auth["cloud-profile"];
+}
+
+function parseWorkerAuth(value: string): RuntimeWorkerAuth {
+  if (value === "env" || value === "environment") return "environment";
+  if (value === "bridge" || value === "token" || value === "cloud" || value === "local") return value;
+  if (value === "key" || value === "saved-key") return "saved-key";
+  if (value === "account") return { account: "main" };
+  const match = /^(account|cloud|saved-key|key|bridge):([A-Za-z0-9_-]{1,24})$/.exec(value);
+  if (match && !match[2].startsWith("-") && redactText(match[2]) === match[2]) {
+    if (match[1] === "bridge") {
+      if (match[2] === "default" || /[A-Z]/.test(match[2])) throw new Error("Choose a lowercase Claude.ai profile name such as work.");
+      return { "bridge-profile": match[2] };
+    }
+    if (match[1] === "key" || match[1] === "saved-key") return { "key-profile": match[2] };
+    return match[1] === "account" ? { account: match[2] } : { "cloud-profile": match[2] };
+  }
+  throw new Error("Choose --auth env, bridge[:name], token, cloud[:name], local, saved-key[:name] or account[:name]. Do not pass keys as arguments.");
+}
+
+const subscriptionClients: Partial<Record<RuntimeWorkerProvider, { name: string; model: string }>> = {
+  anthropic: { name: "Claude Code", model: "sonnet" },
+  google: { name: "Antigravity", model: "gemini-3.8-flash" },
+  meta: { name: "Muse Code", model: "muse-spark-1.3" },
+  "kimi-code-global": { name: "Kimi Code Global", model: "kimi-for-coding" },
+  "kimi-coding": { name: "Kimi Code China", model: "kimi-for-coding" },
+  xai: { name: "Grok Build", model: "grok-4.7" },
+  "github-copilot": { name: "Copilot CLI", model: "gpt-5.3-codex" },
+  mistral: { name: "Mistral Vibe", model: "mistral-large-4-0" },
+  kiro: { name: "Kiro CLI", model: "auto" },
+  "gitlab-duo": { name: "GitLab CLI", model: providerDefaults["gitlab-duo"].initial },
+};
+
+function namedBridge(source?: RuntimeWorkerAuth): source is { "bridge-profile": string } {
+  return typeof source === "object" && "bridge-profile" in source;
+}
+
+function subscriptionAlias(value?: string) {
+  switch (value?.trim().toLowerCase()) {
+    case "claude-code": case "claude-subscription": return "anthropic";
+    case "antigravity-cli": case "gemini-subscription": return "google";
+    case "muse-code": case "meta-subscription": return "meta";
+    case "kimi-subscription": case "kimi-cli": return "kimi-code-global";
+    case "kimi-cn-subscription": return "kimi-coding";
+    case "grok-subscription": case "grok-cli": return "xai";
+    case "copilot-cli": return "github-copilot";
+    case "mistral-vibe": case "vibe": return "mistral";
+    case "kiro-cli": case "kiro": return "kiro";
+    case "glab": case "gitlab-subscription": return "gitlab-duo";
+  }
+}
+
 export function parseRuntimeWorkerProvider(value: string | undefined, throwOnInvalid = false): RuntimeWorkerProvider | undefined {
   const normalized = value?.trim().toLowerCase();
   if (!normalized) return undefined;
+  const bridge = subscriptionAlias(normalized);
+  if (bridge) return bridge;
   if (["openai-compatible", "openai", "api", "api-key"].includes(normalized)) return "openai-compatible";
   if (["openai-codex", "codex", "chatgpt", "subscription"].includes(normalized)) return "openai-codex";
   if (["github-copilot", "copilot", "github"].includes(normalized)) return "github-copilot";
-  if (throwOnInvalid) throw new Error(`Unknown runtime-worker provider: ${value}`);
+  if (["google","gemini","gemini-api"].includes(normalized)) return "google";
+  if (["kimi","kimi-code"].includes(normalized)) return "kimi-coding";
+  if (normalized === "grok" || normalized === "xai-oauth") return "xai";
+  if (normalized === "zai-coding-plan") return "zai";
+  if (normalized === "openai-responses") return "openai";
+  if (normalized === "moonshot") return "moonshotai";
+  if (normalized === "opencode-zen") return "opencode";
+  if (normalized === "claude") return "anthropic";
+  if (Object.hasOwn(providerDefaults, normalized)) return normalized as keyof typeof providerDefaults;
+  if (throwOnInvalid) throw new Error("Unknown runtime-worker provider. Use the ID from /login.");
   return undefined;
 }
 
@@ -503,6 +573,12 @@ export function defaultRuntimeWorkerModelForProvider(provider: RuntimeWorkerProv
       return "gpt-5.5";
     case "openai-codex":
       return "gpt-6.2-sol";
+    case "kiro":
+      return "auto";
+    case "google":
+      return "gemini-helium";
+    default:
+      return providerDefaults[provider].initial;
   }
 }
 
@@ -519,13 +595,11 @@ function selectedRuntimeWorkerEffort(command: Extract<OppiCommand, { type: "runt
   return command.effort ?? parseRuntimeWorkerEffort(env.OPPI_RUNTIME_WORKER_EFFORT);
 }
 
-function selectedRuntimeWorkerProvider(command: Extract<OppiCommand, { type: "runtime-worker"; subcommand: "run" }>, env: Env = process.env): RuntimeWorkerProvider {
-  return command.provider ?? parseRuntimeWorkerProvider(env.OPPI_RUNTIME_WORKER_PROVIDER) ?? "openai-compatible";
-}
 
 function parseRuntimeWorkerCommand(rest: string[]): Extract<OppiCommand, { type: "runtime-worker" }> {
   let json = false;
-  let provider: RuntimeWorkerProvider | undefined;
+  let providerId: string | undefined;
+  let authSource: RuntimeWorkerAuth | undefined;
   let model: string | undefined;
   let baseUrl: string | undefined;
   let apiKeyEnv: string | undefined;
@@ -580,10 +654,15 @@ function parseRuntimeWorkerCommand(rest: string[]): Extract<OppiCommand, { type:
       stream = false;
       continue;
     }
+    if (arg === "--auth" || arg.startsWith("--auth=")) {
+      if (authSource !== undefined) throw new Error("Specify --auth once.");
+      authSource = parseWorkerAuth(arg === "--auth" ? readValue(rest, i++, arg).value : arg.slice("--auth=".length));
+      continue;
+    }
     if (arg === "--provider" || arg === "--model" || arg === "--base-url" || arg === "--api-key-env" || arg === "--system" || arg === "--system-prompt" || arg === "--max-output-tokens" || arg === "--effort" || arg === "--reasoning-effort" || arg === "--prompt-variant" || arg === "--variant") {
       const { value, nextIndex } = readValue(rest, i, arg);
       i = nextIndex;
-      if (arg === "--provider") provider = parseRuntimeWorkerProvider(value, true);
+      if (arg === "--provider") providerId = value;
       else if (arg === "--model") model = value;
       else if (arg === "--base-url") baseUrl = value;
       else if (arg === "--api-key-env") apiKeyEnv = value;
@@ -598,7 +677,7 @@ function parseRuntimeWorkerCommand(rest: string[]): Extract<OppiCommand, { type:
       continue;
     }
     if (arg.startsWith("--provider=")) {
-      provider = parseRuntimeWorkerProvider(arg.slice("--provider=".length), true);
+      providerId = arg.slice("--provider=".length);
       continue;
     }
     if (arg.startsWith("--base-url=")) {
@@ -649,12 +728,25 @@ function parseRuntimeWorkerCommand(rest: string[]): Extract<OppiCommand, { type:
   const promptParts = positional[0] === "run" ? positional.slice(1) : positional;
   const prompt = promptParts.join(" ").trim();
   if (!prompt) throw new Error("oppi runtime-worker run requires a prompt");
+  if (subscriptionAlias(providerId)) {
+    authSource ??= "bridge";
+    if (authSource !== "bridge" && !namedBridge(authSource) && !(authSource === "token" && subscriptionAlias(providerId) === "kiro")) throw new Error("Subscription aliases require --auth bridge. Choose the API provider explicitly for API billing.");
+  }
+  if (providerId?.trim().toLowerCase() === "xai-oauth") {
+    authSource ??= {account:"main"};
+    if (authSource !== "token" && !(typeof authSource === "object" && "account" in authSource)) {
+      throw new Error("xai-oauth requires an account or token. Use --provider xai for an API key.");
+    }
+  }
+  const provider = authSource && providerId?.trim().toLowerCase() === "openai" ? "openai" : parseRuntimeWorkerProvider(providerId, true);
+  if (provider && provider !== "anthropic" && namedBridge(authSource)) throw new Error("Named subscriptions require Claude Code.");
   return {
     type: "runtime-worker",
     subcommand: "run",
     json,
     prompt,
     ...(provider ? { provider } : {}),
+    ...(authSource ? { authSource } : {}),
     model,
     baseUrl,
     apiKeyEnv,
@@ -1004,7 +1096,8 @@ function hasRuntimeWorkerOAuth(path: string, provider: RuntimeWorkerProvider): b
   try {
     const credential = JSON.parse(readFileSync(path, "utf8"))?.[provider];
     return credential?.type === "oauth" && typeof credential.access === "string" && !!credential.access.trim()
-      && typeof credential.refresh === "string" && !!credential.refresh.trim() && Number.isSafeInteger(credential.expires);
+      && typeof credential.refresh === "string" && !!credential.refresh.trim() && Number.isSafeInteger(credential.expires)
+      && (provider !== "openai-codex" || (typeof credential.accountId === "string" && !!credential.accountId.trim()));
   } catch {
     return false;
   }
@@ -1047,7 +1140,7 @@ function runtimeWorkerSandboxPolicy(mode: RuntimeWorkerPermissionMode, cwd: stri
       readableRoots: [cwd],
       writableRoots: writable,
       filesystemRules: [],
-      protectedPatterns: [".env*", ".ssh/", "*.pem", "*.key", ".git/config", ".git/hooks/", ".npmrc", ".pypirc", ".mcp.json", ".claude.json"],
+      protectedPatterns: [".env*", ".ssh/", "*.pem", "*.key", ".git/config", ".git/hooks/", ".npmrc", ".pypirc", ".mcp.json", ".claude.json", "oppi-accounts.dat", "application_default_credentials.json"],
     },
     network: mode === "full-access" ? "enabled" : "disabled",
     filesystem: mode === "read-only" ? "readOnly" : mode === "full-access" ? "unrestricted" : "workspaceWrite",
@@ -1466,9 +1559,10 @@ export function collectDoctorDiagnostics(options: { agentDir?: string; env?: Env
     ? { status: "pass", name: "Settings", message: "settings.json exists" }
     : { status: "warn", name: "Settings", message: "settings.json not found yet; it will be created when settings are changed" });
 
-  diagnostics.push(existsSync(join(agentDir, "auth.json"))
-    ? { status: "pass", name: "Auth", message: "auth.json exists (contents not inspected)" }
-    : { status: "warn", name: "Auth", message: "auth.json not found; configure provider auth if needed" });
+  const stores = ["auth.json", "oppi-accounts.dat"].filter(file => existsSync(join(agentDir,file)));
+  diagnostics.push(stores.length
+    ? { status: "pass", name: "Auth", message: `Found ${stores.join(" and ")} (contents not inspected)` }
+    : { status: "warn", name: "Auth", message: "No saved login file found here. Environment and cloud credentials can still be used." });
 
   switch (memoryBackend(env)) {
     case "node": {
@@ -2664,6 +2758,45 @@ async function runRuntimeWorkerSmoke(env: Env = process.env, cwd = process.cwd()
   }
 }
 
+// Read only the user profile written by native /setup. Project settings cannot select a billing account.
+function workerStartup(env: Env, cwd: string) {
+  const rolePath = env.OPPI_ROLE_PROFILES_PATH?.trim();
+  const path = rolePath ? resolve(cwd, rolePath) : join(resolveAgentDir(undefined, env), "settings.json");
+  if (!existsSync(path)) return;
+  const settings = JSON.parse(readFileSync(path, "utf8"));
+  const object = (v: unknown) => v && typeof v === "object" && !Array.isArray(v);
+  if (!object(settings) || ("oppi" in settings && !object(settings.oppi))) throw new Error();
+  const prefs = settings.oppi;
+  if (!prefs || !("startupProvider" in prefs)) return;
+  const entry = prefs.startupProvider;
+  if (!object(entry) || typeof entry.id !== "string" ||
+      !(Object.hasOwn(providerDefaults,entry.id) || ["google","github-copilot","openai-codex"].includes(entry.id))) throw new Error();
+  const provider: RuntimeWorkerProvider = entry.id;
+  const source = entry.authSource;
+  let authSource: RuntimeWorkerAuth = "environment";
+  if (object(source) && typeof source.account === "string" && Object.keys(source).length === 1) {
+    authSource = parseWorkerAuth("account:" + source.account);
+  } else if (object(source) && typeof source["bridge-profile"] === "string" && Object.keys(source).length === 1) {
+    authSource = parseWorkerAuth("bridge:" + source["bridge-profile"]);
+  } else if (object(source) && typeof source["key-profile"] === "string" && Object.keys(source).length === 1) {
+    authSource = parseWorkerAuth("saved-key:" + source["key-profile"]);
+  } else if (object(source) && typeof source["cloud-profile"] === "string" && Object.keys(source).length === 1) {
+    authSource = parseWorkerAuth("cloud:" + source["cloud-profile"]);
+  } else if (source !== undefined) {
+    if (!["environment","local","saved-key","cloud","token","bridge"].includes(source)) throw new Error();
+    authSource = source;
+  }
+  const apiKeyEnv: string | undefined = entry.apiKeyEnv;
+  if (apiKeyEnv !== undefined && (source !== undefined || typeof apiKeyEnv !== "string" || !apiKeyEnv.trim() ||
+      provider === "github-copilot" || provider === "openai-codex")) throw new Error();
+  if (provider === "google" && authSource === "environment" && !apiKeyEnv) throw new Error();
+  const label = workerAuthLabel(authSource);
+  const key = authSource !== "environment" ? `defaultModel.${provider}.${label}` :
+    provider === "google" ? "defaultGeminiModel" : provider === "github-copilot" ? "defaultCopilotModel" :
+    provider === "openai-codex" ? "defaultCodexModel" : `defaultModel.${provider}`;
+  return { provider, authSource, apiKeyEnv, model: typeof prefs[key] === "string" ? prefs[key].trim() : undefined };
+}
+
 async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "runtime-worker"; subcommand: "run" }>, env: Env = process.env, cwd = process.cwd()): Promise<RuntimeWorkerRunResult> {
   const started = Date.now();
   const diagnostics: string[] = [];
@@ -2680,10 +2813,68 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
   }
 
   let mock: Awaited<ReturnType<typeof startMockOpenAiServer>> | undefined;
-  const provider = selectedRuntimeWorkerProvider(command, env);
-  const providerKeyEnv = command.apiKeyEnv?.trim() || directWorkerApiKeyEnvName(env);
-  const subscription = provider !== "openai-compatible";
+  const envAuth = !command.provider && env.OPPI_RUNTIME_WORKER_AUTH?.trim();
+  const envId = env.OPPI_RUNTIME_WORKER_PROVIDER?.trim().toLowerCase();
+  if (!command.mock && !command.provider && !envId && !command.authSource && !envAuth &&
+      !command.baseUrl && !command.apiKeyEnv && !env.OPPI_RUNTIME_WORKER_BASE_URL?.trim() && !directWorkerApiKeyEnvName(env)) {
+    try {
+      const startup = workerStartup(env,cwd);
+      if (startup) {
+        command = { ...command, ...startup, model: command.model || env.OPPI_RUNTIME_WORKER_MODEL?.trim() || startup.model };
+        diagnostics.push("Using the connection selected in OPPi setup.");
+      }
+    } catch {
+      return { ok:false, providerConfigured:false, serverBin, fallbackAvailable:true, fallbackCommand, durationMs:Date.now()-started,
+        diagnostics:["Cannot read the saved connection. Choose --provider explicitly or repeat /setup."] };
+    }
+  }
+  const alias = !command.provider && subscriptionAlias(envId);
+  const authSource = command.authSource ?? (envAuth ? parseWorkerAuth(envAuth) : alias ? "bridge" : !command.provider && envId === "xai-oauth" ? {account:"main"} : undefined);
+  const provider = command.provider ?? (authSource && envId === "openai" ? "openai" : parseRuntimeWorkerProvider(envId, true)) ?? "openai-compatible";
+  const kiroKey = provider === "kiro" && authSource === "token";
+  const bridge = authSource === "bridge" || namedBridge(authSource) || kiroKey;
+  const privateKey = authSource === "saved-key" || (typeof authSource === "object" && "key-profile" in authSource);
+  const saved = !bridge && (privateKey || typeof authSource === "object");
   const copilot = provider === "github-copilot";
+  if (provider === "anthropic-google" && (!authSource || privateKey || authSource === "environment")) {
+    return {ok:false,serverBin,providerConfigured:false,provider,fallbackAvailable:true,fallbackCommand,durationMs:Date.now()-started,
+      diagnostics:["Claude on Google Cloud requires --auth cloud, account or token. API keys are unsupported."]};
+  }
+  if (provider === "meta" && typeof authSource === "object" && !privateKey) {
+    return {ok:false,serverBin,providerConfigured:false,provider,fallbackAvailable:true,fallbackCommand,durationMs:Date.now()-started,
+      diagnostics:["Use --provider muse-code for a Muse Code plan. Meta API keys are billed separately."]};
+  }
+  const subscription = copilot || provider === "openai-codex";
+  const catalog = provider === "kiro" || provider === "google" || provider === "github-copilot" || provider === "openai-compatible" || provider === "openai-codex" ? undefined : providerDefaults[provider];
+  const keys: string[] = provider === "google" ? ["GOOGLE_API_KEY","GEMINI_API_KEY"]
+    : catalog ? [catalog.env,...("aliases" in catalog ? catalog.aliases : [])] : [];
+  const tokenVar = provider === "kiro" ? "KIRO_API_KEY" : provider === "anthropic-google" ? "ANTHROPIC_GOOGLE_CLOUD_ACCESS_TOKEN" : provider === "anthropic" ? "ANTHROPIC_AUTH_TOKEN" : provider === "github-copilot" ? "COPILOT_GITHUB_TOKEN" : provider === "qwen-portal" ? "QWEN_OAUTH_TOKEN" : provider === "xai" ? "XAI_OAUTH_TOKEN" : undefined;
+  const fixedKey = authSource === "token" ? tokenVar : command.apiKeyEnv && keys.includes(command.apiKeyEnv)
+    ? command.apiKeyEnv : keys.find(name => env[name]?.trim()) ?? catalog?.env ?? (provider === "google" ? "GEMINI_API_KEY" : undefined);
+  const providerKeyEnv = command.apiKeyEnv?.trim() || (bridge || fixedKey || saved || subscription ? undefined : directWorkerApiKeyEnvName(env));
+  if (((alias || provider === "kiro") && !bridge) || (bridge && !subscriptionClients[provider]) ||
+      (namedBridge(authSource) && provider !== "anthropic") ||
+      (bridge && provider !== "anthropic" && provider !== "gitlab-duo" && command.maxOutputTokens !== undefined) ||
+      (saved && ((!fixedKey && !copilot) || command.baseUrl !== undefined || command.apiKeyEnv !== undefined)) ||
+      (!command.provider && envId === "xai-oauth" && authSource !== "token" && !(typeof authSource === "object" && "account" in authSource)) ||
+      (typeof authSource === "object" && "cloud-profile" in authSource && !["google","google-vertex","amazon-bedrock","bedrock-mantle","anthropic-aws","anthropic-google"].includes(provider)) ||
+      (authSource === "local" && !(catalog && "loopback" in catalog && catalog.loopback)) ||
+      (authSource && authSource !== "environment" && (command.baseUrl !== undefined || command.apiKeyEnv !== undefined)) ||
+      (authSource === "token" && !tokenVar) || (authSource === "cloud" && !["anthropic","anthropic-foundry","azure","google","google-vertex","amazon-bedrock","bedrock-mantle","anthropic-aws","anthropic-google"].includes(provider)) ||
+      (authSource && !command.provider && !envId)) {
+    return {
+      ok: false, serverBin, providerConfigured: false, provider, fallbackAvailable: true,
+      fallbackCommand, durationMs: Date.now() - started,
+      diagnostics: ["Choose a named provider with --auth. Saved connections require the provider's fixed endpoint and no key overrides."],
+    };
+  }
+  if (fixedKey && (command.baseUrl || (providerKeyEnv && providerKeyEnv !== fixedKey))) {
+    return {
+      ok: false, serverBin, providerConfigured: false, provider, fallbackAvailable: true,
+      fallbackCommand, durationMs: Date.now() - started,
+      diagnostics: [`${provider} uses a fixed endpoint and ${fixedKey}. Remove custom credential or URL flags.`],
+    };
+  }
   const authVar = copilot ? "OPPI_GITHUB_COPILOT_AUTH_PATH" : "OPPI_OPENAI_CODEX_AUTH_PATH";
   const path = env[authVar]?.trim();
   const authPath = path ? resolve(expandHome(path)) : join(resolveAgentDir(undefined, env), "auth.json");
@@ -2708,13 +2899,16 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
       fallbackAvailable: true,
       fallbackCommand,
       durationMs: Date.now() - started,
-      diagnostics: [`Direct-provider apiKeyEnv is not allowed: ${providerKeyEnv}. Use OPPI_OPENAI_API_KEY, OPENAI_API_KEY, or an OPPI_*_API_KEY variable.`, `Stable Pi fallback remains available: ${fallbackCommand}`],
+      diagnostics: [`Direct-provider apiKeyEnv is not allowed. Use OPPI_OPENAI_API_KEY, OPENAI_API_KEY, or an OPPI_*_API_KEY variable.`, `Stable Pi fallback remains available: ${fallbackCommand}`],
     };
   }
-  const providerConfigured = command.mock
-    || (subscription ? hasRuntimeWorkerOAuth(authPath, provider) : hasDirectWorkerProviderAuth(env, providerKeyEnv));
+  // Only Rust opens the credential store and checks the requested profile.
+  const providerConfigured = command.mock || bridge || authSource === "local" || authSource === "cloud" || (saved ? existsSync(join(resolveAgentDir(undefined, env), "oppi-accounts.dat")) : fixedKey
+    ? (fixedKey === "ANTHROPIC_AUTH_TOKEN" ? /^sk-ant-oat[!-~]{2,16374}$/ : copilot ? /^(?:gho_|ghu_|ghs_|github_pat_)[!-~]+$/ : /^(?!sk-ant-oat|!)[!-~]+$/).test(env[fixedKey]?.trim() ?? "")
+    : subscription ? hasRuntimeWorkerOAuth(authPath, provider) : hasDirectWorkerProviderAuth(env, providerKeyEnv));
   if (!providerConfigured) {
-    const authHint = subscription
+    const authHint = saved ? "Create this connection in the OPPi terminal with /login." : fixedKey ? `Set ${fixedKey} to a ${authSource === "token" ? "current access token" : "provider API key"} before starting OPPi.`
+      : subscription
       ? `Run /login subscription ${copilot ? "copilot" : "codex"}, or set ${authVar} to an auth.json containing ${provider} OAuth credentials. Checked ${authPath}.`
       : providerKeyEnv
         ? `Set ${providerKeyEnv} or choose another --api-key-env.`
@@ -2734,8 +2928,8 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
   const childEnv: Env = { ...process.env, ...env, OPPI_EXPERIMENTAL_RUNTIME: "1" };
   const codex = !command.mock && provider === "openai-codex";
   const model = command.model || env.OPPI_RUNTIME_WORKER_MODEL?.trim()
-    || (copilot && env.OPPI_GITHUB_COPILOT_MODEL?.trim()) || (codex && env.OPPI_OPENAI_CODEX_MODEL?.trim())
-    || defaultRuntimeWorkerModelForProvider(provider);
+    || (!bridge && copilot && env.OPPI_GITHUB_COPILOT_MODEL?.trim()) || (codex && env.OPPI_OPENAI_CODEX_MODEL?.trim())
+    || (bridge ? subscriptionClients[provider]!.model : defaultRuntimeWorkerModelForProvider(provider));
   const requested = selectedRuntimeWorkerEffort(command, env);
   // The headless worker has no interactive model catalog. Keep advanced
   // overrides limited to known subscription models, just like the Pi extension.
@@ -2750,12 +2944,12 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
       diagnostics: [`${mode} is unavailable for this worker model. Use a supported Codex model or disable the option.`],
     };
   }
-  const effort = requested === "max" && !priority ? "xhigh" : requested;
+  const effort = requested === "max" && !bridge && !priority && !fixedKey ? "xhigh" : requested;
   const responses = codex || (!command.mock && copilot && /^gpt-[56]/.test(model));
-  const providerReasoningEffort = responses
+  const providerReasoningEffort = (bridge || fixedKey) && !command.mock ? effort : responses
     ? (persistent ? "disabled" : effort === "off" ? undefined : effort)
     : openAiCompatibleReasoningEffort(effort, diagnostics);
-  if (effort) diagnostics.push(`OPPi direct-worker effort: ${effort}${providerReasoningEffort ? ` (${responses ? "reasoning.effort" : "reasoning_effort"}=${providerReasoningEffort})` : ""}`);
+  if (effort) diagnostics.push(`OPPi direct-worker effort: ${effort}${providerReasoningEffort && !fixedKey ? ` (${responses ? "reasoning.effort" : "reasoning_effort"}=${providerReasoningEffort})` : ""}`);
   if (command.fast) diagnostics.push(fastUsage(model));
   if (persistent) diagnostics.push("Persistent effort allows up to 24 hours and can use more quota.");
   const maxContinuations = persistent ? 256 : 8;
@@ -2779,31 +2973,37 @@ async function runRuntimeWorkerPrompt(command: Extract<OppiCommand, { type: "run
       stream: command.stream,
     };
   } else {
-    if (subscription) {
+    if (kiroKey) {
+      diagnostics.push("Kiro CLI · KIRO_API_KEY in a separate temporary profile. Check paid overages in Kiro.");
+    } else if (bridge) {
+      diagnostics.push(`OPPi direct-worker provider: ${provider} · subscription via ${subscriptionClients[provider]!.name}${namedBridge(authSource) ? " @" + authSource["bridge-profile"] : ""} · OPPi tools`);
+      if (provider === "xai" || provider === "mistral") diagnostics.push(`${subscriptionClients[provider]!.name} may use additional requests to name sessions.`);
+      if (provider === "kiro") diagnostics.push("Kiro CLI uses account credits. Check paid overages in Kiro.");
+    } else if (authSource === "local") {
+      diagnostics.push(`OPPi direct-worker provider: ${provider} · loopback without credentials`);
+    } else if (authSource === "cloud") {
+      diagnostics.push(`OPPi direct-worker provider: ${provider} · cloud credentials`);
+    } else if (saved) {
+      diagnostics.push(`OPPi direct-worker provider: ${provider} · ${typeof authSource === "object" ? workerAuthLabel(authSource).replace(":", " ") : "saved key"}`);
+    } else if (subscription && authSource !== "token") {
       childEnv[authVar] = authPath;
-      modelProvider = {
-        kind: provider,
-        model,
-        systemPrompt: command.systemPrompt || env.OPPI_RUNTIME_WORKER_SYSTEM_PROMPT?.trim() || "You are OPPi's experimental direct Rust worker. Be concise, use tools only when useful, and surface uncertainty.",
-        ...(effort && effort !== "off" ? { reasoningEffort: persistent ? effort : providerReasoningEffort } : {}),
-        ...(command.fast ? { fastMode: true } : {}),
-        ...(persistent ? { persistentDeadlineMs: Date.now() + 86_400_000 } : {}),
-        maxOutputTokens: command.maxOutputTokens ?? 2048,
-        stream: command.stream,
-      };
       diagnostics.push(`OPPi direct-worker provider: ${provider} auth-store=${authPath}`);
-    } else {
-      modelProvider = {
-        kind: "openai-compatible",
-        model,
-        ...(command.baseUrl || env.OPPI_RUNTIME_WORKER_BASE_URL?.trim() ? { baseUrl: command.baseUrl || env.OPPI_RUNTIME_WORKER_BASE_URL?.trim() } : {}),
-        ...(providerKeyEnv ? { apiKeyEnv: providerKeyEnv } : {}),
-        systemPrompt: command.systemPrompt || env.OPPI_RUNTIME_WORKER_SYSTEM_PROMPT?.trim() || "You are OPPi's experimental direct Rust worker. Be concise, use tools only when useful, and surface uncertainty.",
-        ...(providerReasoningEffort ? { reasoningEffort: providerReasoningEffort } : {}),
-        maxOutputTokens: command.maxOutputTokens ?? 2048,
-        stream: command.stream,
-      };
+    } else if (fixedKey) {
+      diagnostics.push(`OPPi direct-worker provider: ${provider} with ${fixedKey}`);
     }
+    const baseUrl = provider === "openai-compatible" ? command.baseUrl || env.OPPI_RUNTIME_WORKER_BASE_URL?.trim() : undefined;
+    modelProvider = {
+      kind: provider, model,
+      ...(authSource && authSource !== "environment" ? { authSource } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(providerKeyEnv && (provider === "openai-compatible" || keys.includes(providerKeyEnv)) ? { apiKeyEnv: providerKeyEnv } : {}),
+      systemPrompt: command.systemPrompt || env.OPPI_RUNTIME_WORKER_SYSTEM_PROMPT?.trim() || "You are OPPi's experimental direct Rust worker. Be concise, use tools only when useful, and surface uncertainty.",
+      ...(providerReasoningEffort ? { reasoningEffort: persistent ? effort : providerReasoningEffort } : {}),
+      ...(command.fast ? { fastMode: true } : {}),
+      ...(persistent ? { persistentDeadlineMs: Date.now() + 86_400_000 } : {}),
+      ...(!bridge || command.maxOutputTokens ? {maxOutputTokens: command.maxOutputTokens ?? 2048} : {}),
+      stream: command.stream,
+    };
   }
 
   const permissionMode = selectedRuntimeWorkerPermissionMode(env, cwd);
@@ -4020,7 +4220,7 @@ Usage:
   oppi resume [thread-id] [shell options] [prompt]
   oppi runtime-loop smoke [--json]
   oppi runtime-worker smoke [--json]
-  oppi runtime-worker [run] <prompt> [--json] [--provider openai-compatible|openai-codex|github-copilot] [--model <id>] [--base-url <url>] [--api-key-env <name>] [--auto-approve] [--mock] [--memory|--no-memory] [--effort off|minimal|low|medium|high|xhigh|max|persistent] [--fast|--no-fast] [--prompt-variant off|a|b|caveman]
+  oppi runtime-worker [run] <prompt> [--json] [--provider <id>] [--auth env|bridge[:name]|saved-key[:name]|token|cloud[:name]|local|account[:name]] [--model <id>] [--base-url <url>] [--api-key-env <name>] [--auto-approve] [--mock] [--memory|--no-memory] [--effort off|minimal|low|medium|high|xhigh|max|persistent] [--fast|--no-fast] [--prompt-variant off|a|b|caveman]
   oppi tui [oppi-shell options]
   oppi tui smoke [--json] [--mock]
   oppi tui dogfood --mock [--json] [--require-background-lifecycle]
@@ -4038,6 +4238,7 @@ Environment:
   OPPI_UPDATE_CHECK=0      Disable the daily npm update banner
   OPPI_RUNTIME_LOOP_MODE   off | command | default-with-fallback (default)
   OPPI_RUNTIME_WORKER_PROVIDER Override provider selection for the worker and native UI
+  OPPI_RUNTIME_WORKER_AUTH Select env, saved-key[:name], account[:name], token, cloud[:name] or local with the environment provider
   OPPI_RUNTIME_WORKER_MODEL Direct-worker model id (Codex fallback gpt-6.2-sol, Copilot fallback gpt-5.3-codex, API fallback gpt-5.5)
   OPPI_RUNTIME_WORKER_API_KEY_ENV Direct-worker key env; must be OPPI_*_API_KEY, OPPI_OPENAI_API_KEY, or OPENAI_API_KEY
   OPPI_HINDSIGHT_URL       Memory service (default http://127.0.0.1:8888)

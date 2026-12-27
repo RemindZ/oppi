@@ -16,7 +16,7 @@ const LOGIN: &str =
 pub(super) const DEST: &str = "/home/hindsight/.hindsight/chatgpt";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Model {
+pub(crate) struct Model {
     pub provider: &'static str,
     pub id: String,
 }
@@ -46,6 +46,7 @@ pub(super) fn parse(args: &[&str]) -> Result<Option<Model>, String> {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
         || id.contains("..")
         || id.contains("//")
+        || oppi_core::contains_provider_credential(id)
         || ["sk-", "ghp_", "gho_", "github_pat_", "AIza", "eyJ"]
             .iter()
             .any(|prefix| id.starts_with(prefix))
@@ -70,28 +71,45 @@ pub(super) fn copilot_pick(catalog: &[&str]) -> Option<&'static str> {
     .find(|m| catalog.contains(m))
 }
 
-pub(crate) fn guide<'a>(provider: &str, models: impl Iterator<Item = &'a str>) -> String {
+pub(crate) fn suggestions<'a>(
+    provider: &str,
+    models: impl Iterator<Item = &'a str>,
+) -> Vec<(Model, bool)> {
     let pick = match provider {
         "openai-codex" | "chatgpt" => "chatgpt",
         "github-copilot" | "copilot" => "github-copilot",
-        "google" | "google-gemini-cli" => "gemini",
+        "google" | "google-ai-ultra" | "google-gemini-cli" => "gemini",
         "ollama" | "anthropic" | "gemini" | "openai" => provider,
         _ => "",
     };
     let catalog: Vec<_> = models.collect();
-    let mut text = String::from(
-        "Hindsight · optional model for facts\nText and local embeddings work without a model. Choose a provider for a setup preview.",
-    );
+    let mut choices = Vec::new();
     for &(name, default) in PROVIDERS {
         let mut id = default;
-        let mut marker = if name == pick { "  ← suggested" } else { "" };
         if name == "github-copilot" && pick == name && !catalog.is_empty() {
             if let Some(found) = copilot_pick(&catalog) {
                 id = found;
             } else {
-                marker = "  · check your Copilot catalog";
+                continue;
             }
         }
+        choices.push((
+            Model {
+                provider: name,
+                id: id.into(),
+            },
+            name == pick,
+        ));
+    }
+    choices
+}
+
+pub(crate) fn guide<'a>(provider: &str, models: impl Iterator<Item = &'a str>) -> String {
+    let mut text = String::from(
+        "Hindsight · optional model for facts\nText and local embeddings work without a model. Choose a provider for a setup preview.",
+    );
+    for (Model { provider: name, id }, suggested) in suggestions(provider, models) {
+        let marker = if suggested { "  ← suggested" } else { "" };
         let label = if name == "github-copilot" {
             "copilot"
         } else {
@@ -156,7 +174,17 @@ pub(super) fn preview(model: Option<&Model>) -> String {
     )
 }
 
-pub(super) fn check(model: &Model) -> Result<(), String> {
+pub(crate) fn requirement(provider: &str) -> String {
+    if let Some((source, _)) = key(provider) {
+        format!("Set {source} privately. Docker admins can read this key. Usage may cost extra.")
+    } else if provider == "chatgpt" {
+        format!("{LOGIN}. Docker needs write access to this login. Uses plan allowance.")
+    } else {
+        "Run Ollama on host.docker.internal:11434. Make sure the model runs locally.".into()
+    }
+}
+
+pub(crate) fn check(model: &Model) -> Result<(), String> {
     if let Some((source, _)) = key(model.provider) {
         if !env::var(source).is_ok_and(|v| !v.trim().is_empty()) {
             return Err(format!(

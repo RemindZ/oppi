@@ -225,6 +225,7 @@ test("Hindsight explicitly skips likely credentials and path traversal in record
   let hits=0;
   const {run}=await fixture(t,await fake(t,(_req,res)=>{hits++;res.writeHead(500).end();}));
   await assert.rejects(run("remember",{content:"The production password=not-for-history",tags:[]}),/credential|sensitive|secret/i);
+  await assert.rejects(run("remember",{content:"Test key="+"AIza"+"x".repeat(34),tags:[],automatic:true}),/credential/i);
   await assert.rejects(run("forget",{id:"../config"}),/id|record/i);
   await assert.rejects(run("update",{id:"oppi-../config",patch:{content:"x"}}),/id|record/i);
   await assert.rejects(run("document",{id:"../config"}),/id|record/i);

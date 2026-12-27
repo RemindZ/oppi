@@ -1,6 +1,7 @@
 {
-  "$schema": "https://raw.githubusercontent.com/badlogic/pi-mono/main/packages/coding-agent/src/modes/interactive/theme/theme-schema.json",
+  "$schema": "https://pi.dev/schemas/theme.schema.json",
   "name": "oppi-cyan-light",
+  "appearance": "light",
   "vars": {
     "canvas": "#eef7f4",
     "surface": "#f8fbf8",
@@ -22,19 +23,7 @@
     "yellow": "#875100",
     "orange": "#d06a00",
     "purple": "#7b3db8",
-    "borderMuted": "#c7d8df",
-    "permissionAutoReviewing": "#008fa3",
-    "permissionRiskLow": "#2e7d32",
-    "permissionRiskMedium": "#a66a00",
-    "permissionRiskHigh": "#d06a00",
-    "permissionRiskCritical": "#c62828",
-    "permissionAuthHigh": "#2e7d32",
-    "permissionAuthMedium": "#a66a00",
-    "permissionAuthLow": "#d06a00",
-    "permissionAuthUnknown": "#c62828",
-    "permissionAutoReviewingBg": "#e0f8fc",
-    "permissionAutoApprovedBg": "#e8f6ea",
-    "permissionAutoDeniedBg": "#ffe7e7"
+    "borderMuted": "#c7d8df"
   },
   "colors": {
     "accent": "cyanStrong",
@@ -50,12 +39,16 @@
     "thinkingText": "inkMuted",
 
     "selectedBg": "selection",
-    "userMessageBg": "surface",
+    "scrollbarTrack": "borderMuted",
+    "scrollbarThumb": "cyanStrong",
+    "searchMatchBg": "#fff0ad",
+    "searchMatchText": "ink",
+    "userMessageBg": "#efe7ff",
     "userMessageText": "ink",
     "customMessageBg": "surfaceCyan",
     "customMessageText": "ink",
     "customMessageLabel": "cyanStrong",
-    "toolPendingBg": "surfaceSoft",
+    "toolPendingBg": "#e9edfb",
     "toolSuccessBg": "surfaceGreen",
     "toolErrorBg": "surfaceRed",
     "toolTitle": "cyanStrong",
@@ -92,21 +85,9 @@
     "thinkingMedium": "cyanStrong",
     "thinkingHigh": "blue",
     "thinkingXhigh": "purple",
+    "thinkingMax": "#ab3a77",
 
-    "bashMode": "yellow",
-
-    "permissionAutoReviewing": "permissionAutoReviewing",
-    "permissionRiskLow": "permissionRiskLow",
-    "permissionRiskMedium": "permissionRiskMedium",
-    "permissionRiskHigh": "permissionRiskHigh",
-    "permissionRiskCritical": "permissionRiskCritical",
-    "permissionAuthHigh": "permissionAuthHigh",
-    "permissionAuthMedium": "permissionAuthMedium",
-    "permissionAuthLow": "permissionAuthLow",
-    "permissionAuthUnknown": "permissionAuthUnknown",
-    "permissionAutoReviewingBg": "permissionAutoReviewingBg",
-    "permissionAutoApprovedBg": "permissionAutoApprovedBg",
-    "permissionAutoDeniedBg": "permissionAutoDeniedBg"
+    "bashMode": "yellow"
   },
   "export": {
     "pageBg": "canvas",

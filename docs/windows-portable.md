@@ -2,13 +2,15 @@
 
 Extract the entire ZIP. Keep `oppi.exe` and `oppi-server.exe` together. You can move the folder anywhere. The two programs run the terminal and the local session server. The portable core needs no Node.js, Rust, npm or administrator install.
 
-Version 1.1.0 is unsigned. See the [Code signing policy](https://github.com/RemindZ/oppi/blob/main/docs/code-signing.md) for the SignPath Foundation review process and signature checks. Read the [Privacy policy](https://github.com/RemindZ/oppi/blob/main/docs/privacy.md) before connecting services. To uninstall the portable app, close it and delete the extracted folder. This leaves your saved sessions and settings in place.
+Version 1.2.0 is unsigned. See the [Code signing policy](https://github.com/RemindZ/oppi/blob/main/docs/code-signing.md) for the SignPath Foundation review process and signature checks. Read the [Privacy policy](https://github.com/RemindZ/oppi/blob/main/docs/privacy.md) before connecting services. To uninstall the portable app, close it and delete the extracted folder. This leaves your saved sessions and settings in place.
+
+Open `providers.html` in the extracted ZIP to search model names, compare account options and copy sign-in commands offline. The [connection guide](providers.md) explains the billing choices.
 
 ## Choose a launcher
 
-**Portable ZIP** · [Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.1.0/OPPi-1.1.0-win32-x64.zip) and follow the steps below. [Screenshots](https://github.com/RemindZ/oppi/tree/v1.1.0#a-session-in-pictures) · [SHA-256 checksums](https://github.com/RemindZ/oppi/releases/tag/v1.1.0)
+**Portable ZIP** · [Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.2.0/OPPi-1.2.0-win32-x64.zip) and follow the steps below. [Screenshots](https://github.com/RemindZ/oppi/tree/v1.2.0#a-session-in-pictures) · [SHA-256 checksums](https://github.com/RemindZ/oppi/releases/tag/v1.2.0)
 
-**npm** · With x64 Node.js 20.6 or newer, [install the 1.1.0 package](https://github.com/RemindZ/oppi/blob/main/README.md#install-with-npm) and run `oppi-rs` in your project. To use the PowerShell examples below, set `$oppi = (Get-Command oppi-rs.cmd).Source` instead of the ZIP’s `Resolve-Path` line. [Installation help](https://github.com/RemindZ/oppi/blob/main/docs/cli-reference.md#install-the-rust-app-with-npm) · [GitHub archives](https://github.com/RemindZ/oppi/blob/main/README.md#install-with-npm-from-github)
+**npm** · With x64 Node.js 20.6 or newer, [install the 1.2.0 package](https://github.com/RemindZ/oppi/blob/main/README.md#install-with-npm) and run `oppi-rs` in your project. To use the PowerShell examples below, set `$oppi = (Get-Command oppi-rs.cmd).Source` instead of the ZIP’s `Resolve-Path` line. [Installation help](https://github.com/RemindZ/oppi/blob/main/docs/cli-reference.md#install-the-rust-app-with-npm) · [GitHub archives](https://github.com/RemindZ/oppi/blob/main/README.md#install-with-npm-from-github)
 
 ## First session
 
@@ -29,20 +31,38 @@ Set-Location 'C:\path\to\your-project'
 
 The three-second logo plays on fresh interactive starts. Begin typing to go straight to your prompt, or press Esc to skip. Use `/startup replay` to see it again. Turn it off with `/startup animation off` or in **Settings → Display → Startup animation**. Resuming a session or passing a prompt skips it automatically.
 
-1. Follow the setup guide. Choose ChatGPT, GitHub Copilot or sign in later. For an existing profile, type `/setup` to review your preferences or `/login` to change accounts.
+1. Follow the setup guide. Choose your account, API or plan, or sign in later. For an existing profile, type `/setup` to review your preferences or `/login` to change accounts.
 2. Try `/permissions read-only` and ask **Where does this program start? Show me the relevant files.**
 3. For an edit, choose `/permissions default`. Read the proposed operation before using `/approve` or `/deny`. The usual startup mode is `auto-review`, which can approve actions automatically.
 4. Type `/exit`. OPPi prints a command to resume. Run it from the same project folder. Use `& $oppi --list-sessions` to find earlier conversations.
 
 Use Enter to send a message or accept a highlighted answer. While OPPi works, Enter queues your next request. Use `/steer <message>` to change the current request, or Ctrl+C to interrupt it. Page Up and Page Down scroll the conversation.
 
+## Claude, OpenCode and other providers
+
+Open `/login` for [accounts, private keys and cloud credentials](providers.md). See the [provider table](provider-parity.md) for supported methods. Choose a model with `/model`, check billing in `/usage` and save a startup choice with `/setup`.
+
+- For a **Claude.ai subscription**, install [Claude Code](https://code.claude.com/docs/en/setup). Choose `/login subscription claude` to use your own Claude Code login with OPPi tools. Use `/login subscription claude status` to check sign-in. Choose `/model sonnet` or pick another model in `/model`.
+- For [separate Claude.ai logins](providers.md#claude), choose **Add Claude.ai profile** in `/login claude` or run `/login subscription claude --name work`. Check `@work` in the status bar. For Google, install [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) and choose `/login subscription google`.
+- For **Claude API billing**, `/login claude` offers a Claude Console profile, private key or workload identity. Use `/login api anthropic` for an existing `ANTHROPIC_API_KEY`. These use Anthropic API billing.
+- For **OpenCode**, set `OPENCODE_API_KEY` privately. Use `& $oppi --provider opencode` for Zen or `& $oppi --provider opencode-go` for Go. In a session use `/login opencode` or `/login opencode-go`. Review Go’s **Use balance** setting to manage overage.
+
 ## GitHub Copilot
 
-Choose **GitHub Copilot** in setup or type `/login github-copilot` at the OPPi prompt. Enter the device code on GitHub and return to OPPi. The status bar shows **GitHub Copilot** when selected. Keep the code private.
+Open `/login copilot` for [Copilot CLI and direct profiles](providers.md#github-copilot). The standalone client supports browser approval with `/login subscription copilot-cli login --browser`. Add `--enterprise studio.ghe.com` to change the active CLI login to your organization’s host. Use `/login key github-copilot browser` with a fine-grained token that has **Copilot Requests** permission. For device flow set `OPPI_GITHUB_CLIENT_ID` to your registered client and choose `/login account github-copilot`. Enter the device code only on GitHub. See [connection requirements](providers.md#account-requirements).
 
 - Open `/model` to choose a model for this session. Use `/setup` to save a default when the account list is available. If GitHub cannot supply a list, OPPi shows a built-in selection starting with `gpt-5.3-codex`. Access depends on your [plan and organization settings](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-access-to-ai-models).
-- If both ChatGPT and Copilot are signed in, OPPi starts on ChatGPT by default. Launch with `& $oppi --provider github-copilot` to use Copilot. To request a particular model, add `--model <id>`.
-- To renew sign-in, use `/login subscription copilot --force`. For a GitHub Enterprise domain, use `/login subscription copilot --enterprise <domain>` with your organization’s host.
+- Use `& $oppi --provider github-copilot --auth saved-key` for a saved token, `--auth saved-key:work` for a named token or `--auth account:main` for the main profile. Omit `--auth` to select an existing legacy login. Add `--model <id>` for a particular model.
+- For a separate direct enterprise login use `/login account github-copilot work --enterprise studio.ghe.com`. Replace `studio` with your organization’s subdomain. Select with `--auth account:work` and renew with `/login account github-copilot work --force`.
+
+## Google Gemini
+
+- For the Gemini API, set `GEMINI_API_KEY` privately before you start OPPi. Run `& $oppi --provider gemini` or choose `/login api gemini`. If both keys are present, `GOOGLE_API_KEY` takes precedence. Choose a model with `/model`. Google bills this through the API.
+- To use a saved key, developer account or cloud identity, review [Google setup](providers.md#account-requirements). Save `/setup` with Gemini selected to reuse the connection. Explicit launch options take precedence.
+- For a Google AI plan, install the [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) and choose `/login subscription google`. Google runs the task through a custom agent. OPPi handles project tools and approvals. After sign-in you can also start with `& $oppi --provider gemini-subscription`.
+
+See [subscription clients](providers.md#subscription-clients) for Meta, Kimi, Grok, GitHub Copilot, GitLab Duo, Kiro and Mistral Vibe, how to check billing and what each client stores. Install the official executables separately. Keep them on PATH outside your project folder. Restart the terminal if you just changed PATH.
+
 
 ## Find a command or change a setting
 
@@ -52,7 +72,7 @@ Choose **GitHub Copilot** in setup or type `/login github-copilot` at the OPPi p
 | F1 or `/help` | Browse by topic or just type a search. Try `/help memory`. Enter opens a page or prepares a command for you to finish. |
 | Alt+K | Show or hide the shortcut strip under the prompt. For the full guide use F1. If your terminal intercepts a key, use `/help`. |
 | `/settings` | Use ← and → or Tab to change section. Type to filter across sections. Use ↑ and ↓ to select, Enter or Space to change a value, and Esc to clear a filter or go back. |
-| `/memory` | Enter or Space changes a switch in place. Choose **Hindsight setup**, **Recall & saving** or **Notes & map**. Esc returns to where you came from. |
+| `/memory` | Enter or Space changes a switch in place. Choose **Guided setup**, **Service & updates**, **Recall & saving** or **Notes & map**. Esc returns to where you came from. |
 | `/mcp help` | Use `/mcp list` to find configured servers, `/mcp trust <id>` to review access and `/mcp connect <id>` to discover tools. Type `/mcp disable <id>` to revoke file-based trust. |
 
 ## Plan, implement and undo
@@ -102,10 +122,12 @@ After each conversation turn you can see token totals and available costs includ
 
 ## Configuration and troubleshooting
 
-- With a ChatGPT subscription, OPPi looks up the models available to that account and uses your setup choice while it remains available, then falls back to the first visible model by priority. Use `/models` to see the list. If the lookup fails, OPPi uses a built-in list starting with `gpt-6.2-sol`. Choose `gpt-6-luna` with `/model gpt-6-luna` if your plan offers it.
+- If Git, PowerShell or `rustc` fails in a restricted command, see [Windows shell limits](providers.md#shell-tools-on-windows). File reads and edits use separate tools.
+
+- For a new ChatGPT profile use `/login account openai`. `/model` shows available models. The existing Codex connection has a fallback list starting with `gpt-6.2-sol`.
 - `--model <id>` overrides automatic selection on your saved provider. A custom `--base-url` uses API authentication unless you also specify the provider.
 - For an OpenAI-compatible endpoint, set an API key in the environment, then launch with `& $oppi --provider openai-compatible --model <model-id> --base-url <api-base> --api-key-env OPPI_OPENAI_API_KEY`. Replace the placeholders. Pass the variable name only. Use endpoints you trust.
-- If ChatGPT sign-in has expired or a refresh returns 401, run `/login subscription codex --force` and complete the browser prompt. Return to OPPi to confirm the result. Never share the sign-in link, codes or your auth file.
+- To renew a ChatGPT profile, use `/login account openai main --force` with the correct profile name. The older `/login subscription codex --force` requires `OPPI_CODEX_CLIENT_ID`. Keep sign-in links, device codes and credential files private.
 - If the full-screen display misbehaves, run `& $oppi --line` or `& $oppi --no-ratatui`. A missing server usually means the ZIP was opened in place or one executable was moved.
 - Settings and sign-in state normally live in `~\.oppi\agent`. Project history lives under `.oppi\runtime-store`. Keep that directory private. It can contain prompts, project content, tool results and unfinished operations. The default store excludes itself from Git. One writer uses a store at a time.
 - For automatic review, `/permissions timeout 30` sets a 30-second limit. A timeout blocks the proposed operation. Cancelling a turn during review discards any later approval. Changes already made before cancellation remain on disk.
@@ -116,17 +138,17 @@ After each conversation turn you can see token totals and available costs includ
 
 Hindsight stores and recalls project notes. Hoppi visualizes them. You can use OPPi without either service. Nothing imports your old memory store or saves your earlier chats.
 
-1. Open `/memory` and select **Hindsight setup**. Choose **Check service** or run `/memory setup`. The default endpoint is `http://127.0.0.1:8888`.
-2. If you have Docker Desktop running with Linux containers, choose **Start locally** or preview `/memory start`. Confirm with `/memory start --yes`. This can download several GB. The first start may take a few minutes. The service uses local embeddings without a model login. The first data volume is `oppi-hindsight-data`. The service stays running after OPPi exits. To stop it, use `docker stop oppi-hindsight` in PowerShell. Starting it again reuses the data.
-3. When ready, choose **Connect Hindsight** or type `/memory connect`. The profile now uses this service for project recall. With **Related notes** enabled, new queries can reach Hindsight. Matching notes can be included in model requests. **Save turn notes** is initially off.
-4. Save `/memory remember #receipts Use a narrow space before EUR.`. Try `/memory recall currency formatting`. Open `/memory list`, pick a note and press Enter. P pins, E edits and Delete forgets after confirmation.
+1. Run `/memory setup`. Choose **Install or start locally** with Docker Desktop running Linux containers, or use a running service. The default is `http://127.0.0.1:8888`.
+2. Choose **Searchable text** for local embeddings on a new install or select a [model for extracting facts](memory.md#choose-a-model-for-facts).
+3. Keep **Automatic** for short excerpts of completed tasks and replies or choose **Manual**. With **Related notes** enabled, new queries can reach Hindsight and matching notes can reach your coding model.
+4. Review and confirm. A local install can download several GB. The first volume is `oppi-hindsight-data`. The service stays running after OPPi exits. Use `docker stop oppi-hindsight` to stop it. When you return, open `/memory list` to inspect notes. P pins, E edits and Delete forgets after confirmation.
 5. Type `/memory map` and press ← or → to rotate, ↑ or ↓ to select, and Tab for the list. In `/memory dashboard` drag to orbit, scroll to zoom, or choose **2D**. Press M to expand the map. **Last recall** shows which passages the last lookup used. Keep the read-only dashboard address private and leave OPPi open.
 
 To extract facts, review `/memory model` and then `/memory extraction`. A separate Hindsight provider can receive saved text and use quota. See [model setup and credential lifetime](memory.md#choose-a-model-for-facts).
 
 ### Update Hindsight
 
-Run `/memory setup` to check the running version. **Hindsight setup → Update Hindsight** offers 1.3.2 for OPPi-managed Docker installations. You can also preview `/memory update`, pause memory use in other sessions, then run `/memory update --yes`. Allow space for both databases. The old one stays on disk.
+Run `/memory check` to check the running version. **Service & updates → Update Hindsight** offers 1.3.2 for OPPi-managed Docker installations. You can also preview `/memory update`, pause memory use in other sessions, then run `/memory update --yes`. Allow space for both databases. The old one stays on disk.
 
 `/memory rollback` previews restoration. `/memory rollback --yes` returns to the saved version and database. Notes added after the update stay on the newer volume and do not appear in the restored one. See [update and recovery](memory.md#update-a-local-installation) for version selection and interrupted updates.
 

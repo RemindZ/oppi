@@ -4,6 +4,59 @@ OPPi follows [Semantic Versioning](https://semver.org/) for its documented comma
 
 ## Unreleased
 
+## 1.2.0 - 2026-12-27
+
+### Added
+
+- `/memory setup` walks through installing or connecting Hindsight, choosing a model and saving memories. New connections suggest automatic turn notes. Existing connections keep their saving preference. `/memory check` reports service health and version.
+- Native `/login`, `/setup`, settings and workers share named accounts, private keys, cloud credentials, managed tokens and local servers. See the [connection guide](docs/providers.md) and [provider comparison](docs/provider-parity.md).
+- Press **Tab** on an API key row to keep separate work and personal keys. Workers can select one with `--auth saved-key:work`. A rejected key does not switch the billing source.
+- Sign in with ChatGPT, OpenRouter, Radius, Otari and Kilo. OpenRouter also supports code entry from another device. Registered apps can also use GitHub Copilot, Kimi Code, xAI, Google, Entra, GitLab Duo and Stencil. Snowflake supports local application OAuth.
+- Claude Console profiles, API keys and federated identities use the Rust Messages client with OPPi tools, streaming and token receipts. Choose browser or code sign-in with the optional Anthropic helper. Organization-scoped keys stay paired with the selected workspace.
+- [Subscription clients](docs/providers.md#subscription-clients) let you use Claude Code, Google Antigravity, Muse Code, Kimi Code, Grok, Copilot CLI, GitLab Duo, Kiro and Mistral Vibe from Rust OPPi. Sign in through the official client. Choose models, approve project tools and check usage inside OPPi. A missing login stops the turn. Wide terminals show billing details next to the account list. Use `/logout subscription <name>` to disconnect while keeping the client signed in.
+- Switch between [Claude.ai profiles](docs/providers.md#claude) in `/login claude`. Each plan has its own Claude Code login. The status bar shows the name, and workers can select it with `--provider anthropic --auth bridge:work`.
+- The subscription picker offers Claude SSO, Google sign-in from another device and Copilot CLI browser or enterprise login. [Direct GitHub Copilot profiles](docs/providers.md#github-copilot) keep personal and enterprise credentials separate.
+- `/model refresh` reads each Claude model’s effort choices from Claude Code. `/effort` distinguishes `xhigh` and `max` when available.
+- `/usage` shows Otari’s shared USD budget when the key grants usage access. xAI API receipts use the provider’s reported charge when available.
+- Claude on Microsoft Foundry supports resource keys and Microsoft Entra ID. Google Vertex accounts support Claude and other enabled partner models. Google Cloud profiles support a single delegated service account.
+- `/model refresh` and **Shift+Tab** in the model picker support 95 providers. Refresh preserves the selected model, effort and billing method. Bedrock Mantle includes Claude Messages and xAI account connections include Grok Build.
+- Added Gemini and Vertex streaming, AWS request signing and ConverseStream, OpenCode Zen and Go, provider-specific tool replay and optional search and decision tools.
+
+### Changed
+
+- Shell commands no longer inherit known provider and cloud credentials. On Windows each job receives only its own standard streams. Long PATH values keep the first complete entries that fit the Windows command interpreter. See the [Windows shell limits](docs/providers.md#shell-tools-on-windows).
+- Type a profile name in `/login` to find a saved connection. `/login claude` marks the active profile. Reconnecting retains explicit model, effort and speed choices. Claude browser sign-in requires a fresh name to protect existing credentials. Review a changed Claude Console workspace in `/login manage` before relinking.
+- `PI_OFFLINE=1` defers automatic model discovery and usage checks. Use `/model refresh` or `/usage` for an explicit check.
+- The Windows app protects new account records with DPAPI. Saved credentials and worker selections stay bound to the selected provider and billing method. Existing Codex and Copilot logins remain separate.
+- `/usage` identifies the active connection and distinguishes plan use, provider-reported cost and estimates. The status bar shows the selected profile. Eligible GitHub user tokens can read account-wide AI credit totals. Antigravity and Kiro receipts count usage once per agent task, including pauses for tool approvals.
+- Kilo can show your personal or organization balance in `/usage` with optional profile permission. The default login requests inference alone.
+- `/model refresh` follows Claude, Gemini and Fireworks model pages. `/usage` can read an individual Fireworks Nexus estimate for the current month.
+- Claude Platform on AWS supports a workspace-specific key, IAM or a named AWS SDK profile. Region and workspace stay attached to the saved connection.
+- Claude on Google Cloud supports Google browser login, named or default ADC and externally renewed access tokens for Anthropic-managed workspaces.
+- Command Code receives its required per-conversation header across tool calls and resume. Stencil Cloud uses bearer authentication on every inference route.
+- Pi’s effort picker follows the selected model’s supported levels. Usage includes Claude, OpenCode and other configured providers. Turn receipts identify plan keys separately from metered requests.
+- The Rust terminal frames your prompts in inset bubbles and gives OPPi replies and tool results separate backgrounds. Wrapped lines keep their role markers, including in the plain theme.
+
+### Fixed
+
+- The Windows terminal checks pasted key events together before drawing the prompt. Editing a recognized sign-in secret can no longer expose a fragment.
+- Native workers keep the selected connection’s model when automatic discovery is offline or temporarily unavailable. An explicit model still wins.
+- Fire Pass and ClinePass use the correct model IDs on requests. Fireworks Nexus Auto shows API billing. Incompatible Fire Pass keys stop before a request.
+- Model lists reject echoed credentials and misleading terminal controls. A refresh no longer puts a removed model back in the picker.
+- Claude Console browser sign-in uses a separate SDK directory. Linked profiles check the credential owner and permissions again after renewal.
+- Older GitHub Copilot connections retry once after an early token rejection. Codex and Copilot keep extra profile fields during renewal and stop if a different account takes over.
+- Antigravity checks the account’s quota before sending a prompt. OPPi stops on missing quota or reported API billing. Incomplete GitHub token renewals leave the saved profile intact. Older Copilot profiles recognize enterprise hosts regardless of capitalization. Conflicting hosts stop the request.
+- Switching providers clears stale account limits. The footer shows token totals separately from measured quotas and prioritizes a weekly limit on narrow screens.
+- Both OPPi palettes load under Pi’s strict theme validation. Tool and permission states use the active theme’s success, warning and error colors.
+- Pi settings scroll with the selection on smaller terminals and preserve the header-only startup option and maximum thinking level.
+- OPPi gives Windows time to close pending work when a Pi RPC client disconnects immediately after streaming. This avoids a Node.js shutdown crash seen in consecutive turns.
+- Credential filters for Hindsight, tool arguments, rendered text and feedback now recognize common Google key formats.
+
+### Windows release
+
+- The [portable x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.2.0/OPPi-1.2.0-win32-x64.zip) includes the offline model guide and account screenshots. [Checksums and npm archives](https://github.com/RemindZ/oppi/releases/tag/v1.2.0) are available on GitHub.
+- The [Windows executables are unsigned](docs/code-signing.md). On some Windows 11 installations, restricted commands can fail to start Git, PowerShell or Rust. [Details and limitations](docs/providers.md#shell-tools-on-windows).
+
 ## 1.1.0 - 2026-12-22
 
 ### Added

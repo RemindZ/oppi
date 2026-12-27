@@ -1667,6 +1667,12 @@ fn json_rpc_internal(message: impl Into<String>) -> JsonRpcError {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--oppi-tool-inventory"] || args == ["--oppi-agent-tools"] {
+        if oppi_core::bridge::serve_tools(args[0] == "--oppi-agent-tools").is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
             "oppi-server --stdio\n\nExperimental OPPi JSON-RPC server. Reads one JSON-RPC request per stdin line and writes one response per stdout line."

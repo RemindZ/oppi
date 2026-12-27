@@ -219,6 +219,7 @@ test("usage report includes Copilot OpenAI Anthropic and Meridian proxy provider
 
   assert.deepEqual(report.snapshots.map((snapshot) => snapshot.provider).sort(), ["anthropic", "github-copilot", "meridian", "openai", "openai-compatible"]);
   assert.equal(report.active.provider, "anthropic");
+  assert.equal(report.active.auth, "Claude account");
   assert.equal(report.active.session.totalTokens, 52);
   assert.equal(report.active.session.cost, 0.0456);
 });

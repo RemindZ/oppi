@@ -35,84 +35,8 @@ pub(super) fn default_agent_dir() -> PathBuf {
         })
 }
 
-pub(super) fn auth_store_path() -> PathBuf {
-    env::var_os("OPPI_OPENAI_CODEX_AUTH_PATH")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_agent_dir().join("auth.json"))
-}
-
-pub(super) fn auth_lock_path(path: &Path) -> PathBuf {
-    let mut lock_path = path.as_os_str().to_os_string();
-    lock_path.push(".lock");
-    PathBuf::from(lock_path)
-}
-
-#[derive(Debug)]
-struct CodexAuthLock {
-    path: PathBuf,
-}
-
-impl CodexAuthLock {
-    fn acquire(auth_path: &Path) -> Result<Self, String> {
-        if let Some(parent) = auth_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("create auth dir {}: {error}", parent.display()))?;
-        }
-        let lock_path = auth_lock_path(auth_path);
-        let mut delay = Duration::from_millis(100);
-        for attempt in 0..10 {
-            match fs::create_dir(&lock_path) {
-                Ok(()) => return Ok(Self { path: lock_path }),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if auth_lock_is_stale(&lock_path) {
-                        let _ = remove_auth_lock_path(&lock_path);
-                        continue;
-                    }
-                    if attempt == 9 {
-                        return Err(format!(
-                            "could not acquire Pi-compatible auth lock {}; another OPPi/Pi process may be refreshing credentials",
-                            lock_path.display()
-                        ));
-                    }
-                    std::thread::sleep(delay);
-                    delay = (delay * 2).min(Duration::from_secs(2));
-                }
-                Err(error) => {
-                    return Err(format!("create auth lock {}: {error}", lock_path.display()));
-                }
-            }
-        }
-        Err(format!(
-            "could not acquire auth lock {}",
-            lock_path.display()
-        ))
-    }
-}
-
-impl Drop for CodexAuthLock {
-    fn drop(&mut self) {
-        let _ = remove_auth_lock_path(&self.path);
-    }
-}
-
-fn auth_lock_is_stale(path: &Path) -> bool {
-    fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
-        .and_then(|modified| modified.elapsed().ok())
-        .is_some_and(|elapsed| elapsed > Duration::from_secs(30))
-}
-
-fn remove_auth_lock_path(path: &Path) -> std::io::Result<()> {
-    fs::remove_dir(path).or_else(|dir_error| {
-        if path.is_file() {
-            fs::remove_file(path)
-        } else {
-            Err(dir_error)
-        }
-    })
-}
+pub(super) use oppi_core::codex_auth_path as auth_store_path;
+use oppi_core::{CodexAuth, oauth_form};
 
 pub(super) fn role_profile_settings_path() -> PathBuf {
     env::var_os("OPPI_ROLE_PROFILES_PATH")
@@ -145,206 +69,20 @@ fn write_private_json(path: &Path, data: &Value) -> Result<(), String> {
     oppi_core::write_auth_store(path, data).map_err(|error| error.message)
 }
 
-fn form_url_encode(input: &str) -> String {
-    input
-        .bytes()
-        .flat_map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                vec![byte as char]
-            }
-            b' ' => vec!['+'],
-            _ => format!("%{byte:02X}").chars().collect::<Vec<_>>(),
-        })
-        .collect()
-}
-
-fn form_url_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut output = Vec::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'+' => {
-                output.push(b' ');
-                index += 1;
-            }
-            b'%' if index + 2 < bytes.len() => {
-                let hex = &input[index + 1..index + 3];
-                if let Ok(value) = u8::from_str_radix(hex, 16) {
-                    output.push(value);
-                    index += 3;
-                } else {
-                    output.push(bytes[index]);
-                    index += 1;
-                }
-            }
-            byte => {
-                output.push(byte);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&output).to_string()
-}
-
-fn query_param(path: &str, key: &str) -> Option<String> {
-    let query = path
-        .split_once('?')?
-        .1
-        .split('#')
-        .next()
-        .unwrap_or_default();
-    query.split('&').find_map(|pair| {
-        let (raw_key, raw_value) = pair.split_once('=')?;
-        (form_url_decode(raw_key) == key).then(|| form_url_decode(raw_value))
-    })
-}
-
-fn codex_token_form(params: &[(&str, &str)]) -> String {
-    params
-        .iter()
-        .map(|(key, value)| format!("{}={}", form_url_encode(key), form_url_encode(value)))
-        .collect::<Vec<_>>()
-        .join("&")
-}
-
 pub(super) fn codex_auth_present_at(path: &Path) -> bool {
-    read_json_or_empty(path).ok().is_some_and(|data| {
-        let Some(credential) = data.get(OPENAI_CODEX_PROVIDER_ID) else {
-            return false;
-        };
-        credential.get("type").and_then(Value::as_str) == Some("oauth")
-            && credential
-                .get("access")
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.trim().is_empty())
-            && credential
-                .get("refresh")
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.trim().is_empty())
-            && credential
-                .get("accountId")
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.trim().is_empty())
-    })
-}
-
-fn read_codex_usage_auth_at(path: &Path) -> Result<CodexUsageAuth, String> {
-    let data = read_json_or_empty(path)?;
-    let credential = data.get(OPENAI_CODEX_PROVIDER_ID).ok_or_else(|| {
-        format!(
-            "ChatGPT/Codex auth missing in {}; run `/login subscription codex`",
-            path.display()
-        )
-    })?;
-    if credential.get("type").and_then(Value::as_str) != Some("oauth") {
-        return Err(format!(
-            "ChatGPT/Codex credential in {} is not an OAuth credential",
-            path.display()
-        ));
-    }
-    Ok(CodexUsageAuth {
-        access_token: credential
-            .get("access")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "ChatGPT/Codex credential is missing access token".to_string())?
-            .to_string(),
-        refresh_token: credential
-            .get("refresh")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "ChatGPT/Codex credential is missing refresh token".to_string())?
-            .to_string(),
-        expires: credential
-            .get("expires")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| "ChatGPT/Codex credential is missing expiry".to_string())?,
-        account_id: credential
-            .get("accountId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "ChatGPT/Codex credential is missing account id".to_string())?
-            .to_string(),
-    })
+    oppi_core::read_codex_auth_at(path).is_ok()
 }
 
 pub(super) fn codex_login_is_current(path: &Path) -> bool {
     let now = current_time_ms().unwrap_or_default().min(i64::MAX as u64) as i64;
-    read_codex_usage_auth_at(path).is_ok_and(|auth| auth.expires > now.saturating_add(60_000))
+    oppi_core::read_codex_auth_at(path).is_ok_and(|auth| auth.expires > now.saturating_add(60_000))
 }
 
 fn read_or_refresh_codex_usage_auth(
     agent: &ureq::Agent,
-    rejected: Option<&CodexUsageAuth>,
-) -> Result<CodexUsageAuth, String> {
-    let path = auth_store_path();
-    let auth = read_codex_usage_auth_at(&path)?;
-    let now = current_time_ms().unwrap_or_default().min(i64::MAX as u64) as i64;
-    if rejected.is_none() && auth.expires > now.saturating_add(60_000) {
-        return Ok(auth);
-    }
-    let _lock = CodexAuthLock::acquire(&path)?;
-    let auth = read_codex_usage_auth_at(&path)?;
-    let now = current_time_ms().unwrap_or_default().min(i64::MAX as u64) as i64;
-    if rejected.is_some_and(|prior| prior.account_id != auth.account_id) {
-        return Err("ChatGPT account changed. Retry /usage.".into());
-    }
-    if rejected.is_none_or(|prior| prior.access_token != auth.access_token)
-        && auth.expires > now.saturating_add(60_000)
-    {
-        return Ok(auth);
-    }
-    let body = codex_token_form(&[
-        ("grant_type", "refresh_token"),
-        ("refresh_token", &auth.refresh_token),
-        ("client_id", OPENAI_CODEX_CLIENT_ID),
-    ]);
-    let value = agent
-        .post(OPENAI_CODEX_TOKEN_URL)
-        .set("content-type", "application/x-www-form-urlencoded")
-        .send_string(&body)
-        .map_err(|error| match error {
-            ureq::Error::Status(status, _) => {
-                format!("Codex OAuth refresh failed with HTTP {status}. Use /login subscription codex --force to reconnect.")
-            }
-            other => format!("Codex OAuth refresh failed: {other}"),
-        })?
-        .into_json::<Value>()
-        .map_err(|error| format!("Codex OAuth refresh returned invalid JSON: {error}"))?;
-    let access = value
-        .get("access_token")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "Codex OAuth refresh did not return access_token".to_string())?;
-    let refresh = value
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "Codex OAuth refresh did not return refresh_token".to_string())?;
-    let expires_in = value
-        .get("expires_in")
-        .and_then(Value::as_i64)
-        .filter(|value| *value > 0)
-        .ok_or_else(|| "Codex OAuth refresh did not return expires_in".to_string())?;
-    let account_id = codex_account_id(access)?;
-    if account_id != auth.account_id {
-        return Err("ChatGPT account changed. Please sign in again.".into());
-    }
-    let expires = current_time_ms()
-        .unwrap_or_default()
-        .saturating_add((expires_in as u64).saturating_mul(1000))
-        .min(i64::MAX as u64) as i64;
-    let mut data = read_auth_store_for_update(&path)?;
-    data[OPENAI_CODEX_PROVIDER_ID] = json!({
-        "type": "oauth",
-        "access": access,
-        "refresh": refresh,
-        "expires": expires,
-        "accountId": account_id,
-    });
-    write_private_json(&path, &data)?;
-    read_codex_usage_auth_at(&path)
+    rejected: Option<&CodexAuth>,
+) -> Result<CodexAuth, String> {
+    oppi_core::codex_request_auth(agent, rejected).map_err(|error| error.message)
 }
 
 pub(super) fn codex_usage_provider_config(
@@ -360,22 +98,18 @@ pub(super) fn codex_usage_provider_config(
     }
 }
 
-fn normalize_codex_usage_base_url(config: &OpenAiCompatibleConfig) -> String {
-    config
-        .base_url
-        .clone()
-        .or_else(|| env::var("OPPI_OPENAI_CODEX_BASE_URL").ok())
-        .or_else(|| env::var("OPPI_CODEX_BASE_URL").ok())
-        .unwrap_or_else(|| OPENAI_CODEX_DEFAULT_BASE_URL.to_string())
-        .trim()
-        .trim_end_matches('/')
-        .to_string()
+pub(super) fn automatic_account_checks() -> bool {
+    configured_env("PI_OFFLINE").as_deref() != Some("1")
 }
 
 pub(super) fn subscription_config(provider: &ProviderConfig) -> Option<&OpenAiCompatibleConfig> {
     match provider {
         ProviderConfig::OpenAiCompatible(config)
-            if config.flavor != DirectProviderFlavor::OpenAiCompatible =>
+            if matches!(
+                config.flavor,
+                DirectProviderFlavor::OpenAiCodex | DirectProviderFlavor::GitHubCopilot
+            ) || config.bridge().is_some()
+                || matches!(config.flavor,DirectProviderFlavor::Catalog(p) if p.spec().discovery || p.account_catalog(&config.auth_source)) =>
         {
             Some(config)
         }
@@ -383,25 +117,103 @@ pub(super) fn subscription_config(provider: &ProviderConfig) -> Option<&OpenAiCo
     }
 }
 
+pub(super) fn model_refresh_config(provider: &ProviderConfig) -> Option<&OpenAiCompatibleConfig> {
+    let ProviderConfig::OpenAiCompatible(config) = provider else {
+        return None;
+    };
+    (matches!(
+        config.flavor,
+        DirectProviderFlavor::GitHubCopilot | DirectProviderFlavor::OpenAiCodex
+    ) || config.bridge().is_some()
+        || oppi_core::accounts::supports_model_list(config.flavor))
+    .then_some(config)
+}
+
 pub(super) struct AccountCatalog {
     pub(super) models: Vec<ModelRef>,
     pub(super) capabilities: BTreeMap<String, ModelCapabilities>,
 }
 
+fn bridge_catalog(
+    client: BridgeClient,
+    catalog: oppi_core::bridge::ClientModels,
+) -> AccountCatalog {
+    let mut models = catalog.models;
+    let mut capabilities = BTreeMap::<String, ModelCapabilities>::new();
+    for (id, levels) in catalog.efforts {
+        capabilities.entry(id).or_default().levels = levels
+            .into_iter()
+            .filter_map(normalize_thinking_level)
+            .collect();
+    }
+    if client == BridgeClient::Google {
+        // agy lists a separate row for each effort. Keep model and effort independently selectable.
+        let mut seen = BTreeSet::new();
+        models.retain_mut(|model| {
+            if let Some((id, suffix)) = model.id.rsplit_once('-')
+                && let Some(level) = normalize_thinking_level(suffix)
+                && client.validate_model(id).is_ok()
+                && client.efforts(id).contains(&level.as_str())
+            {
+                let levels = &mut capabilities.entry(id.into()).or_default().levels;
+                if !levels.contains(&level) {
+                    levels.push(level);
+                    levels.sort();
+                }
+                model.display_name = pretty_model(id);
+                model.id = id.into();
+            }
+            seen.insert(model.id.clone())
+        });
+    }
+    AccountCatalog {
+        models,
+        capabilities,
+    }
+}
+
 pub(super) fn fetch_account_catalog(
     config: &OpenAiCompatibleConfig,
 ) -> Result<AccountCatalog, String> {
-    if config.flavor == DirectProviderFlavor::GitHubCopilot {
+    if let Some(client) = config.bridge() {
+        return Ok(bridge_catalog(
+            client,
+            client.model_catalog(&config.auth_source)?,
+        ));
+    }
+    if matches!(
+        config.flavor,
+        DirectProviderFlavor::Google | DirectProviderFlavor::Catalog(_)
+    ) {
         return Ok(AccountCatalog {
-            models: oppi_core::github_copilot_models(
-                config.base_url.as_deref(),
+            models: oppi_core::accounts::provider_models(
+                config.flavor,
+                &config.auth_source,
+                config.api_key_env.as_deref(),
                 USAGE_FETCH_TIMEOUT,
             )?,
             capabilities: BTreeMap::new(),
         });
     }
-    let auth = read_codex_usage_auth_at(&auth_store_path())?;
-    let base = normalize_codex_usage_base_url(config);
+    if config.flavor == DirectProviderFlavor::GitHubCopilot {
+        return Ok(AccountCatalog {
+            models: oppi_core::github_copilot_models(
+                config.base_url.as_deref(),
+                &config.auth_source,
+                USAGE_FETCH_TIMEOUT,
+            )?,
+            capabilities: BTreeMap::new(),
+        });
+    }
+    if config.flavor != DirectProviderFlavor::OpenAiCodex {
+        return Err("No account model list for this provider.".into());
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout(USAGE_FETCH_TIMEOUT)
+        .redirects(0)
+        .build();
+    let auth = read_or_refresh_codex_usage_auth(&agent, None)?;
+    let base = oppi_core::codex_base_url(config.base_url.as_deref())?;
     let base = base
         .trim_end_matches("/responses")
         .trim_end_matches("/codex");
@@ -409,35 +221,42 @@ pub(super) fn fetch_account_catalog(
         .split('-')
         .next()
         .unwrap_or_default();
-    let response = ureq::AgentBuilder::new()
-        .timeout(USAGE_FETCH_TIMEOUT)
-        .redirects(0)
-        .build()
-        .get(&format!("{base}/codex/models?client_version={version}"))
-        .set("authorization", &format!("Bearer {}", auth.access_token))
-        .set("chatgpt-account-id", &auth.account_id)
-        .set("originator", "pi")
-        .set(
-            "user-agent",
-            concat!("oppi-shell/", env!("CARGO_PKG_VERSION")),
-        )
-        .set("accept", "application/json")
-        .call()
-        .map_err(|error| match error {
-            ureq::Error::Status(status, _) => format!("HTTP {status}"),
-            _ => "connection failed".to_string(),
-        })?;
+    let request = |auth: &CodexAuth| {
+        auth.authorize(agent.get(&format!("{base}/codex/models?client_version={version}")))
+            .set(
+                "user-agent",
+                concat!("oppi-shell/", env!("CARGO_PKG_VERSION")),
+            )
+            .set("accept", "application/json")
+    };
+    let mut renewed = None;
+    let response = match request(&auth).call() {
+        Err(ureq::Error::Status(401, _)) => {
+            request(renewed.insert(read_or_refresh_codex_usage_auth(&agent, Some(&auth))?)).call()
+        }
+        result => result,
+    }
+    .map_err(|error| match error {
+        ureq::Error::Status(status, _) => format!("HTTP {status}"),
+        _ => "connection failed".to_string(),
+    })?;
+    if response.status() != 200 {
+        return Err("Expected a direct Codex model list.".into());
+    }
     let mut payload: Value = serde_json::from_reader(response.into_reader().take(4 * 1024 * 1024))
         .map_err(|_| "invalid catalog response".to_string())?;
     let entries = payload["models"].as_array_mut().ok_or("missing catalog")?;
+    let allowed = |s: &str| {
+        auth.allows_model_label(s) && renewed.as_ref().is_none_or(|a| a.allows_model_label(s))
+    };
+    entries.truncate(4096);
     entries.sort_by_key(|entry| entry["priority"].as_i64().unwrap_or(i64::MAX));
     let mut models = Vec::new();
     let mut capabilities = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for entry in entries.iter().filter(|entry| entry["visibility"] == "list") {
         let Some(id) = entry["slug"].as_str().filter(|id| {
-            !id.is_empty()
-                && id.len() <= 128
+            allowed(id)
                 && id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
@@ -453,11 +272,7 @@ pub(super) fn fetch_account_catalog(
             provider: OPENAI_CODEX_PROVIDER_ID.into(),
             display_name: entry["display_name"]
                 .as_str()
-                .filter(|text| {
-                    !text.trim().is_empty()
-                        && text.len() <= 128
-                        && !text.chars().any(char::is_control)
-                })
+                .filter(|text| allowed(text))
                 .unwrap_or(id)
                 .to_string(),
             context_window: entry["context_window"].as_u64().filter(|n| *n > 0),
@@ -473,6 +288,51 @@ pub(super) fn fetch_account_catalog(
     })
 }
 
+pub(super) fn fetch_live_usage(
+    config: &OpenAiCompatibleConfig,
+    allow_refresh: bool,
+) -> Result<NativeLiveUsage, String> {
+    use oppi_core::accounts::allowance;
+    if let Some(client) = config.bridge() {
+        let details = client
+            .usage(&config.auth_source)?
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| (if i == 0 { "Account" } else { "Usage" }.into(), value))
+            .collect();
+        return Ok(NativeLiveUsage {
+            source: config.flavor.id().into(),
+            plan_type: None,
+            five_hour: None,
+            weekly: None,
+            details,
+            fetched_at_ms: current_time_ms().unwrap_or_default(),
+        });
+    }
+    let limits = match config.flavor {
+        DirectProviderFlavor::Catalog(p) => {
+            allowance::fetch(p, &config.auth_source, config.api_key_env.as_deref())?
+        }
+        DirectProviderFlavor::GitHubCopilot => allowance::copilot(&config.auth_source)?,
+        _ => return fetch_openai_codex_live_usage(config, allow_refresh),
+    };
+    let window = |label: &str, left: Option<f64>| {
+        left.map(|left| NativeUsageWindow {
+            label: label.into(),
+            used_percent: Some(100. - left),
+            resets_at: None,
+        })
+    };
+    Ok(NativeLiveUsage {
+        source: config.flavor.id().into(),
+        plan_type: None,
+        five_hour: window("5h", limits.five_hour_left),
+        weekly: window("week", limits.week_left),
+        details: limits.details,
+        fetched_at_ms: current_time_ms().unwrap_or_default(),
+    })
+}
+
 pub(super) fn fetch_openai_codex_live_usage(
     config: &OpenAiCompatibleConfig,
     allow_refresh: bool,
@@ -484,20 +344,17 @@ pub(super) fn fetch_openai_codex_live_usage(
     let auth = if allow_refresh {
         read_or_refresh_codex_usage_auth(&agent, None)?
     } else {
-        read_codex_usage_auth_at(&auth_store_path())?
+        oppi_core::read_codex_auth_at(&auth_store_path()).map_err(|error| error.message)?
     };
-    let base = normalize_codex_usage_base_url(config);
+    let base = oppi_core::codex_base_url(config.base_url.as_deref())?;
     let urls = [
         format!("{base}/wham/usage"),
         format!("{base}/api/codex/usage"),
     ];
     let mut last_error = None;
     for url in urls {
-        let response = agent
-            .get(&url)
-            .set("authorization", &format!("Bearer {}", auth.access_token))
-            .set("chatgpt-account-id", &auth.account_id)
-            .set("originator", "pi")
+        let response = auth
+            .authorize(agent.get(&url))
             .set("accept", "application/json")
             .set(
                 "user-agent",
@@ -505,32 +362,33 @@ pub(super) fn fetch_openai_codex_live_usage(
             )
             .call();
         match response {
-            Ok(response) => {
-                let payload = response
-                    .into_json::<Value>()
-                    .map_err(|error| format!("usage response was invalid JSON: {error}"))?;
+            Ok(response) if response.status() == 200 => {
+                let payload: Value =
+                    serde_json::from_reader(response.into_reader().take(512 * 1024))
+                        .map_err(|_| "Invalid usage response.")?;
                 if let Some(snapshot) = openai_codex_usage_from_payload(&payload, &config.model) {
                     return Ok(snapshot);
                 }
                 last_error = Some("usage response did not include rate limit windows".to_string());
             }
             Err(ureq::Error::Status(status, response)) => {
-                let body = response.into_string().unwrap_or_default();
+                // Error bodies can echo request credentials. Only inspect the fixed expiry code.
                 if allow_refresh
                     && status == 401
                     && base == OPENAI_CODEX_DEFAULT_BASE_URL
-                    && serde_json::from_str::<Value>(&body)
+                    && serde_json::from_reader::<_, Value>(response.into_reader().take(16384))
                         .ok()
                         .is_some_and(|v| v["error"]["code"] == "token_expired")
                 {
                     read_or_refresh_codex_usage_auth(&agent, Some(&auth))?;
                     return fetch_openai_codex_live_usage(config, false);
                 }
-                last_error = Some(format!("HTTP {status}: {}", compact_usage_error(&body)));
+                last_error = Some(format!(
+                    "Usage unavailable (HTTP {status}). Check /login and plan access."
+                ));
             }
-            Err(error) => {
-                last_error = Some(error.to_string());
-            }
+            Ok(_) => return Err("Usage needs a direct response from the provider.".into()),
+            Err(_) => last_error = Some("Could not reach the usage service.".into()),
         }
     }
     Err(last_error.unwrap_or_else(|| "could not fetch ChatGPT/Codex usage".to_string()))
@@ -540,9 +398,24 @@ fn openai_codex_usage_from_payload(payload: &Value, model: &str) -> Option<Nativ
     let plan_type = payload
         .get("plan_type")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 80 && !s.chars().any(char::is_control))
-        .map(str::to_string);
+        .map(|s| s.trim().to_ascii_lowercase().replace('-', "_"))
+        .filter(|s| {
+            matches!(
+                s.as_str(),
+                "free"
+                    | "go"
+                    | "plus"
+                    | "pro"
+                    | "pro_lite"
+                    | "pro_max"
+                    | "team"
+                    | "enterprise"
+                    | "edu"
+                    | "business"
+                    | "business_standard"
+                    | "business_premium"
+            )
+        });
     let mut snapshots = Vec::new();
     snapshots.push((Some("codex".to_string()), None, payload.get("rate_limit")));
     if let Some(additional) = payload
@@ -595,6 +468,7 @@ fn openai_codex_usage_from_payload(payload: &Value, model: &str) -> Option<Nativ
         .cloned();
     Some(NativeLiveUsage {
         source: "openai-codex".to_string(),
+        details: Vec::new(),
         plan_type,
         five_hour,
         weekly,
@@ -667,264 +541,44 @@ pub(super) fn compact_usage_error(raw: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct GitHubCopilotDeviceFlow {
-    pub(super) device_code: String,
-    pub(super) user_code: String,
-    pub(super) verification_uri: String,
-    pub(super) interval_seconds: u64,
-    pub(super) expires_in_seconds: u64,
-}
-
-pub(super) fn normalize_github_enterprise_domain(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let without_scheme = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .unwrap_or(trimmed);
-    let host = without_scheme
-        .split('/')
-        .next()
-        .unwrap_or(without_scheme)
-        .trim()
-        .trim_matches('.');
-    if host.is_empty()
-        || !host
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '.')
-    {
-        return None;
-    }
-    Some(host.to_ascii_lowercase())
-}
-
-pub(super) fn github_copilot_enterprise_domain_from_flags(
-    flags: &[&str],
-) -> Result<Option<String>, String> {
-    let mut index = 0;
-    while index < flags.len() {
-        let flag = flags[index].trim();
-        if let Some(value) = flag
-            .strip_prefix("--enterprise=")
-            .or_else(|| flag.strip_prefix("--domain="))
-        {
-            return normalize_github_enterprise_domain(value)
-                .map(Some)
-                .ok_or_else(|| "invalid GitHub Enterprise domain".to_string());
+pub(super) fn copilot_login_flags<'a>(
+    flags: &[&'a str],
+) -> Result<(Vec<&'a str>, Option<String>), String> {
+    let mut args = Vec::new();
+    let mut enterprise = None;
+    let mut it = flags.iter().copied();
+    while let Some(flag) = it.next() {
+        let domain = match flag {
+            "--enterprise" | "--domain" => it
+                .next()
+                .ok_or("Enter your GitHub Enterprise host after --enterprise.")?,
+            _ => match flag
+                .strip_prefix("--enterprise=")
+                .or_else(|| flag.strip_prefix("--domain="))
+            {
+                Some(domain) => domain,
+                None => {
+                    args.push(flag);
+                    continue;
+                }
+            },
+        };
+        if enterprise.is_some() {
+            return Err("Choose one GitHub Enterprise host per profile.".into());
         }
-        if matches!(flag, "--enterprise" | "enterprise" | "--domain" | "domain") {
-            let Some(value) = flags.get(index + 1) else {
-                return Err("GitHub Copilot enterprise login requires a domain".to_string());
-            };
-            return normalize_github_enterprise_domain(value)
-                .map(Some)
-                .ok_or_else(|| "invalid GitHub Enterprise domain".to_string());
-        }
-        index += 1;
+        enterprise = Some(oppi_core::accounts::enterprise_domain(domain)?);
     }
-    Ok(None)
+    Ok((args, enterprise))
 }
 
-fn github_copilot_urls(domain: &str) -> (String, String, String) {
-    (
-        format!("https://{domain}/login/device/code"),
-        format!("https://{domain}/login/oauth/access_token"),
-        format!("https://api.{domain}/copilot_internal/v2/token"),
-    )
-}
-
-pub(super) fn start_github_copilot_device_flow(
-    domain: &str,
-) -> Result<GitHubCopilotDeviceFlow, String> {
-    let (device_url, _, _) = github_copilot_urls(domain);
-    let body = codex_token_form(&[
-        ("client_id", GITHUB_COPILOT_CLIENT_ID),
-        ("scope", "read:user"),
-    ]);
-    let value = ureq::post(&device_url)
-        .timeout(Duration::from_secs(30))
-        .set("accept", "application/json")
-        .set("content-type", "application/x-www-form-urlencoded")
-        .set("User-Agent", "GitHubCopilotChat/0.35.0")
-        .send_string(&body)
-        .map_err(|error| format!("GitHub Copilot device-code request failed: {error}"))?
-        .into_json::<Value>()
-        .map_err(|error| {
-            format!("GitHub Copilot device-code response was invalid JSON: {error}")
-        })?;
-    Ok(GitHubCopilotDeviceFlow {
-        device_code: value
-            .get("device_code")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "GitHub Copilot device-code response missing device_code".to_string())?
-            .to_string(),
-        user_code: value
-            .get("user_code")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "GitHub Copilot device-code response missing user_code".to_string())?
-            .to_string(),
-        verification_uri: value
-            .get("verification_uri")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                "GitHub Copilot device-code response missing verification_uri".to_string()
-            })?
-            .to_string(),
-        interval_seconds: value
-            .get("interval")
-            .and_then(Value::as_u64)
-            .filter(|value| *value > 0)
-            .ok_or_else(|| "GitHub Copilot device-code response missing interval".to_string())?,
-        expires_in_seconds: value
-            .get("expires_in")
-            .and_then(Value::as_u64)
-            .filter(|value| *value > 0)
-            .ok_or_else(|| "GitHub Copilot device-code response missing expires_in".to_string())?,
-    })
-}
-
-fn wait_during_sign_in(cancelled: &mpsc::Receiver<()>, delay: Duration) -> Result<(), String> {
+pub(super) fn wait_during_sign_in(
+    cancelled: &mpsc::Receiver<String>,
+    delay: Duration,
+) -> Result<(), String> {
     match cancelled.recv_timeout(delay) {
         Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
         _ => Err("Sign-in cancelled.".into()),
     }
-}
-
-pub(super) fn poll_github_copilot_device_flow(
-    domain: &str,
-    device: &GitHubCopilotDeviceFlow,
-    cancelled: &mpsc::Receiver<()>,
-) -> Result<String, String> {
-    let (_, token_url, _) = github_copilot_urls(domain);
-    let deadline = Instant::now() + Duration::from_secs(device.expires_in_seconds);
-    let mut interval = Duration::from_secs(device.interval_seconds).max(Duration::from_secs(1));
-    let mut multiplier = 1.2f64;
-    let mut slow_downs = 0u32;
-    while Instant::now() < deadline {
-        let wait = interval.mul_f64(multiplier).min(Duration::from_secs(30));
-        wait_during_sign_in(cancelled, wait)?;
-        let body = codex_token_form(&[
-            ("client_id", GITHUB_COPILOT_CLIENT_ID),
-            ("device_code", &device.device_code),
-            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-        ]);
-        let value = match ureq::post(&token_url)
-            .timeout(Duration::from_secs(30))
-            .set("accept", "application/json")
-            .set("content-type", "application/x-www-form-urlencoded")
-            .set("User-Agent", "GitHubCopilotChat/0.35.0")
-            .send_string(&body)
-        {
-            Ok(response) => response.into_json::<Value>().map_err(|error| {
-                format!("GitHub Copilot device-token response was invalid JSON: {error}")
-            })?,
-            Err(ureq::Error::Status(_, response)) => {
-                response.into_json::<Value>().unwrap_or_else(|_| json!({}))
-            }
-            Err(error) => {
-                return Err(format!(
-                    "GitHub Copilot device-token request failed: {error}"
-                ));
-            }
-        };
-        if let Some(access) = value
-            .get("access_token")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-        {
-            return Ok(access.to_string());
-        }
-        match value.get("error").and_then(Value::as_str) {
-            Some("authorization_pending") => continue,
-            Some("slow_down") => {
-                slow_downs += 1;
-                interval = value
-                    .get("interval")
-                    .and_then(Value::as_u64)
-                    .filter(|value| *value > 0)
-                    .map(Duration::from_secs)
-                    .unwrap_or_else(|| interval + Duration::from_secs(5));
-                multiplier = 1.4;
-            }
-            Some(error) => {
-                let description = value
-                    .get("error_description")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                return Err(format!(
-                    "GitHub Copilot device flow failed: {error}{}{}",
-                    if description.is_empty() { "" } else { ": " },
-                    description
-                ));
-            }
-            None => {
-                return Err("GitHub Copilot device-token response missing access_token".to_string());
-            }
-        }
-    }
-    if slow_downs > 0 {
-        Err("GitHub Copilot device flow timed out after slow_down responses; check local clock drift and try again.".to_string())
-    } else {
-        Err("GitHub Copilot device flow timed out".to_string())
-    }
-}
-
-pub(super) fn refresh_github_copilot_token(
-    github_access_token: &str,
-    enterprise_domain: Option<&str>,
-) -> Result<Value, String> {
-    let domain = enterprise_domain.unwrap_or(GITHUB_COPILOT_DEFAULT_DOMAIN);
-    let (_, _, token_url) = github_copilot_urls(domain);
-    oppi_core::github_copilot_headers(
-        ureq::AgentBuilder::new()
-            .redirects(0)
-            .build()
-            .get(&token_url),
-    )
-    .timeout(Duration::from_secs(30))
-    .set("accept", "application/json")
-    .set("authorization", &format!("Bearer {github_access_token}"))
-    .call()
-    .map_err(|error| format!("GitHub Copilot token refresh failed: {error}"))?
-    .into_json::<Value>()
-    .map_err(|error| format!("GitHub Copilot token refresh returned invalid JSON: {error}"))
-}
-
-pub(super) fn persist_github_copilot_oauth(
-    path: &Path,
-    github_access_token: &str,
-    enterprise_domain: Option<&str>,
-    token: Value,
-) -> Result<(), String> {
-    let access = token
-        .get("token")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "GitHub Copilot token refresh did not return token".to_string())?;
-    let expires_at = token
-        .get("expires_at")
-        .and_then(Value::as_i64)
-        .filter(|value| *value > 0)
-        .ok_or_else(|| "GitHub Copilot token refresh did not return expires_at".to_string())?;
-    let expires = expires_at
-        .saturating_mul(1000)
-        .saturating_sub(5 * 60 * 1000);
-    let _lock = CodexAuthLock::acquire(path)?;
-    let mut data = read_auth_store_for_update(path)?;
-    let mut credential = json!({
-        "type": "oauth",
-        "access": access,
-        "refresh": github_access_token,
-        "expires": expires,
-    });
-    if let Some(domain) = enterprise_domain {
-        credential["enterpriseUrl"] = json!(domain);
-    }
-    data[GITHUB_COPILOT_PROVIDER_ID] = credential;
-    write_private_json(path, &data)
 }
 
 fn oauth_random_bytes<const N: usize>() -> Result<[u8; N], String> {
@@ -934,7 +588,7 @@ fn oauth_random_bytes<const N: usize>() -> Result<[u8; N], String> {
     Ok(bytes)
 }
 
-pub(super) fn create_codex_oauth_flow() -> Result<(String, String, String), String> {
+pub(super) fn create_codex_oauth_flow(client: &str) -> Result<(String, String, String), String> {
     let verifier = URL_SAFE_NO_PAD.encode(oauth_random_bytes::<32>()?);
     let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
     let challenge = URL_SAFE_NO_PAD.encode(digest.as_ref());
@@ -944,21 +598,16 @@ pub(super) fn create_codex_oauth_flow() -> Result<(String, String, String), Stri
         .collect::<String>();
     let params = [
         ("response_type", "code"),
-        ("client_id", OPENAI_CODEX_CLIENT_ID),
+        ("client_id", client),
         ("redirect_uri", OPENAI_CODEX_REDIRECT_URI),
         ("scope", OPENAI_CODEX_SCOPE),
         ("code_challenge", challenge.as_str()),
         ("code_challenge_method", "S256"),
         ("state", state.as_str()),
         ("id_token_add_organizations", "true"),
-        ("codex_cli_simplified_flow", "true"),
-        ("originator", "pi"),
+        ("originator", "oppi"),
     ];
-    let query = params
-        .iter()
-        .map(|(key, value)| format!("{}={}", form_url_encode(key), form_url_encode(value)))
-        .collect::<Vec<_>>()
-        .join("&");
+    let query = oauth_form(&params);
     Ok((
         verifier,
         state,
@@ -988,7 +637,7 @@ pub(super) fn open_hoppi_visualizer(url: &str) -> Result<(), String> {
     launch_system_browser(url)
 }
 
-fn launch_system_browser(url: &str) -> Result<(), String> {
+pub(super) fn launch_system_browser(url: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
@@ -1031,12 +680,12 @@ fn launch_system_browser(url: &str) -> Result<(), String> {
 
 fn oauth_response_html(message: &str) -> String {
     format!(
-        "<!doctype html><html><body><h1>OPPi Codex login</h1><p>{}</p></body></html>",
+        "<!doctype html><html><body><h1>OPPi sign-in</h1><p>{}</p></body></html>",
         message
     )
 }
 
-fn read_http_request_path(stream: &mut TcpStream) -> Result<String, String> {
+pub(super) fn read_http_request_path(stream: &mut TcpStream) -> Result<String, String> {
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
         .map_err(|error| error.to_string())?;
@@ -1057,10 +706,10 @@ fn read_http_request_path(stream: &mut TcpStream) -> Result<String, String> {
     Ok(path.to_string())
 }
 
-fn write_oauth_http_response(stream: &mut TcpStream, status: &str, message: &str) {
+pub(super) fn write_oauth_http_response(stream: &mut TcpStream, status: &str, message: &str) {
     let body = oauth_response_html(message);
     let response = format!(
-        "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(response.as_bytes());
@@ -1074,12 +723,14 @@ pub(super) struct CodexOAuthListener {
 
 impl CodexOAuthListener {
     pub(super) fn bind() -> Result<Self, String> {
-        let host = env::var("PI_OAUTH_CALLBACK_HOST")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "127.0.0.1".to_string());
-        let listener = TcpListener::bind((host.as_str(), 1455))
+        let host = env::var("PI_OAUTH_CALLBACK_HOST").unwrap_or_default();
+        let host=match host.trim() {
+            ""|"localhost"=>std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            other=>other.parse::<std::net::IpAddr>().ok().filter(|ip|ip.is_loopback()).ok_or("PI_OAUTH_CALLBACK_HOST must be a loopback address. For remote sign-in, forward localhost port 1455 or use --device.")?,
+        };
+        let listener = TcpListener::bind((host, 1455))
             .map_err(|error| format!("bind OAuth callback at {host}:1455: {error}"))?;
+        let host = host.to_string();
         listener
             .set_nonblocking(true)
             .map_err(|error| format!("configure OAuth callback listener: {error}"))?;
@@ -1090,7 +741,7 @@ impl CodexOAuthListener {
         &self,
         state: &str,
         timeout: Duration,
-        cancelled: &mpsc::Receiver<()>,
+        cancelled: &mpsc::Receiver<String>,
     ) -> Result<String, String> {
         let started = Instant::now();
         while started.elapsed() < timeout {
@@ -1108,36 +759,20 @@ impl CodexOAuthListener {
                             continue;
                         }
                     };
-                    if path.split('?').next() != Some("/auth/callback") {
+                    let Some(code) = oppi_core::accounts::codex_callback(&path, state) else {
                         write_oauth_http_response(
                             &mut stream,
-                            "404 Not Found",
-                            "Callback route not found.",
+                            "400 Bad Request",
+                            "No matching sign-in. Please return to the original browser tab.",
                         );
                         continue;
-                    }
-                    let Some(code) = query_param(&path, "code") else {
-                        write_oauth_http_response(
-                            &mut stream,
-                            "400 Bad Request",
-                            "Missing authorization code.",
-                        );
-                        return Err("OAuth callback was missing the authorization code".to_string());
                     };
-                    if query_param(&path, "state").as_deref() != Some(state) {
-                        write_oauth_http_response(
-                            &mut stream,
-                            "400 Bad Request",
-                            "State mismatch.",
-                        );
-                        return Err("OAuth callback state mismatch".to_string());
-                    }
                     write_oauth_http_response(
                         &mut stream,
                         "200 OK",
                         "Return to OPPi to check whether sign-in succeeded. You can close this window.",
                     );
-                    return Ok(code);
+                    return code;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     wait_during_sign_in(cancelled, Duration::from_millis(100))?;
@@ -1152,79 +787,31 @@ impl CodexOAuthListener {
     }
 }
 
-fn decode_jwt_payload(token: &str) -> Result<Value, String> {
-    let payload = token
-        .split('.')
-        .nth(1)
-        .ok_or_else(|| "OAuth access token is not a JWT".to_string())?;
-    let decoded = URL_SAFE_NO_PAD
-        .decode(payload.as_bytes())
-        .map_err(|error| format!("decode OAuth access token payload: {error}"))?;
-    serde_json::from_slice(&decoded)
-        .map_err(|error| format!("parse OAuth access token payload: {error}"))
-}
-
-fn codex_account_id(access_token: &str) -> Result<String, String> {
-    decode_jwt_payload(access_token)?
-        .get("https://api.openai.com/auth")
-        .and_then(|auth| auth.get("chatgpt_account_id"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "OAuth access token did not include a ChatGPT account id".to_string())
-}
-
-pub(super) fn exchange_codex_oauth_code(code: &str, verifier: &str) -> Result<Value, String> {
-    let body = [
-        ("grant_type", "authorization_code"),
-        ("client_id", OPENAI_CODEX_CLIENT_ID),
-        ("code", code),
-        ("code_verifier", verifier),
-        ("redirect_uri", OPENAI_CODEX_REDIRECT_URI),
-    ]
-    .iter()
-    .map(|(key, value)| format!("{}={}", form_url_encode(key), form_url_encode(value)))
-    .collect::<Vec<_>>()
-    .join("&");
-    let response = ureq::post(OPENAI_CODEX_TOKEN_URL)
-        .timeout(Duration::from_secs(30))
-        .set("content-type", "application/x-www-form-urlencoded")
-        .send_string(&body)
-        .map_err(|error| match error {
-            ureq::Error::Status(status, _) => {
-                format!("Codex OAuth token exchange failed with HTTP {status}")
-            }
-            other => format!("Codex OAuth token exchange failed: {other}"),
-        })?;
-    response
-        .into_json::<Value>()
-        .map_err(|error| format!("Codex OAuth token exchange returned invalid JSON: {error}"))
-}
-
 pub(super) fn persist_codex_oauth(path: &Path, token: Value) -> Result<(), String> {
     let access = token
         .get("access_token")
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
+        .filter(|value| oppi_core::accounts::key_valid(value))
         .ok_or_else(|| "Codex OAuth token exchange did not return access_token".to_string())?;
     let refresh = token
         .get("refresh_token")
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
+        .filter(|value| oppi_core::accounts::key_valid(value))
         .ok_or_else(|| "Codex OAuth token exchange did not return refresh_token".to_string())?;
     let expires_in = token
         .get("expires_in")
         .and_then(Value::as_i64)
         .filter(|value| *value > 0)
         .ok_or_else(|| "Codex OAuth token exchange did not return expires_in".to_string())?;
-    let account_id = codex_account_id(access)?;
+    let account_id =
+        oppi_core::codex_account_id_from_access_token(access).map_err(|error| error.message)?;
     let expires = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
         .saturating_add((expires_in as u128).saturating_mul(1000))
         .min(i64::MAX as u128) as i64;
-    let _lock = CodexAuthLock::acquire(path)?;
+    let _lock = oppi_core::AuthStoreLock::acquire(path).map_err(|error| error.message)?;
     let mut data = read_auth_store_for_update(path)?;
     data[OPENAI_CODEX_PROVIDER_ID] = json!({
         "type": "oauth",
@@ -2683,19 +2270,27 @@ pub(super) fn load_native_theme(path: &Path) -> String {
         .unwrap_or_else(|| "oppi".into())
 }
 
-fn account_model_key(provider: &str) -> &'static str {
-    if provider == GITHUB_COPILOT_PROVIDER_ID {
-        "defaultCopilotModel"
-    } else {
-        "defaultCodexModel"
+fn account_model_key(provider: &str, source: &AuthSource) -> String {
+    if !source.is_environment() {
+        return format!("defaultModel.{provider}.{}", source.label());
+    }
+    match provider {
+        GITHUB_COPILOT_PROVIDER_ID => "defaultCopilotModel".into(),
+        "google" => "defaultGeminiModel".into(),
+        id if PiProvider::find(id).is_some() => format!("defaultModel.{id}"),
+        _ => "defaultCodexModel".into(),
     }
 }
 
-pub(super) fn load_account_model_setting(path: &Path, provider: &str) -> Option<String> {
+pub(super) fn load_account_model_setting(
+    path: &Path,
+    provider: &str,
+    source: &AuthSource,
+) -> Option<String> {
     read_settings_json(path)
         .ok()?
         .get("oppi")?
-        .get(account_model_key(provider))?
+        .get(account_model_key(provider, source))?
         .as_str()
         .map(str::to_string)
 }
@@ -2731,6 +2326,8 @@ pub(super) fn save_setup_settings(
     path: &Path,
     choices: &SetupChoices,
     provider: &str,
+    key_env: Option<&str>,
+    source: &AuthSource,
 ) -> Result<(), String> {
     let mut data = native_preferences(path)?;
     let oppi = &mut data["oppi"];
@@ -2738,6 +2335,37 @@ pub(super) fn save_setup_settings(
         return Err("Invalid memory settings. Your preferences were left unchanged.".into());
     }
     oppi["setup"] = json!("complete");
+    if !source.is_environment() {
+        let kind = match provider {
+            "google" => DirectProviderFlavor::Google,
+            "kiro" => DirectProviderFlavor::Kiro,
+            "github-copilot" => DirectProviderFlavor::GitHubCopilot,
+            _ => DirectProviderFlavor::Catalog(
+                PiProvider::find(provider).ok_or("Select a supported connection.")?,
+            ),
+        };
+        oppi_core::accounts::validate_source(kind, source)?;
+        oppi["startupProvider"] = json!({"id":provider,"authSource":source});
+    } else if matches!(
+        provider,
+        OPENAI_CODEX_PROVIDER_ID | GITHUB_COPILOT_PROVIDER_ID
+    ) || PiProvider::find(provider).is_some()
+    {
+        oppi["startupProvider"] = json!({"id":provider});
+        if let Some(key) = key_env
+            && let Some(p) = PiProvider::find(provider)
+        {
+            if !p.accepts_key(key) {
+                return Err("Use a key variable for the selected provider.".into());
+            }
+            oppi["startupProvider"]["apiKeyEnv"] = json!(key);
+        }
+    } else if provider == "google" {
+        let name = key_env
+            .filter(|name| GEMINI_KEY_NAMES.contains(name))
+            .ok_or("Choose a Gemini API key variable before saving.")?;
+        oppi["startupProvider"] = json!({"id":provider,"apiKeyEnv":name});
+    }
     if let Some(permission) = choices.permission {
         oppi["permissionMode"] = json!(permission.as_str());
     }
@@ -2751,10 +2379,10 @@ pub(super) fn save_setup_settings(
     if let Some(model) = &choices.model {
         if model.is_empty() {
             if let Some(obj) = oppi.as_object_mut() {
-                obj.remove(account_model_key(provider));
+                obj.remove(&account_model_key(provider, source));
             }
         } else {
-            oppi[account_model_key(provider)] = json!(model);
+            oppi[account_model_key(provider, source)] = json!(model);
         }
     }
     if let Some(level) = choices.effort {
@@ -2940,6 +2568,7 @@ mod usage_tests {
         for payload in [
             serde_json::json!({}),
             serde_json::json!({"plan_type":" "}),
+            serde_json::json!({"plan_type":"mock-access"}),
             serde_json::json!({"error":"bad"}),
         ] {
             assert!(openai_codex_usage_from_payload(&payload, "sample").is_none());

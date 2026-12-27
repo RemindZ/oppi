@@ -18,6 +18,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { authColor, riskColor, type PermissionRenderDecision } from "./permissions";
 
 const DIGEST_DETAIL_KEY = "__oppiDigest";
 const MAX_PROMPT_CHARS = 5_000;
@@ -55,14 +56,6 @@ type ToolGroup = {
   closed: boolean;
 };
 
-type PermissionRenderDecision = {
-  kind: "auto-reviewing" | "auto-review-allowed" | "auto-review-cached" | "auto-review-denied" | "auto-review-circuit";
-  mode: string;
-  riskLevel?: "low" | "medium" | "high" | "critical" | string;
-  userAuthorization?: "unknown" | "low" | "medium" | "high" | string;
-  rationale?: string;
-};
-
 let groupingRunId = 0;
 let groupCounter = 0;
 let activeGroup: ToolGroup | undefined;
@@ -92,34 +85,6 @@ function groupPermissionDecision(group: ToolGroup): PermissionRenderDecision | u
   return undefined;
 }
 
-function themeFg(theme: Theme, color: string, text: string, fallback = "muted"): string {
-  try { return theme.fg(color as any, text); } catch { return theme.fg(fallback as any, text); }
-}
-
-function themeBg(theme: Theme, color: string, text: string, fallback = "customMessageBg"): string {
-  try { return theme.bg(color as any, text); } catch { return theme.bg(fallback as any, text); }
-}
-
-function riskColor(level: string | undefined): string {
-  switch (level) {
-    case "low": return "permissionRiskLow";
-    case "medium": return "permissionRiskMedium";
-    case "high": return "permissionRiskHigh";
-    case "critical": return "permissionRiskCritical";
-    default: return "muted";
-  }
-}
-
-function authColor(level: string | undefined): string {
-  switch (level) {
-    case "high": return "permissionAuthHigh";
-    case "medium": return "permissionAuthMedium";
-    case "low": return "permissionAuthLow";
-    case "unknown": return "permissionAuthUnknown";
-    default: return "muted";
-  }
-}
-
 function permissionBadge(decision: PermissionRenderDecision | undefined, theme: Theme): string {
   if (!decision) return "";
   const label = decision.kind === "auto-reviewing"
@@ -132,20 +97,20 @@ function permissionBadge(decision: PermissionRenderDecision | undefined, theme: 
           ? "auto-approved"
           : "auto-denied";
   const labelColor = decision.kind === "auto-review-allowed" || decision.kind === "auto-review-cached"
-    ? riskColor(decision.riskLevel) || "success"
+    ? riskColor(decision.riskLevel)
     : decision.kind === "auto-reviewing"
-      ? "permissionAutoReviewing"
-      : "permissionRiskCritical";
-  const risk = decision.riskLevel ? themeFg(theme, riskColor(decision.riskLevel), ` · risk ${decision.riskLevel}`) : "";
-  const auth = decision.userAuthorization ? themeFg(theme, authColor(decision.userAuthorization), ` · auth ${decision.userAuthorization}`) : "";
-  return `  ${themeFg(theme, labelColor, label)}${risk}${auth}`;
+      ? "accent"
+      : "error";
+  const risk = decision.riskLevel ? theme.fg(riskColor(decision.riskLevel), ` · risk ${decision.riskLevel}`) : "";
+  const auth = decision.userAuthorization ? theme.fg(authColor(decision.userAuthorization), ` · auth ${decision.userAuthorization}`) : "";
+  return `  ${theme.fg(labelColor, label)}${risk}${auth}`;
 }
 
 function permissionBackground(decision: PermissionRenderDecision | undefined, theme: Theme): ((text: string) => string) | undefined {
   if (!decision) return undefined;
-  if (decision.kind === "auto-reviewing") return (text: string) => themeBg(theme, "permissionAutoReviewingBg", text, "toolPendingBg");
-  if (decision.kind === "auto-review-allowed" || decision.kind === "auto-review-cached") return (text: string) => themeBg(theme, "permissionAutoApprovedBg", text, "toolSuccessBg");
-  return (text: string) => themeBg(theme, "permissionAutoDeniedBg", text, "toolErrorBg");
+  if (decision.kind === "auto-reviewing") return (text: string) => theme.bg("toolPendingBg", text);
+  if (decision.kind === "auto-review-allowed" || decision.kind === "auto-review-cached") return (text: string) => theme.bg("toolSuccessBg", text);
+  return (text: string) => theme.bg("toolErrorBg", text);
 }
 
 function compactAssistantMessageForDisplay(message: any, hideThinkingBlock: boolean): any {
@@ -664,7 +629,7 @@ export default async function toolDigestExtension(pi: ExtensionAPI) {
   });
 
   pi.on("tool_execution_end", async (event) => {
-    noteToolCompleted(event.toolName, event.toolCallId, event.args, event.isError);
+    noteToolCompleted(event.toolName, event.toolCallId, undefined, event.isError);
   });
 
   pi.on("agent_end", async () => {

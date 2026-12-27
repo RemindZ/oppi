@@ -6,6 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { buildPiArgs, checkForUpdateNotice, coerceRuntimeLoopMode, collectDoctorDiagnostics, compareVersions, defaultRuntimeWorkerModelForProvider, generatedWindowsSandboxPassword, isMain, parseOppiArgs, resolveAgentDir, resolveOppiServerBin } from "./main.js";
+import { providerDefaults } from "./provider-defaults.js";
 import { parseMarketplaceCommand, parsePluginCommand, resolveEnabledPluginSources } from "./plugins.js";
 
 function tempDir(name: string): string {
@@ -77,7 +78,16 @@ rl.on('line', async (line) => {
       }
       if (req.params.modelProvider) {
         const provider = req.params.modelProvider;
+        if (${JSON.stringify(["google", "kiro", ...Object.keys(providerDefaults)])}.includes(provider.kind)) {
+          if (process.env.OPPI_FIXTURE_AUTH) writeFileSync(process.env.OPPI_FIXTURE_AUTH, JSON.stringify(provider));
+          if (('apiKeyEnv' in provider && !(provider.kind === 'meta' && provider.apiKeyEnv === 'MODEL_API_KEY')) || 'baseUrl' in provider) throw new Error('Named route was overridden');
+          const completed = turn(req, 'completed');
+          const delta = [provider.kind, provider.model, provider.reasoningEffort].join(' ').trim();
+          send(id, {turn:completed, events:[event('itemDelta', {delta}), event('turnCompleted', {turnId:completed.id})]});
+          break;
+        }
         if (provider.kind === 'openai-codex' || provider.kind === 'github-copilot') {
+          if (process.env.OPPI_FIXTURE_AUTH) writeFileSync(process.env.OPPI_FIXTURE_AUTH, JSON.stringify(provider));
           if (process.env.OPPI_FIXTURE_MODES) {
             const { model, reasoningEffort, persistentDeadlineMs, fastMode } = provider;
             writeFileSync(process.env.OPPI_FIXTURE_MODES, JSON.stringify({
@@ -410,6 +420,16 @@ test("doctor defaults its agent-dir probe to the current repository", () => {
     diagnostics.find((diagnostic) => diagnostic.name === "OPPi agent dir"),
     { status: "pass", name: "OPPi agent dir", message: `${agentDir} is writable` },
   );
+
+test("doctor recognizes the Rust account store without parsing credentials", () => {
+  const agentDir = tempDir("doctor-account-store");
+  writeFileSync(join(agentDir,"oppi-accounts.dat"),"never-print-or-parse");
+  const auth = collectDoctorDiagnostics({agentDir}).find(row=>row.name==="Auth");
+  assert.ok(auth);
+  assert.equal(auth.status,"pass");
+  assert.match(auth.message,/oppi-accounts\.dat/);
+  assert.doesNotMatch(auth.message,/never-print-or-parse/);
+});
 });
 
 test("doctor terminal diagnostic explains degraded keybindings and color fallback", () => {
@@ -1231,6 +1251,180 @@ test("runtime-worker selects GitHub Copilot and only uses its OAuth credentials"
   assert.equal(success.assistantText, "Copilot gpt-6.2-sol");
   assert.equal(run("--provider", "github-copilot", "--base-url", "http://127.0.0.1:1").ok, false);
   assert.equal(run("--provider", "github-copilot", "--fast").ok, false);
+});
+
+test("runtime-worker keeps named providers on their own credentials and preserves model and effort", () => {
+  const env = {
+    ...process.env, OPPI_SERVER_BIN:createFakeRuntimeServer(tempDir("worker-api")),
+    OPPI_RUNTIME_WORKER_MODEL:"", OPPI_RUNTIME_WORKER_EFFORT:"", OPPI_GEMINI_MODEL:"",
+    OPPI_RUNTIME_WORKER_BASE_URL:"https://unused.invalid", OPPI_RUNTIME_WORKER_API_KEY_ENV:"OPENAI_API_KEY",
+    OPPI_OPENAI_API_KEY:"unused-key", OPENCODE_API_KEY:"", GOOGLE_API_KEY:"", GEMINI_API_KEY:"fixture-google",
+    ANTHROPIC_API_KEY:"sk-ant-oat-fixture", OPENROUTER_API_KEY:"fixture-router",
+  };
+  const run = (id: string, ...args: string[]) => {
+    const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "runtime-worker", "run",
+      "hello", "--json", "--no-memory", "--provider", id, ...args], {encoding:"utf8", env});
+    assert.doesNotMatch(result.stdout + result.stderr, /fixture-|unused-key|sk-ant-oat/);
+    return JSON.parse(result.stdout);
+  };
+  assert.throws(() => parseOppiArgs(["runtime-worker","run","hi","--provider","constructor"]));
+  assert.equal(run("opencode").ok, false);
+  assert.equal(run("anthropic").ok, false);
+  env.OPENCODE_API_KEY = "fixture-opencode";
+  env.ANTHROPIC_API_KEY = "fixture-anthropic";
+  assert.equal(run("opencode-zen").assistantText, "opencode gpt-6-luna");
+  assert.equal(run("opencode-go","--model","claude-haiku-5-5","--effort","max").assistantText, "opencode-go claude-haiku-5-5 max");
+  assert.equal(run("claude").assistantText, "anthropic claude-haiku-5-5");
+  assert.equal(run("gemini").assistantText, "google gemini-helium");
+  assert.equal(run("openrouter").assistantText, "openrouter openai/gpt-6-luna");
+  assert.equal(run("opencode","--base-url","https://unused.invalid").ok, false);
+  assert.equal(run("opencode-go","--api-key-env","OPENAI_API_KEY").ok, false);
+  assert.equal(run("opencode","--fast").ok, false);
+});
+
+test("worker delegates saved profiles to Rust and never substitutes an environment key", () => {
+  const root = tempDir("worker-sources");
+  const file = join(root, "rpc.json");
+  const env = { ...process.env, OPPI_AGENT_DIR:root, OPPI_SERVER_BIN:createFakeRuntimeServer(root),
+    OPPI_RUNTIME_WORKER_PROVIDER:"kimi", OPPI_RUNTIME_WORKER_AUTH:"account:team",
+    OPPI_GITHUB_COPILOT_MODEL:"direct-only", OPPI_RUNTIME_WORKER_MODEL:"",
+    ANTHROPIC_GOOGLE_CLOUD_ACCESS_TOKEN:"fixture-env", ANTHROPIC_AUTH_TOKEN:"sk-ant-oat01-fixture-env", QWEN_OAUTH_TOKEN:"fixture-env",XAI_OAUTH_TOKEN:"fixture-env",KIRO_API_KEY:"ksk_fixture-env",MODEL_API_KEY:"fixture-env",COPILOT_GITHUB_TOKEN:"github_pat_fixture-env", KIMI_API_KEY:"fixture-env", OPENAI_API_KEY:"fixture-env", OPPI_FIXTURE_AUTH:file };
+  const run = (...args:string[]) => {
+    const result = spawnSync(process.execPath,[resolve("dist","main.js"), "runtime-worker","run","hi","--json","--no-memory",...args],{env, encoding:"utf8"});
+    assert.doesNotMatch(result.stdout + result.stderr, /fixture-(env|store)/);
+    return JSON.parse(result.stdout);
+  };
+  assert.equal(run().ok,false);
+  writeFileSync(join(root,"oppi-accounts.dat"),"fixture-store");
+  for (const [args, id, source] of [
+    [[], "kimi-coding", {account:"team"}],
+    [["--provider","openai","--auth","account:work"],"openai",{account:"work"}],
+    [["--auth=saved-key","--provider=claude"],"anthropic","saved-key"],
+    [["--auth=saved-key:team","--provider=claude"],"anthropic",{"key-profile":"team"}],
+    [["--provider","google","--auth","key:team"],"google",{"key-profile":"team"}],
+    [["--provider","meta","--auth","key:team"],"meta",{"key-profile":"team"}],
+    [["--provider","github-copilot","--auth","saved-key:work"],"github-copilot",{"key-profile":"work"}],
+    [["--provider","claude-subscription"],"anthropic","bridge"],
+    [["--provider","anthropic","--auth","bridge"],"anthropic","bridge"],
+    [["--provider","gemini-subscription"],"google","bridge"],
+    [["--provider","claude-subscription","--auth","bridge:work"],"anthropic",{"bridge-profile":"work"}],
+    [["--provider","anthropic","--auth","bridge:home"],"anthropic",{"bridge-profile":"home"}],
+    [["--provider","muse-code"],"meta","bridge"],
+    [["--provider","kimi-subscription"],"kimi-code-global","bridge"],
+    [["--provider","kimi-cn-subscription"],"kimi-coding","bridge"],
+    [["--provider","grok-subscription"],"xai","bridge"],
+    [["--provider","copilot-cli"],"github-copilot","bridge"],
+    [["--provider","mistral-vibe"],"mistral","bridge"],
+    [["--provider","kiro-cli"],"kiro","bridge"],
+    [["--provider","glab"],"gitlab-duo","bridge"],
+    [["--provider","kiro"],"kiro","bridge"],
+    [["--provider","kiro","--auth","token"],"kiro","token"],
+    [["--provider","meta","--auth","bridge"],"meta","bridge"],
+    [["--provider","google","--auth","bridge"],"google","bridge"],
+    [["--provider","anthropic","--auth","account:dev"],"anthropic",{account:"dev"}],
+    [["--provider","anthropic","--auth","token"],"anthropic","token"],
+    [["--provider","anthropic","--auth","cloud"],"anthropic","cloud"],
+    [["--provider","anthropic-foundry","--auth","cloud"],"anthropic-foundry","cloud"],
+    [["--provider","anthropic-foundry","--auth","account:dev"],"anthropic-foundry",{account:"dev"}],
+    [["--provider","anthropic-google","--auth","account:dev"],"anthropic-google",{account:"dev"}],
+    [["--provider","anthropic-google","--auth","token"],"anthropic-google","token"],
+    [["--provider","anthropic-google","--auth","cloud:work"],"anthropic-google",{"cloud-profile":"work"}],
+    [["--provider","anthropic-aws","--auth","cloud:work"],"anthropic-aws",{"cloud-profile":"work"}],
+    [["--provider","anthropic-aws","--auth","saved-key"],"anthropic-aws","saved-key"],
+    [["--provider","google-vertex","--auth","cloud"],"google-vertex","cloud"],
+    [["--provider","google","--auth","cloud:work"],"google",{"cloud-profile":"work"}],
+    [["--provider","google-vertex","--auth","cloud:work"],"google-vertex",{"cloud-profile":"work"}],
+    [["--provider","amazon-bedrock","--auth","cloud:work"],"amazon-bedrock",{"cloud-profile":"work"}],
+    [["--provider","bedrock-mantle","--auth","cloud:work"],"bedrock-mantle",{"cloud-profile":"work"}],
+    [["--provider","github-copilot","--auth","token"],"github-copilot","token"],
+    [["--provider","xai-oauth"],"xai",{account:"main"}],
+    [["--provider","xai","--auth","token"],"xai","token"],
+    [["--provider","qwen-portal","--auth","token"],"qwen-portal","token"],
+    [["--provider","ollama","--auth","local"],"ollama","local"],
+    [["--provider","sglang","--auth","local"],"sglang","local"],
+  ] as const) {
+    assert.equal(run(...args).ok,true,args.join(' '));
+    const raw=readFileSync(file,"utf8");
+    assert.doesNotMatch(raw,/fixture-(env|store)|apiKeyEnv|baseUrl/);
+    const rpc=JSON.parse(raw);
+    assert.equal(rpc.kind,id);
+    assert.deepEqual(rpc.authSource,source);
+    if (id === "github-copilot" && source === "bridge") assert.equal(rpc.model, "gpt-5.3-codex");
+  }
+  assert.throws(()=>parseOppiArgs(["runtime-worker","run","hi","--provider","claude-code","--auth","env"]), /--auth bridge/);
+  assert.equal(run("--provider","opencode","--auth","bridge").ok,false);
+  assert.equal(run("--provider","gemini-subscription","--api-key-env","GEMINI_API_KEY").ok,false);
+  assert.equal(run("--provider","claude-subscription","--base-url","https://not-claude.example").ok,false);
+  for(const source of ["env","saved-key","saved-key:team"]) assert.equal(run("--provider","anthropic-google","--auth",source).ok,false);
+  assert.equal(run("--provider","openai","--auth","account","--api-key-env","OPENAI_API_KEY").ok,false);
+  assert.equal(run("--provider","anthropic","--auth","local").ok,false);
+  assert.equal(run("--provider","anthropic","--auth","cloud:work").ok,false);
+  assert.equal(run("--provider","meta","--api-key-env","MODEL_API_KEY").ok,true);
+  assert.equal(JSON.parse(readFileSync(file,"utf8")).apiKeyEnv,"MODEL_API_KEY");
+  assert.equal(run("--provider","meta","--api-key-env","XAI_OAUTH_TOKEN").ok,false);
+  assert.equal(run("--provider","xai","--auth","token","--api-key-env","XAI_OAUTH_TOKEN").ok,false);
+  for (const profile of ["../work","--force","sk-proj-123456789012"]) {
+    assert.throws(()=>parseOppiArgs(["runtime-worker","run","hi","--auth","account:"+profile]));
+    assert.throws(()=>parseOppiArgs(["runtime-worker","run","hi","--auth","saved-key:"+profile]));
+    assert.throws(()=>parseOppiArgs(["runtime-worker","run","hi","--auth","cloud:"+profile]));
+  }
+  assert.throws(()=>parseOppiArgs(["runtime-worker","run","hi","--provider","xai-oauth","--auth","env"]), /account or token/);
+  assert.throws(()=>parseOppiArgs(["runtime-worker","run","hi","--provider","xai-oauth","--auth","saved-key:work"]), /account or token/);
+  Object.assign(env,{OPPI_RUNTIME_WORKER_PROVIDER:"xai-oauth",OPPI_RUNTIME_WORKER_AUTH:"saved-key:work"});
+  assert.equal(run().ok,false);
+  const profile = join(root,"settings.json");
+  Object.assign(env,{OPPI_RUNTIME_WORKER_PROVIDER:"",OPPI_RUNTIME_WORKER_AUTH:"",OPPI_ROLE_PROFILES_PATH:profile,
+    OPPI_RUNTIME_WORKER_MODEL:"",OPPI_RUNTIME_WORKER_BASE_URL:"",OPPI_RUNTIME_WORKER_API_KEY_ENV:""});
+  writeFileSync(profile,JSON.stringify({oppi:{startupProvider:{id:"anthropic",authSource:"bridge"},
+    "defaultModel.anthropic.bridge":"opus","defaultModel.anthropic":"other-account"}}));
+  assert.equal(run().ok,true);
+  const bridge=JSON.parse(readFileSync(file,"utf8"));
+  assert.equal(bridge.model,"opus");
+  assert.equal(bridge.authSource,"bridge");
+  assert.equal(bridge.apiKeyEnv,undefined);
+  writeFileSync(profile,JSON.stringify({oppi:{startupProvider:{id:"anthropic",authSource:{"bridge-profile":"studio"}},
+    "defaultModel.anthropic.bridge:studio":"haiku","defaultModel.anthropic.bridge":"other-account"}}));
+  assert.equal(run().ok,true);
+  const plan=JSON.parse(readFileSync(file,"utf8"));
+  assert.deepEqual(plan.authSource,{"bridge-profile":"studio"});
+  assert.equal(plan.model,"haiku");
+  assert.equal(plan.apiKeyEnv,undefined);
+  for(const name of ["../ab", "Caps", "default", "--force","sk-proj-00000000000000"]) {
+    assert.throws(()=>parseOppiArgs(["runtime-worker","run","hi","--provider","claude-subscription","--auth","bridge:"+name]));
+  }
+  assert.throws(()=>parseOppiArgs(["runtime-worker","run","hi","--provider","gemini-subscription","--auth","bridge:studio"]));
+  assert.equal(run("--provider","claude-subscription","--auth","bridge:studio","--api-key-env","ANTHROPIC_API_KEY").ok,false);
+  writeFileSync(profile,JSON.stringify({oppi:{startupProvider:{id:"anthropic",authSource:{account:"work"}},
+    "defaultModel.anthropic.account:work":"claude-haiku-5-5","defaultModel.anthropic":"other-account"}}));
+  assert.equal(run().ok,true);
+  const saved=JSON.parse(readFileSync(file,"utf8"));
+  assert.equal(saved.kind,"anthropic");
+  assert.deepEqual(saved.authSource,{account:"work"});
+  assert.equal(saved.model,"claude-haiku-5-5");
+  writeFileSync(profile,JSON.stringify({oppi:{startupProvider:{id:"anthropic",authSource:{"key-profile":"studio"}},
+    "defaultModel.anthropic.saved-key:studio":"claude-haiku-4-5","defaultModel.anthropic.saved-key":"other-account"}}));
+  assert.equal(run().ok,true);
+  const selectedKey=JSON.parse(readFileSync(file,"utf8"));
+  assert.deepEqual(selectedKey.authSource,{"key-profile":"studio"});
+  assert.equal(selectedKey.model,"claude-haiku-4-5");
+  writeFileSync(profile,JSON.stringify({oppi:{startupProvider:{id:"google-vertex",authSource:{"cloud-profile":"work"}},
+    "defaultModel.google-vertex.cloud:work":"claude-opus-5-6","defaultModel.google-vertex":"other-project"}}));
+  assert.equal(run().ok,true);
+  const selectedCloud=JSON.parse(readFileSync(file,"utf8"));
+  assert.deepEqual(selectedCloud.authSource,{"cloud-profile":"work"});
+  assert.equal(selectedCloud.model,"claude-opus-5-6");
+  writeFileSync(profile,JSON.stringify({oppi:{startupProvider:{id:"meta",apiKeyEnv:"MODEL_API_KEY"}}}));
+  assert.equal(run().ok,true);
+  assert.equal(JSON.parse(readFileSync(file,"utf8")).apiKeyEnv,"MODEL_API_KEY");
+  for (const startupProvider of [null,{id:"anthropic",authSource:{"key-profile":"../key"}},{id:"openai",authSource:"account:"},{id:"openai",authSource:{account:"work"},apiKeyEnv:"OPENAI_API_KEY"},{id:"google"}]) {
+    writeFileSync(profile,JSON.stringify({oppi:{startupProvider}}));
+    assert.equal(run().ok,false);
+  }
+  writeFileSync(profile,"broken");
+  assert.equal(run().ok,false);
+  assert.equal(run("--provider","xai-oauth").ok,true);
+  assert.throws(()=>parseOppiArgs(["runtime-worker","run","hi","--provider","muse-code","--auth","saved-key"]),/--auth bridge/);
+  assert.equal(run("--provider","meta","--auth","account").ok,false);
 });
 
 test("runtime-worker forwards opt-in Codex modes and limits them to supported models", () => {

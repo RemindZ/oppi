@@ -16,14 +16,21 @@ pub(super) fn memory_settings_panel_items_for_settings(
             } else if connected {
                 "Resume your saved recall and capture preferences for this profile."
             } else if s.enabled {
-                "Waiting for a connection. Go to Hindsight setup below. No prompts are sent yet."
+                "Choose Guided setup below to start saving and recalling project notes."
             } else {
-                "Turn memory on and choose Hindsight setup to connect. Nothing installs automatically."
+                "Guided setup can connect Hindsight and turn memory on for you."
             },
             "",
         ),
+        settings_command_item(
+            "Guided setup",
+            if connected { "Review" } else { "Start here" },
+            "Install or connect Hindsight, pick a model and choose automatic or manual saving.",
+            !connected,
+            "/memory setup",
+        ),
         settings_panel_link_item(
-            "Hindsight setup",
+            "Service & updates",
             if connected { "Connected" } else { "Set up" },
             "Connect or check the service. Start, update or restore a local installation.",
             SettingsSubpanel::MemoryStorage,
@@ -40,8 +47,10 @@ pub(super) fn memory_settings_panel_items_for_settings(
             "Recall & saving",
             if s.hindsight_capture {
                 "Turn notes"
-            } else {
+            } else if connected {
                 "Manual saves"
+            } else {
+                "Not connected"
             },
             "Choose what goes into a prompt and whether completed turns are saved.",
             SettingsSubpanel::MemoryRecall,
@@ -92,7 +101,7 @@ pub(super) fn group(panel: SettingsSubpanel, s: &MemorySettings) -> Vec<Settings
                     "Test",
                     "Check reachability and bank size without storing content.",
                     false,
-                    "/memory setup",
+                    "/memory check",
                 ),
             ];
             if workspace::hindsight::managed_endpoint() {

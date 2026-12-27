@@ -230,9 +230,7 @@ fn interrupted(host: &mut dyn Host, has_current: bool, confirmed: bool) -> Resul
     }
     rename(host, &saved.id, NAME)?;
     start(host, &saved.id)?;
-    Ok(format!(
-        "Recovered Hindsight {release}. Check /memory setup."
-    ))
+    Ok(format!("Recovered Hindsight {release}. Run /memory check."))
 }
 
 pub(super) fn verified_counts(banks: &Banks) -> String {

@@ -1,25 +1,16 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "typescript";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import { loadExtension } from "./load-extension.mjs";
 import * as pricing from "../extensions/lib/fast-usage.mjs";
-
-function loadExtension(name, deps = {}) {
-  const src = readFileSync(new URL("../extensions/" + name + ".ts", import.meta.url), "utf8");
-  const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const exports = {};
-  new Function("require", "exports", js)(id => {
-    assert.ok(deps[id], "unmocked import " + id);
-    return deps[id];
-  }, exports);
-  return exports;
-}
+import { turnUsage } from "../extensions/lib/turn-usage.mjs";
 
 const astra = {provider:"openai-codex", api:"openai-codex-responses", id:"gpt-6.3-astra", reasoning:true};
 
 function session(model = astra) {
   const modes = loadExtension("model-modes");
   const effort = loadExtension("effort", {
+    "@earendil-works/pi-ai": {getSupportedThinkingLevels},
     "./model-modes":modes, "@earendil-works/pi-tui":{},
     "./lib/fast-usage.mjs":pricing,
     "./prompt-variant":{readPromptCatalogPath:()=>({text:"Persistent mode test"})}
@@ -30,7 +21,7 @@ function session(model = astra) {
     events: {on:(key,handler)=>bus.set(key,handler)},
     on:(name,fn)=>{events[name]=fn;},
     registerCommand:(name,command)=>{commands[name]=command;},
-    setThinkingLevel:level=>{assert.ok(["off","minimal","low","medium","high","xhigh"].includes(level)); thinking=level;},
+    setThinkingLevel:level=>{assert.ok(["off","minimal","low","medium","high","xhigh","max"].includes(level)); thinking=level;},
     getThinkingLevel:()=>thinking,
   });
   const ctx = {model, hasUI:false, isIdle:()=>true, ui:{
@@ -56,7 +47,43 @@ test("Pi labels distinguish the provider, short model name and version", () => {
   const {modelDisplayName} = loadExtension("model-modes");
   assert.equal(modelDisplayName(astra), "OpenAI - Astra 6.3");
   assert.equal(modelDisplayName({...astra,id:"gpt-6.2-sol"}), "OpenAI - Sol 6.2");
+  assert.equal(modelDisplayName({provider:"openrouter",id:"anthropic/claude-haiku-4.5"}), "OpenRouter - Haiku 4.5");
   assert.equal(modelDisplayName({provider:"my-service",id:"models/my-model"}), "my-service - my-model");
+});
+
+test("OpenCode follows Pi’s model levels without enabling Codex mode or mixing plan costs", async () => {
+  const { modelDisplayName } = loadExtension("model-modes");
+  const model = { provider:"opencode-go", id:"claude-haiku-5-5", reasoning:true, thinkingLevelMap:{ minimal:null, max:"max" } };
+  assert.equal(modelDisplayName(model), "OpenCode Go - Haiku 5.5");
+  const { commands, ctx, notices, errors, status } = session(model);
+  await commands.effort.handler("max",ctx);
+  assert.match(notices[0], /Max/);
+  assert.equal(status.size, 0);
+  await commands.effort.handler("minimal",ctx);
+  assert.match(errors[0], /does not expose/);
+  const receipt = (provider, account = false) => turnUsage([{provider, model:model.id, role:"assistant",
+    usage:{input:123, output:45, cost:{total:0.012}}}],account);
+  assert.match(receipt("opencode-go"), /168 tokens.*OpenCode Go plan$/);
+  assert.match(receipt("zai"), /GLM Coding Plan$/);
+  assert.match(receipt("qwen-token-plan-individual-cn"), /Qwen Token Plan$/);
+  assert.match(receipt("xiaomi-token-plan-sgp"), /Xiaomi Token Plan$/);
+  assert.match(receipt("opencode"), /est\. \$0\.0120$/);
+  assert.match(receipt("anthropic", true), /Claude · extra usage.*est\. \$0\.0120$/);
+  assert.doesNotMatch(receipt("anthropic"), /extra usage|subscription/);
+});
+
+test("Gemini follows Pi’s effort map and distinguishes the plan from API pricing", async () => {
+  const { modelDisplayName } = loadExtension("model-modes");
+  const model = { provider:"google-ai-ultra", id:"gemini-4-neon", reasoning:true, thinkingLevelMap:{off:null, minimal:null, high:"high", xhigh:"xhigh"} };
+  assert.equal(modelDisplayName(model), "Google AI Ultra - Gemini Neon");
+  const {commands,ctx,notices,errors} = session(model);
+  await commands.effort.handler("xhigh", ctx);
+  assert.match(notices[0], /XHigh/);
+  await commands.effort.handler("minimal", ctx);
+  assert.match(errors[0], /does not expose/);
+  const receipt = provider => turnUsage([{provider, model:model.id, role:"assistant", usage:{ input:1000, output:1000 }}], false);
+  assert.match(receipt("google-ai-ultra"), /2000 tokens.*Google AI Ultra plan/);
+  assert.match(receipt("google"), /2000 tokens.*est\. \$0\.0180/);
 });
 
 test("Pi explains Fast on Astra and Sol before and after a speed change", async () => {

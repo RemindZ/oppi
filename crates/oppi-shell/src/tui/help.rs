@@ -70,12 +70,12 @@ fn example(label: &str) -> Option<(&'static str, &'static str)> {
             "Use read-only to explore a project. Default asks before ordinary writes.",
         ),
         "/login" => (
-            "/login subscription",
-            "Sign in through the browser or connect an API account.",
+            "/login account",
+            "Pick a profile, use /login key for private entry or /login manage to renew and remove saved connections.",
         ),
         "/model" => (
             "Ctrl+L",
-            "Choose from the models available to your account.",
+            "Choose a model. Shift+Tab or /model refresh checks this connection without switching models.",
         ),
         "/effort" => (
             "/effort persistent",
@@ -143,7 +143,7 @@ fn example(label: &str) -> Option<(&'static str, &'static str)> {
         ),
         "/memory" if workspace::hindsight::selected() => (
             "/memory map",
-            "Use ←→ to orbit or Tab for the list. Open /memory dashboard for the browser map. Check Hindsight with /memory setup or preview /memory update. Choose /memory model and /memory extraction for optional fact extraction.",
+            "Run /memory setup for installation, model choice and automatic saving. Test with /memory check. In the map use ←→ to orbit or Tab for the list. Open /memory dashboard for the browser map.",
         ),
         "/footer" => (
             "/footer status",

@@ -2,7 +2,7 @@
 use super::*;
 
 mod docker;
-mod model;
+pub(crate) mod model;
 use model::Model;
 #[cfg(test)]
 mod tests;
@@ -271,10 +271,15 @@ pub(crate) fn standalone(args: &[String]) -> Option<Result<(), String>> {
         Ok(message) => {
             let message = cli_text(&message);
             if as_json {
-                println!(
-                    "{}",
-                    json!({"backend":"hindsight","ok":true,"message":message})
-                );
+                let mut value = json!({"backend":"hindsight","ok":true,"message":message});
+                if verb == "model" && args.is_empty() {
+                    let hint = env::var("OPPI_HINDSIGHT_HINT_PROVIDER").unwrap_or_default();
+                    value["models"] = model::suggestions(&hint, std::iter::empty())
+                        .into_iter()
+                        .map(|(m, suggested)| json!({"provider":m.provider,"id":m.id,"suggested":suggested}))
+                        .collect();
+                }
+                println!("{value}");
             } else {
                 println!("{message}");
             }
@@ -298,6 +303,7 @@ pub(crate) struct Job {
     pub(crate) changing: bool,
     receiver: mpsc::Receiver<Result<String, String>>,
     phases: mpsc::Receiver<&'static str>,
+    pub(super) setup: Option<Box<hindsight::PendingSetup>>,
 }
 pub(crate) fn command(
     session: &mut ShellSession,
@@ -386,10 +392,11 @@ pub(crate) fn command(
         changing,
         receiver,
         phases,
+        setup: None,
     });
     session.print_text(message, false)
 }
-const LOST: &str = "Hindsight maintenance ended unexpectedly. Check /memory setup.";
+const LOST: &str = "Hindsight maintenance ended unexpectedly. Run /memory check.";
 pub(crate) fn poll(session: &mut ShellSession) {
     let Some(job) = session.hindsight_job.as_mut() else {
         return;
@@ -397,23 +404,35 @@ pub(crate) fn poll(session: &mut ShellSession) {
     if let Some(phase) = job.phases.try_iter().last() {
         job.label = phase;
     }
-    let text = match job.receiver.try_recv() {
+    let result = match job.receiver.try_recv() {
         Err(mpsc::TryRecvError::Empty) => return,
-        Err(mpsc::TryRecvError::Disconnected) => LOST.to_owned(),
-        Ok(Err(message)) => message,
-        Ok(Ok(message)) => {
-            if job.changing {
-                session.memory_failure = None;
-                // A rollback may have changed the number of project notes.
-                session.memory_status = None;
-            }
-            message
-        }
+        Err(mpsc::TryRecvError::Disconnected) => Err(LOST.to_owned()),
+        Ok(result) => result,
     };
-    session.hindsight_job = None;
+    let job = session.hindsight_job.take().unwrap();
+    let text = complete(session, job, result).unwrap_or_else(|error| error);
     session.ui.push_transcript(text.clone());
     session.status_notice = Some((text, Instant::now()));
 }
+
+fn complete(
+    session: &mut ShellSession,
+    job: Job,
+    result: Result<String, String>,
+) -> Result<String, String> {
+    let message = result?;
+    if job.changing {
+        session.memory_failure = None;
+        session.memory_status = None;
+    }
+    if let Some(setup) = job.setup {
+        return setup
+            .finish(session)
+            .map_err(|error| format!("Hindsight started. Setup could not finish. {error}"));
+    }
+    Ok(message)
+}
+
 pub(crate) fn finish(session: &mut ShellSession) -> Result<(), String> {
     if let Some(job) = session.hindsight_job.take()
         && job.changing
@@ -422,8 +441,8 @@ pub(crate) fn finish(session: &mut ShellSession) -> Result<(), String> {
             "{} Hindsight. Waiting for the local service before closing OPPi…",
             job.label
         );
-        let result = job.receiver.recv().map_err(|_| LOST)??;
-        eprintln!("{result}");
+        let result = job.receiver.recv().map_err(|_| LOST)?;
+        eprintln!("{}", complete(session, job, result)?);
     }
     Ok(())
 }

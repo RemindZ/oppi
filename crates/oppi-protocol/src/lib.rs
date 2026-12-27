@@ -7,6 +7,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod catalog;
+pub use catalog::*;
 mod plan;
 pub use plan::*;
 
@@ -2255,13 +2257,7 @@ pub struct McpGetPromptResult {
     pub error: Option<String>,
 }
 
-/// Picker fallbacks when a ChatGPT account's model catalog cannot be loaded.
-pub const OPENAI_CODEX_MODEL_CATALOG: &[&str] = &[
-    "gpt-6.2-sol",
-    "gpt-6-luna",
-    "gpt-6.2-astra",
-    "gpt-6.3-astra",
-];
+include!("account-models.rs");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2281,6 +2277,8 @@ pub struct ModelRegistryListParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<ThreadId>,
     pub provider: String,
+    #[serde(default, skip_serializing_if = "AuthSource::is_environment")]
+    pub auth_source: AuthSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_model_id: Option<ModelId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2735,6 +2733,9 @@ pub struct DirectModelProviderConfig {
     pub base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
+    /// Pin billing across tool continuations, retries and resumed sessions. No credential material.
+    #[serde(default, skip_serializing_if = "AuthSource::is_environment")]
+    pub auth_source: AuthSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2762,6 +2763,11 @@ pub enum DirectModelProviderKind {
     OpenAiCodex,
     #[serde(rename = "github-copilot")]
     GitHubCopilot,
+    #[serde(alias = "gemini")]
+    Google,
+    Kiro,
+    #[serde(untagged)]
+    Catalog(PiProvider),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4900,6 +4906,7 @@ mod tests {
                 model: "gpt-5.4-mini".to_string(),
                 base_url: None,
                 api_key_env: None,
+                auth_source: Default::default(),
                 system_prompt: None,
                 temperature: None,
                 reasoning_effort: None,
@@ -5686,6 +5693,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 base_url: Some("http://127.0.0.1:3000/v1".to_string()),
                 api_key_env: Some("OPPI_TEST_API_KEY".to_string()),
+                auth_source: Default::default(),
                 system_prompt: Some("You are OPPi.".to_string()),
                 temperature: Some(0.2),
                 reasoning_effort: Some("medium".to_string()),
@@ -5737,6 +5745,7 @@ mod tests {
     #[test]
     fn serializes_model_registry_list_contract_as_camel_case() {
         let params = ModelRegistryListParams {
+            auth_source: AuthSource::Environment,
             thread_id: Some("thread-1".to_string()),
             provider: "openai-codex".to_string(),
             selected_model_id: Some("gpt-5.5".to_string()),
@@ -6130,6 +6139,7 @@ mod tests {
                         model: "gpt-test".to_string(),
                         base_url: Some("https://example.com/v1".to_string()),
                         api_key_env: Some("OPPI_TEST_API_KEY".to_string()),
+                        auth_source: Default::default(),
                         system_prompt: None,
                         temperature: None,
                         reasoning_effort: None,

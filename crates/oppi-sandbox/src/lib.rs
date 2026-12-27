@@ -112,6 +112,11 @@ const DEFAULT_PROTECTED_PATTERNS: &[&str] = &[
     ".pypirc",
     ".mcp.json",
     ".claude.json",
+    "auth.json",
+    "oppi-accounts.dat",
+    "application_default_credentials.json",
+    ".aws/credentials",
+    "anthropic/credentials/",
     ".oppi/auth*",
     ".oppi/token*",
     ".oppi/credentials*",
@@ -998,7 +1003,7 @@ fn spawn_sandboxed_background_with_manager(
     }
     let mut command = command_for_plan(&plan)?;
     command.current_dir(&plan.cwd);
-    apply_network_environment(&mut command, &plan);
+    apply_command_environment(&mut command, &plan);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::from(params.stdout))
@@ -1288,7 +1293,7 @@ fn run_command_with_plan(
 
     let mut command = command_for_plan(plan)?;
     command.current_dir(&plan.cwd);
-    apply_network_environment(&mut command, plan);
+    apply_command_environment(&mut command, plan);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1329,7 +1334,7 @@ fn run_command_with_plan(
 }
 
 #[derive(Debug)]
-struct ProcessContainmentGuard {
+pub struct ProcessContainmentGuard {
     #[cfg(windows)]
     job: Option<windows_sys::Win32::Foundation::HANDLE>,
 }
@@ -1358,7 +1363,7 @@ fn attach_process_containment(
 }
 
 #[cfg(windows)]
-fn attach_windows_job_object(
+pub fn attach_windows_job_object(
     child: &std::process::Child,
 ) -> Result<ProcessContainmentGuard, String> {
     use std::mem::{size_of, zeroed};
@@ -1449,7 +1454,19 @@ fn kill_process_tree(child: &mut std::process::Child) {
     }
 }
 
-fn apply_network_environment(command: &mut Command, plan: &SandboxExecPlan) {
+fn apply_command_environment(command: &mut Command, plan: &SandboxExecPlan) {
+    #[cfg(windows)]
+    if let Some(path) = std::env::var_os("PATH")
+        .as_deref()
+        .and_then(windows_process::cmd_path)
+    {
+        command.env("PATH", path);
+    }
+    for (name, _) in std::env::vars_os() {
+        if oppi_protocol::is_provider_credential_env(&name.to_string_lossy()) {
+            command.env_remove(name);
+        }
+    }
     if plan.network == NetworkPolicy::Disabled {
         for key in [
             "HTTP_PROXY",
@@ -1693,6 +1710,10 @@ fn redact_sensitive(value: &str) -> String {
     for marker in [
         "OPENAI_API_KEY=",
         "ANTHROPIC_API_KEY=",
+        "API_KEY=",
+        "CLIENT_SECRET=",
+        "AWS_SECRET_ACCESS_KEY=",
+        "AZURE_CLIENT_SECRET=",
         "GITHUB_TOKEN=",
         "AUTH_TOKEN=",
         "TOKEN=",
@@ -2057,6 +2078,7 @@ mod tests {
             ".git/".to_string(),
             ".agents/".to_string(),
             ".codex/".to_string(),
+            "oppi-accounts.dat".to_string(),
         ];
         expected_rules.extend(
             [".git", ".agents", ".codex"]
@@ -2298,7 +2320,8 @@ mod tests {
         }
 
         let mut request = request(".");
-        request.command = "echo windows-sandbox".to_string();
+        request.command =
+            "set /p input= <&0 & where.exe cmd.exe && echo windows-sandbox".to_string();
         let result = execute_sandboxed(SandboxExecParams {
             policy: SandboxPolicy {
                 permission_profile: PermissionProfile {
@@ -2403,7 +2426,7 @@ mod tests {
         let stdout = fs::File::create(&output).unwrap();
         let stderr = stdout.try_clone().unwrap();
         let mut request = request(&root.display().to_string());
-        request.command = "echo windows-background-sandbox".to_string();
+        request.command = "where.exe cmd.exe && echo windows-background-sandbox".to_string();
 
         let (mut child, plan) = spawn_sandboxed_background(SandboxBackgroundSpawnParams {
             policy: SandboxPolicy {
@@ -2594,7 +2617,7 @@ mod tests {
             allow_loopback: true,
         });
         let mut command = shell_command("echo hi").unwrap();
-        apply_network_environment(&mut command, &plan);
+        apply_command_environment(&mut command, &plan);
         let env: Vec<(String, String)> = command
             .get_envs()
             .filter_map(|(key, value)| {
@@ -2621,7 +2644,7 @@ mod tests {
         let plan = exec_plan(SandboxType::None, NetworkPolicy::Disabled);
         let mut command = shell_command("echo hi").unwrap();
         command.env("HTTP_PROXY", "http://proxy");
-        apply_network_environment(&mut command, &plan);
+        apply_command_environment(&mut command, &plan);
         assert!(
             command
                 .get_envs()

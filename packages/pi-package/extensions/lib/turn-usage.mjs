@@ -20,6 +20,13 @@ function estimate({ provider, model, usage }, input) {
   return amount / 1e6;
 }
 
+export function keyPlan(provider) {
+  if (provider === "opencode-go") return "OpenCode Go plan";
+  if (provider === "zai" || provider === "zai-coding-cn") return "GLM Coding Plan";
+  if (provider?.startsWith("qwen-token-plan")) return "Qwen Token Plan";
+  if (provider?.startsWith("xiaomi-token-plan-")) return "Xiaomi Token Plan";
+}
+
 export function turnUsage(messages, subscription) {
   const replies = messages.filter(message => message.role === "assistant");
   if (!replies.length) return;
@@ -49,7 +56,14 @@ export function turnUsage(messages, subscription) {
   const parts = [missing === replies.length ? "tokens unavailable" : total + (missing ? " tokens (partial)" : " tokens")];
   if (!missing) parts.push(`↑${input} ↓${output}`);
   if (cached) parts.push(`${cached} cached`);
-  if (!copilot && (subscription || replies[0].provider === "openai-codex")) {
+  const claudeAccount = subscription && replies.every(m => m.provider === "anthropic");
+  if (claudeAccount) parts.push("Claude · extra usage possible");
+  const plan = keyPlan(replies[0].provider);
+  if (plan && replies.every(m => keyPlan(m.provider) === plan)) {
+    parts.push(plan);
+  } else if (replies.every(m => m.provider === "google-ai-ultra")) {
+    parts.push("Google AI Ultra plan");
+  } else if (!copilot && !claudeAccount && (subscription || replies[0].provider === "openai-codex")) {
     parts.push(replies[0].provider === "openai-codex" ? "ChatGPT plan" : "subscription");
   } else if (unpriced || !Number.isFinite(usd)) parts.push("cost unavailable");
   else {

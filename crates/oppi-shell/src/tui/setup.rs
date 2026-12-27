@@ -1,4 +1,6 @@
 use super::*;
+use workspace::hindsight::{self, Extraction};
+use workspace::hindsight_service::model;
 
 /// Only a new, interactive subscription profile should see setup by default.
 pub(crate) fn first_run_setup(
@@ -28,6 +30,10 @@ enum Step {
     Memory,
     Theme,
     Review,
+    Service,
+    Extraction,
+    Saving,
+    MemoryReview,
 }
 
 impl Step {
@@ -41,6 +47,10 @@ impl Step {
             Self::Memory => "Project memory",
             Self::Theme => "Appearance",
             Self::Review => "Review",
+            Self::Service => "Hindsight",
+            Self::Extraction => "Memory model",
+            Self::Saving => "Saving memories",
+            Self::MemoryReview => "Review memory",
         }
     }
 }
@@ -48,7 +58,7 @@ impl Step {
 #[derive(Debug, Clone, PartialEq)]
 enum Choice {
     SignIn,
-    Copilot,
+    Connect(SettingsSubpanel),
     Continue,
     Model(String),
     Effort(ThinkingLevel),
@@ -59,6 +69,10 @@ enum Choice {
     Save,
     GoTo(Step),
     Cancel,
+    Install(bool),
+    Extraction(Extraction),
+    Automatic(bool),
+    ApplyMemory,
 }
 
 struct Row(Choice, TuiOverlayViewItem);
@@ -79,6 +93,170 @@ fn row(
     )
 }
 
+fn memory_rows(
+    step: Step,
+    setup: &hindsight::Setup,
+    session: &ShellSession,
+    provider: &ProviderConfig,
+) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let local = hindsight::managed_endpoint();
+    let url = hindsight::endpoint();
+    let target = if local {
+        "127.0.0.1:8888".to_owned()
+    } else if url.starts_with("https://") || url.starts_with("http://") {
+        workspace::clean_text(&redacted_base_url_label(&url))
+    } else {
+        "OPPI_HINDSIGHT_URL".to_owned()
+    };
+    match step {
+        Step::Service => {
+            if local {
+                rows.push(row(
+                    Choice::Install(true),
+                    "Install or start locally",
+                    "Docker",
+                    "Requires Docker. The first download is several GB. Notes stay on a persistent local volume. Review before installing.",
+                ));
+            }
+            rows.push(row(
+                Choice::Install(false),
+                "Use a running service",
+                target,
+                if local { "Use the current service. To pick a new local model, choose Install or start locally." } else { "Check this service when you confirm. Its operator controls storage and any connected models." },
+            ));
+            rows.push(row(
+                Choice::Cancel,
+                "Set up later",
+                "Exit",
+                "Keep current preferences. Return with /memory setup.",
+            ));
+        }
+        Step::Extraction => {
+            rows.push(row(
+                Choice::Extraction(Extraction::Text),
+                "Searchable text",
+                "Embeddings",
+                "Save searchable notes without an extraction model. No model login needed. OPPi’s local install embeds text on this device.",
+            ));
+            if setup.install {
+                let mut options = model::suggestions(
+                    provider_name(provider),
+                    session.account_models.iter().map(|m| m.id.as_str()),
+                );
+                options.sort_by_key(|(_, suggested)| !suggested);
+                for (m, suggested) in options {
+                    let name = match m.provider {
+                        "chatgpt" => "ChatGPT",
+                        "openai" => "OpenAI API",
+                        "gemini" => "Gemini API",
+                        "anthropic" => "Anthropic API",
+                        "github-copilot" => "GitHub Copilot",
+                        _ => "Ollama",
+                    };
+                    let label = if suggested {
+                        format!("{name} · suggested")
+                    } else {
+                        name.into()
+                    };
+                    let detail = model::requirement(m.provider);
+                    let value = m.id.clone();
+                    rows.push(row(
+                        Choice::Extraction(Extraction::Model(m)),
+                        label,
+                        value,
+                        detail,
+                    ));
+                }
+            } else {
+                rows.push(row(
+                    Choice::Extraction(Extraction::Service),
+                    "Use service model",
+                    "Extract facts",
+                    "Requires a model already configured on Hindsight. Notes can reach its provider and use credits.",
+                ));
+                rows.push(row(
+                    Choice::Extraction(Extraction::Keep),
+                    "Keep project settings",
+                    "As configured",
+                    "Keep this project’s existing processing. The service may send notes to a model and use credits.",
+                ));
+            }
+        }
+        Step::Saving => {
+            rows.push(row(
+                Choice::Automatic(true),
+                "Automatic",
+                "Recommended",
+                "Save short excerpts of new tasks and final replies to each project’s bank. Skip past chats and tool logs. Applies to this profile.",
+            ));
+            rows.push(row(
+                Choice::Automatic(false),
+                "Manual",
+                "/memory remember",
+                "Only save notes you request. This does not turn off recall. You can switch later with /memory capture on.",
+            ));
+        }
+        Step::MemoryReview => {
+            let service = if setup.install {
+                "Local Docker"
+            } else {
+                target.as_str()
+            };
+            let model = match &setup.extraction {
+                Extraction::Keep => "As configured".into(),
+                Extraction::Text => "Text + embeddings".into(),
+                Extraction::Service => "Service model".into(),
+                Extraction::Model(m) => format!("{} · {}", m.provider, m.id),
+            };
+            let saving = if setup.automatic {
+                "Automatic"
+            } else {
+                "Manual"
+            };
+            let effect = match &setup.extraction {
+                Extraction::Text => "This project will use text only. Observations off.",
+                Extraction::Model(_) => {
+                    "Shared Docker model. Sends notes for facts and may cost extra. Pause other sessions."
+                }
+                _ => "The server may send notes to a model and spend credits.",
+            };
+            rows.push(row(
+                Choice::ApplyMemory,
+                if setup.install { "Install & connect" } else { "Connect & save" },
+                saving,
+                format!("{effect} Recall can send prompts to {target} and return notes to your coding model."),
+            ));
+            rows.push(row(
+                Choice::GoTo(Step::Service),
+                "Service",
+                service,
+                "Change where notes are stored.",
+            ));
+            rows.push(row(
+                Choice::GoTo(Step::Extraction),
+                "Memory model",
+                model,
+                "Change how this project processes new notes. Old notes stay as they are.",
+            ));
+            rows.push(row(
+                Choice::GoTo(Step::Saving),
+                "Saving",
+                saving,
+                "Change what this profile remembers.",
+            ));
+            rows.push(row(
+                Choice::Cancel,
+                "Discard changes",
+                "Exit",
+                "Leave memory settings and the service unchanged.",
+            ));
+        }
+        _ => unreachable!(),
+    }
+    rows
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Setup {
     step: Step,
@@ -87,7 +265,9 @@ pub(super) struct Setup {
     connected: bool,
     installed: bool,
     pub(super) signing_in: bool,
+    connecting_since: u64,
     draft: SetupChoices,
+    memory: hindsight::Setup,
 }
 
 impl Setup {
@@ -98,25 +278,38 @@ impl Setup {
             memory_backend_available()
         };
         let connected = provider_setup_advice(provider).is_none();
-        Self {
+        let mut guide = Self {
             step: Step::Account,
-            selected: usize::from(
-                provider_name(provider) == GITHUB_COPILOT_PROVIDER_ID && !connected,
-            ),
+            selected: 0,
             first,
             installed,
             signing_in: false,
+            connecting_since: session.connection_revision,
             connected,
+            memory: hindsight::Setup::new(&session.memory_settings),
             draft: SetupChoices {
                 permission: (!session.permission_mode_source.starts_with("env:"))
                     .then_some(session.permission_mode),
-                memory: session.memory_settings.enabled && (!first || installed),
+                memory: session.memory_settings.enabled
+                    && (!first || installed || hindsight::selected()),
                 theme: session.theme.clone(),
                 model: None,
                 effort: None,
                 fast: None,
             },
-        }
+        };
+        guide.go_to(Step::Account, session, provider);
+        guide
+    }
+    pub(super) fn wait_for_connection(&mut self, revision: u64) {
+        self.connecting_since = revision;
+        self.signing_in = true;
+    }
+
+    pub(super) fn memory(session: &ShellSession, provider: &ProviderConfig) -> Self {
+        let mut guide = Self::new(session, provider, false);
+        guide.go_to(Step::Service, session, provider);
+        guide
     }
 
     fn preview_provider(
@@ -142,9 +335,22 @@ impl Setup {
     }
 
     fn steps(&self, session: &ShellSession, preview: &ProviderConfig) -> Vec<Step> {
+        let memory = [
+            Step::Service,
+            Step::Extraction,
+            Step::Saving,
+            Step::MemoryReview,
+        ];
+        if memory.contains(&self.step) {
+            return memory.to_vec();
+        }
         let mut steps = vec![Step::Account];
         if self.connected {
-            if !session.account_models.is_empty() && subscription_config(preview).is_some() {
+            if !session.account_models.is_empty()
+                && (subscription_config(preview).is_some()
+                    || provider_name(preview) == "google"
+                    || preview.catalog_provider().is_some())
+            {
                 steps.push(Step::Model);
             }
             if allowed_effort_levels_for_provider(preview).len() > 1 {
@@ -175,12 +381,21 @@ impl Setup {
 
     fn rows(&self, session: &ShellSession, preview: &ProviderConfig) -> Vec<Row> {
         match self.step {
+            Step::Service | Step::Extraction | Step::Saving | Step::MemoryReview => {
+                memory_rows(self.step, &self.memory, session, preview)
+            }
             Step::Account if self.connected => vec![
                 row(
                     Choice::Continue,
                     "Continue with this profile",
-                    pretty_provider(display_provider_id(preview)),
+                    preview.connection_label(),
                     "Review your preferences. Changes are saved on the final screen.",
+                ),
+                row(
+                    Choice::Connect(SettingsSubpanel::Login),
+                    "Change connection",
+                    "Accounts & keys",
+                    "Choose another account, use a saved profile or add a new API key.",
                 ),
                 row(
                     Choice::Cancel,
@@ -194,19 +409,43 @@ impl Setup {
                     Choice::SignIn,
                     "ChatGPT",
                     "Open browser",
-                    "Sign in with ChatGPT. Review preferences before saving.",
+                    "Use your ChatGPT plan in OPPi. Choose Accounts & keys for an existing Codex login.",
                 ),
                 row(
-                    Choice::Copilot,
+                    Choice::Connect(SettingsSubpanel::LoginClaude),
+                    "Claude in OPPi",
+                    "Plan or API",
+                    "Use your Claude.ai plan via Claude Code. Choose Console or a cloud account for API billing.",
+                ),
+                row(
+                    Choice::Connect(SettingsSubpanel::LoginCopilot),
                     "GitHub Copilot",
-                    "Device code",
-                    "Enter the code on GitHub in your browser. You can change models later with /model.",
+                    "Plan or token",
+                    "Use GitHub Copilot CLI, a fine-grained token, a registered OAuth app or an existing login.",
+                ),
+                row(
+                    Choice::Connect(SettingsSubpanel::LoginGemini),
+                    "Google Gemini",
+                    "Plan or API",
+                    "Use Antigravity with your Google AI plan or choose separate API billing with a key or Google Cloud.",
+                ),
+                row(
+                    Choice::Connect(SettingsSubpanel::LoginOpenCode),
+                    "OpenCode",
+                    "Go or Zen",
+                    "Choose your Go plan or Zen credits with an OpenCode Console key.",
+                ),
+                row(
+                    Choice::Connect(SettingsSubpanel::Login),
+                    "Accounts & keys",
+                    "All providers",
+                    "Search connections or manage your saved profiles. Includes Kimi, Meta, xAI, OpenRouter and local servers.",
                 ),
                 row(
                     Choice::Continue,
                     "Choose settings first",
                     "Sign in later",
-                    "Continue offline. Run /login later for ChatGPT, Copilot or an API key.",
+                    "Review settings offline. For additional providers use /login api, then /setup to save your choice.",
                 ),
                 row(
                     Choice::Cancel,
@@ -220,7 +459,11 @@ impl Setup {
                     Choice::Model(String::new()),
                     "Account default",
                     pretty_model(&session.account_models[0].id),
-                    "Follow the first model your account offers, including future updates.",
+                    if preview.catalog_provider().is_some() {
+                        "Use OPPi’s recommended starting model. Availability depends on your key."
+                    } else {
+                        "Follow the first model your account offers, including future updates."
+                    },
                 )];
                 for model in &session.account_models {
                     rows.push(row(Choice::Model(model.id.clone()), pretty_model(&model.id), "Use by default",
@@ -307,7 +550,7 @@ impl Setup {
                     if self.installed {
                         "Use project notes across sessions. Review recall and saving in /memory."
                     } else if workspace::hindsight::selected() {
-                        "Open connection setup after saving. No automatic import or background model calls."
+                        "After saving, choose a local install or an existing service, a memory model, and how to save. You can skip setup."
                     } else {
                         "Enable memory and manage your chosen storage in /memory."
                     },
@@ -332,21 +575,34 @@ impl Setup {
                 })
                 .collect(),
             Step::Review => {
+                let startup = self.startup(preview);
                 let mut rows = vec![row(
                     Choice::Save,
                     "Save and finish",
                     "Enter",
-                    if self.connected {
-                        "Apply these settings. Choose a row below to revisit it."
-                    } else {
-                        "Apply these settings and run /login when ready to connect."
+                    match startup {
+                        _ if preview.bridge().is_some() => format!(
+                            "Start OPPi with {}. The official client manages sign-in and renewal.",
+                            preview.connection_label()
+                        ),
+                        ("google", Some(key)) => format!(
+                            "Start OPPi with Gemini API using {key}. API calls can incur charges. Only the variable name is saved."
+                        ),
+                        (account, _) if !account.is_empty() => format!(
+                            "Start OPPi with {}. Choose a row below to review it.",
+                            pretty_provider(account)
+                        ),
+                        _ if self.connected => {
+                            "Apply these settings. Choose a row below to revisit it.".into()
+                        }
+                        _ => "Apply these settings and run /login when ready to connect.".into(),
                     },
                 )];
                 for step in self.steps(session, preview) {
                     let value = match step {
                         Step::Account => {
                             if self.connected {
-                                pretty_provider(display_provider_id(preview)).into()
+                                preview.connection_label()
                             } else {
                                 "Sign in later".into()
                             }
@@ -385,7 +641,11 @@ impl Setup {
                         }
                         .into(),
                         Step::Theme => self.draft.theme.clone(),
-                        Step::Review => continue,
+                        Step::Review
+                        | Step::Service
+                        | Step::Extraction
+                        | Step::Saving
+                        | Step::MemoryReview => continue,
                     };
                     rows.push(row(
                         Choice::GoTo(step),
@@ -437,8 +697,12 @@ impl Setup {
                 if session.model_explicit {
                     current_provider_model(provider).unwrap_or_default().into()
                 } else {
-                    load_account_model_setting(&session.role_profile_path, provider_name(provider))
-                        .unwrap_or_default()
+                    load_account_model_setting(
+                        &session.role_profile_path,
+                        provider_name(provider),
+                        provider.auth_source(),
+                    )
+                    .unwrap_or_default()
                 }
             })),
             Step::Effort => Choice::Effort(
@@ -458,12 +722,25 @@ impl Setup {
             Step::Account => {
                 if self.connected {
                     Choice::Continue
-                } else if provider_name(provider) == GITHUB_COPILOT_PROVIDER_ID {
-                    Choice::Copilot
                 } else {
-                    Choice::SignIn
+                    match provider_name(provider) {
+                        GITHUB_COPILOT_PROVIDER_ID => {
+                            Choice::Connect(SettingsSubpanel::LoginCopilot)
+                        }
+                        "anthropic" => Choice::Connect(SettingsSubpanel::LoginClaude),
+                        "google" => Choice::Connect(SettingsSubpanel::LoginGemini),
+                        "opencode" | "opencode-go" => {
+                            Choice::Connect(SettingsSubpanel::LoginOpenCode)
+                        }
+                        "openai" | OPENAI_CODEX_PROVIDER_ID => Choice::SignIn,
+                        _ => Choice::Connect(SettingsSubpanel::Login),
+                    }
                 }
             }
+            Step::Service => Choice::Install(self.memory.install),
+            Step::Extraction => Choice::Extraction(self.memory.extraction.clone()),
+            Step::Saving => Choice::Automatic(self.memory.automatic),
+            Step::MemoryReview => Choice::ApplyMemory,
             Step::Review => Choice::Save,
         };
         self.selected = self
@@ -489,16 +766,56 @@ impl Setup {
         }
     }
 
+    fn startup<'a>(&self, provider: &'a ProviderConfig) -> (&'static str, Option<&'a str>) {
+        if self.connected
+            && let ProviderConfig::OpenAiCompatible(config) = provider
+        {
+            match config.flavor {
+                DirectProviderFlavor::Catalog(p) => {
+                    return (
+                        p.id(),
+                        config
+                            .auth_source
+                            .is_environment()
+                            .then(|| provider_api_key_env(config)),
+                    );
+                }
+                DirectProviderFlavor::Google => {
+                    return (
+                        "google",
+                        config
+                            .auth_source
+                            .is_environment()
+                            .then(|| provider_api_key_env(config)),
+                    );
+                }
+                DirectProviderFlavor::GitHubCopilot => return (GITHUB_COPILOT_PROVIDER_ID, None),
+                DirectProviderFlavor::OpenAiCodex => return (OPENAI_CODEX_PROVIDER_ID, None),
+                DirectProviderFlavor::Kiro => return ("kiro", None),
+                _ => {}
+            }
+        }
+        ("", None)
+    }
+
     fn finish(
         &self,
         session: &mut ShellSession,
         provider: &mut ProviderConfig,
     ) -> Result<(), String> {
         let preview = self.preview_provider(session, provider);
+        let (account, key_env) = self.startup(provider);
+        let source = if account.is_empty() {
+            &AuthSource::Environment
+        } else {
+            provider.auth_source()
+        };
         save_setup_settings(
             &session.role_profile_path,
             &self.draft,
-            provider_name(provider),
+            account,
+            key_env,
+            source,
         )?;
         if let Some(mode) = self.draft.permission {
             session.permission_mode = mode;
@@ -552,7 +869,10 @@ impl NativeTuiState {
         {
             guide.signing_in = false;
             guide.connected = provider_setup_advice(provider).is_none();
-            if guide.connected {
+            if guide.connected && session.connection_revision != guide.connecting_since {
+                guide.draft.model = None;
+                guide.draft.effort = None;
+                guide.draft.fast = None;
                 guide.advance(session, provider, true);
             } else {
                 self.overlay_error =
@@ -593,7 +913,7 @@ impl NativeTuiState {
                 return Ok(true);
             }
             EditorInput::Escape | EditorInput::Backspace | EditorInput::Left
-                if guide.step != Step::Account =>
+                if !matches!(guide.step, Step::Account | Step::Service) =>
             {
                 guide.advance(session, provider, false);
                 return Ok(true);
@@ -625,27 +945,45 @@ impl NativeTuiState {
                 guide.finish(session, provider)?;
                 self.close_overlays();
                 if configure {
-                    open_settings_subpanel(
-                        session,
-                        provider,
-                        self,
-                        SettingsSubpanel::MemoryStorage,
-                    );
+                    self.open_child(TuiOverlay::Setup(Setup::memory(session, provider)));
                 }
                 session.sync_ui_docks();
+                return Ok(true);
+            }
+            Choice::Install(install) => {
+                if install != guide.memory.install {
+                    guide.memory.install = install;
+                    guide.memory.extraction = if install {
+                        Extraction::Text
+                    } else {
+                        Extraction::Keep
+                    };
+                }
+            }
+            Choice::Extraction(extraction) => {
+                if let Extraction::Model(m) = &extraction {
+                    model::check(m)?;
+                }
+                guide.memory.extraction = extraction;
+            }
+            Choice::Automatic(enabled) => guide.memory.automatic = enabled,
+            Choice::ApplyMemory => {
+                guide.memory.apply(session, provider)?;
+                self.close_overlays();
                 return Ok(true);
             }
             Choice::GoTo(step) => {
                 guide.go_to(step, session, provider);
                 return Ok(true);
             }
-            Choice::SignIn | Choice::Copilot => {
-                if choice == Choice::Copilot {
-                    session.configure_github_copilot_login(provider, &[], false)?;
-                } else {
-                    session.configure_codex_login(provider, &[], false)?;
-                }
-                guide.signing_in = true;
+            Choice::Connect(panel) => {
+                open_settings_subpanel(session, provider, self, panel);
+                return Ok(true);
+            }
+            Choice::SignIn => {
+                let revision = session.connection_revision;
+                session.login_account(provider, "openai", &[], false)?;
+                guide.wait_for_connection(revision);
                 return Ok(true);
             }
             Choice::Continue => {
@@ -749,7 +1087,14 @@ mod tests {
             effort: Some(ThinkingLevel::Persistent),
             fast: Some(false),
         };
-        save_setup_settings(&path, &choice, OPENAI_CODEX_PROVIDER_ID).unwrap();
+        save_setup_settings(
+            &path,
+            &choice,
+            OPENAI_CODEX_PROVIDER_ID,
+            None,
+            &AuthSource::Environment,
+        )
+        .unwrap();
         let data = read_json_or_empty(&path).unwrap();
         assert_eq!(data["theme"], "external");
         assert_eq!(data["oppi"]["unknown"], 7);
@@ -767,17 +1112,123 @@ mod tests {
         assert_eq!(data["defaultThinkingLevel"], "high");
         let mut copilot = choice.clone();
         copilot.model = Some("gpt-5.3-codex".into());
-        save_setup_settings(&path, &copilot, GITHUB_COPILOT_PROVIDER_ID).unwrap();
+        save_setup_settings(
+            &path,
+            &copilot,
+            GITHUB_COPILOT_PROVIDER_ID,
+            None,
+            &AuthSource::Environment,
+        )
+        .unwrap();
         assert_eq!(
-            load_account_model_setting(&path, OPENAI_CODEX_PROVIDER_ID).as_deref(),
+            load_account_model_setting(&path, OPENAI_CODEX_PROVIDER_ID, &AuthSource::Environment)
+                .as_deref(),
             Some("gpt-6.3-astra")
         );
         assert_eq!(
-            load_account_model_setting(&path, GITHUB_COPILOT_PROVIDER_ID).as_deref(),
+            load_account_model_setting(&path, GITHUB_COPILOT_PROVIDER_ID, &AuthSource::Environment)
+                .as_deref(),
             Some("gpt-5.3-codex")
         );
+        assert_eq!(
+            read_json_or_empty(&path).unwrap()["oppi"]["startupProvider"]["id"],
+            GITHUB_COPILOT_PROVIDER_ID
+        );
+        assert!(
+            save_setup_settings(
+                &path,
+                &choice,
+                "google",
+                Some("RAW_KEY"),
+                &AuthSource::Environment
+            )
+            .is_err()
+        );
+        save_setup_settings(
+            &path,
+            &choice,
+            "meta",
+            Some("MODEL_API_KEY"),
+            &AuthSource::Environment,
+        )
+        .unwrap();
+        assert_eq!(
+            read_json_or_empty(&path).unwrap()["oppi"]["startupProvider"]["apiKeyEnv"],
+            "MODEL_API_KEY"
+        );
+        assert!(
+            save_setup_settings(
+                &path,
+                &choice,
+                "meta",
+                Some("UNRELATED_KEY"),
+                &AuthSource::Environment
+            )
+            .is_err()
+        );
+        let mut gemini = choice.clone();
+        gemini.model = Some("gemini-4-neon".into());
+        save_setup_settings(
+            &path,
+            &gemini,
+            "google",
+            Some("GEMINI_API_KEY"),
+            &AuthSource::Environment,
+        )
+        .unwrap();
+        let data = read_json_or_empty(&path).unwrap();
+        assert_eq!(
+            data["oppi"]["startupProvider"],
+            json!({"id":"google","apiKeyEnv":"GEMINI_API_KEY"})
+        );
+        save_setup_settings(
+            &path,
+            &choice,
+            "openai",
+            None,
+            &AuthSource::Account("work".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            read_json_or_empty(&path).unwrap()["oppi"]["startupProvider"],
+            json!({"id":"openai","authSource":{"account":"work"}})
+        );
+        assert_eq!(
+            load_account_model_setting(&path, "openai", &AuthSource::Account("work".into())),
+            choice.model
+        );
+        assert!(
+            load_account_model_setting(&path, "openai", &AuthSource::Account("home".into()))
+                .is_none()
+        );
+        assert!(load_account_model_setting(&path, "openai", &AuthSource::Environment).is_none());
+        save_setup_settings(&path, &gemini, "google", None, &AuthSource::SavedKey).unwrap();
+        assert_eq!(
+            read_json_or_empty(&path).unwrap()["oppi"]["startupProvider"],
+            json!({"id":"google","authSource":"saved-key"})
+        );
+        let named = AuthSource::KeyProfile("studio".into());
+        save_setup_settings(&path, &gemini, "google", None, &named).unwrap();
+        assert_eq!(
+            read_json_or_empty(&path).unwrap()["oppi"]["startupProvider"],
+            json!({"id":"google","authSource":{"key-profile":"studio"}})
+        );
+        assert_eq!(
+            load_account_model_setting(&path, "google", &named).as_deref(),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(data["oppi"]["defaultGeminiModel"], "gemini-4-neon");
         fs::write(&path, r#"{"oppi":"invalid"}"#).unwrap();
-        assert!(save_setup_settings(&path, &choice, OPENAI_CODEX_PROVIDER_ID).is_err());
+        assert!(
+            save_setup_settings(
+                &path,
+                &choice,
+                OPENAI_CODEX_PROVIDER_ID,
+                None,
+                &AuthSource::Environment
+            )
+            .is_err()
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"oppi":"invalid"}"#);
         fs::remove_file(path).unwrap();
     }

@@ -55,6 +55,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn catalog_sessions_survive_resume_and_separate_projects_and_reviewers() {
+        let config: DirectModelProviderConfig =
+            serde_json::from_value(json!({"kind":"commandcode","model":"claude-sonnet-5-6"}))
+                .unwrap();
+        let mut runtime = Runtime::new();
+        let mut start = runtime.start_thread(ThreadStartParams {
+            project: project(),
+            title: None,
+        });
+        let id = &start.thread.id;
+        let key = runtime.model_session_id(id, Some(&config), "turn");
+        assert!(!key.contains("/repo") && key != *id && key.len() <= 256);
+        assert_ne!(runtime.model_session_id(id, Some(&config), "review:1"), key);
+        assert_eq!(runtime.model_session_id(id, None, "turn"), *id);
+        assert_eq!(
+            Runtime::replay_events(&start.events)
+                .unwrap()
+                .model_session_id(id, Some(&config), "turn"),
+            key
+        );
+        let EventKind::ThreadStarted { thread } = &mut start.events[0].kind else {
+            unreachable!()
+        };
+        thread.project.cwd = "/other".into();
+        assert_ne!(
+            Runtime::replay_events(&start.events)
+                .unwrap()
+                .model_session_id(id, Some(&config), "turn"),
+            key
+        );
+    }
+
     fn thread(runtime: &mut Runtime) -> Thread {
         runtime
             .start_thread(ThreadStartParams {
@@ -997,6 +1030,7 @@ mod tests {
                     model: "mock-model".to_string(),
                     base_url: Some("http://user:secret@127.0.0.1/v1".to_string()),
                     api_key_env: Some("OPPI_LIFECYCLE_API_KEY".to_string()),
+                    auth_source: Default::default(),
                     system_prompt: Some("secret system prompt".to_string()),
                     temperature: None,
                     reasoning_effort: None,
@@ -1405,6 +1439,7 @@ mod tests {
                             "index": 0,
                             "id": "call-1",
                             "type": "function",
+                            "extra_content": { "google": { "thought_signature": "opaque-signature" } },
                             "function": {
                                 "name": "oppi__echo",
                                 "arguments": "{\"output\":\"",
@@ -1429,7 +1464,8 @@ mod tests {
         .collect::<String>();
         stream.push_str("data: [DONE]\n\n");
         let (step, message, chunks, tokens) =
-            parse_openai_compatible_stream(std::io::Cursor::new(stream), &tools, None).unwrap();
+            parse_openai_compatible_stream(std::io::Cursor::new(stream), &tools, None, false)
+                .unwrap();
 
         assert_eq!(chunks, 4);
         assert_eq!(
@@ -1437,6 +1473,10 @@ mod tests {
             vec!["hel".to_string(), "lo".to_string()]
         );
         assert_eq!(step.tool_calls.len(), 1);
+        assert_eq!(
+            message["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            "opaque-signature"
+        );
         assert_eq!(step.tool_calls[0].arguments["output"], json!("streamed"));
         assert_eq!(message["content"], json!("hello"));
         assert!(tokens.is_none());
@@ -1447,7 +1487,7 @@ mod tests {
         let cut = b"data: {\"choices\":[{\"delta\":{\"content\":\"half\"}}]}\n\n";
         let error = b"data: {\"error\":{\"message\":\"rate limited\"}}\n\ndata: [DONE]\n\n";
         for bytes in [cut.as_slice(), error.as_slice()] {
-            assert!(parse_openai_compatible_stream(bytes, &BTreeMap::new(), None).is_err());
+            assert!(parse_openai_compatible_stream(bytes, &BTreeMap::new(), None, false).is_err());
         }
         let codex = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"half\"}\n\n";
         assert!(parse_openai_codex_stream(codex.as_slice(), &BTreeMap::new(), None).is_err());
@@ -1459,9 +1499,13 @@ mod tests {
             "data: {}\n\ndata: [DONE]\n\n",
             json!({ "choices": [{ "delta": { "tool_calls": { "index": 0 } } }] })
         );
-        let error =
-            parse_openai_compatible_stream(std::io::Cursor::new(stream), &BTreeMap::new(), None)
-                .unwrap_err();
+        let error = parse_openai_compatible_stream(
+            std::io::Cursor::new(stream),
+            &BTreeMap::new(),
+            None,
+            false,
+        )
+        .unwrap_err();
 
         assert_eq!(error.code, "provider_tool_calls_invalid_shape");
         assert_eq!(error.category, RuntimeErrorCategory::Provider);
@@ -1476,7 +1520,8 @@ mod tests {
             "data: [DONE]\n\n"
         );
         let (_, _, _, usage) =
-            parse_openai_compatible_stream(chunks.as_bytes(), &BTreeMap::new(), None).unwrap();
+            parse_openai_compatible_stream(chunks.as_bytes(), &BTreeMap::new(), None, false)
+                .unwrap();
         let usage = usage.unwrap();
         assert_eq!(usage.input_tokens, Some(100));
         assert_eq!(usage.output_tokens, Some(6));
@@ -1530,6 +1575,7 @@ mod tests {
                 model: "mock-model".to_string(),
                 base_url: Some("http://user:secret@127.0.0.1/v1".to_string()),
                 api_key_env: Some("SECRET_ENV".to_string()),
+                auth_source: Default::default(),
                 system_prompt: None,
                 temperature: None,
                 reasoning_effort: None,
@@ -1925,6 +1971,20 @@ mod tests {
             _ => false,
         }));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn provider_credentials_are_excluded_from_tool_arguments_and_feedback() {
+        for prefix in [
+            "AIza", "AQ.", "ya29.", "oc_sk_", "sk-ant-", "sk-or-", "gsk_", "xai-", "hf_", "nvapi-",
+        ] {
+            let text = format!("key=\"{prefix}this_is_a_local_fixture\"");
+            assert!(value_contains_raw_secret(&json!({"input":text})));
+            assert_eq!(feedback_sanitize(&text), "<redacted>");
+        }
+        assert!(!contains_provider_credential(
+            "Set GEMINI_API_KEY before starting OPPi."
+        ));
     }
 
     #[test]
@@ -2573,6 +2633,7 @@ mod tests {
                     model: "mock".to_string(),
                     base_url: Some(base_url),
                     api_key_env: Some(key_name.clone()),
+                    auth_source: Default::default(),
                     system_prompt: Some("You are OPPi.".to_string()),
                     temperature: None,
                     reasoning_effort: None,
@@ -2634,6 +2695,7 @@ mod tests {
                     model: "mock".to_string(),
                     base_url: Some(base_url),
                     api_key_env: Some(key_name.clone()),
+                    auth_source: Default::default(),
                     system_prompt: Some("You are OPPi.".to_string()),
                     temperature: None,
                     reasoning_effort: Some("high".to_string()),
@@ -2700,6 +2762,7 @@ mod tests {
                     model: "mock".to_string(),
                     base_url: Some(base_url),
                     api_key_env: Some(key_name.clone()),
+                    auth_source: Default::default(),
                     system_prompt: Some("You are OPPi.".to_string()),
                     temperature: None,
                     reasoning_effort: None,
@@ -2788,6 +2851,7 @@ mod tests {
                     model: "mock".to_string(),
                     base_url: Some(base_url),
                     api_key_env: Some(key_name.clone()),
+                    auth_source: Default::default(),
                     system_prompt: None,
                     temperature: None,
                     reasoning_effort: None,
@@ -2903,6 +2967,7 @@ mod tests {
                     model: "mock".to_string(),
                     base_url: Some(base_url),
                     api_key_env: Some(key_name.clone()),
+                    auth_source: Default::default(),
                     system_prompt: None,
                     temperature: None,
                     reasoning_effort: None,
@@ -2986,6 +3051,7 @@ mod tests {
                     model: "mock-model".to_string(),
                     base_url: Some("http://127.0.0.1:9/v1".to_string()),
                     api_key_env: Some("PATH".to_string()),
+                    auth_source: Default::default(),
                     system_prompt: None,
                     temperature: None,
                     reasoning_effort: None,
@@ -3095,6 +3161,7 @@ mod tests {
                 model: "gpt-5.4".to_string(),
                 base_url: None,
                 api_key_env: None,
+                auth_source: Default::default(),
                 system_prompt: Some("You are OPPi.".to_string()),
                 temperature: None,
                 reasoning_effort: Some("medium".to_string()),
@@ -3192,6 +3259,34 @@ mod tests {
             github_copilot_base_url(&auth, None).unwrap(),
             "https://api.individual.githubcopilot.com"
         );
+        let enterprise = GitHubCopilotAuth {
+            enterprise_domain: Some("team.ghe.com".into()),
+            ..auth.clone()
+        };
+        assert_eq!(
+            github_copilot_base_url(&enterprise, None).unwrap(),
+            "https://copilot-api.team.ghe.com"
+        );
+        for host in [
+            "githubcopilot.com.evil.example",
+            "bad.example",
+            "example@githubcopilot.com",
+            "foo.githubcopilot.com/path",
+        ] {
+            assert!(
+                github_copilot_base_url_from_token(&format!("proxy-ep=proxy.{host}")).is_none()
+            );
+        }
+        assert!(codex_base_url(Some("https://chatgpt.com.evil.example/backend-api")).is_err());
+        assert_eq!(
+            codex_base_url(Some("https://chatgpt.com/backend-api/codex/responses")).unwrap(),
+            OPENAI_CODEX_DEFAULT_BASE_URL
+        );
+        let token = format!(
+            "header.{}.sig",
+            URL_SAFE_NO_PAD.encode(br#"{"client_id":"original_app"}"#)
+        );
+        assert_eq!(codex_client_id(Some(&token)).unwrap(), "original_app");
         assert!(github_copilot_base_url(&auth, Some("https://remote.invalid/v1")).is_err());
         assert_eq!(
             github_copilot_base_url(&auth, Some("http://127.0.0.1:8080/v1/responses")).unwrap(),
@@ -3228,6 +3323,7 @@ mod tests {
                     model: "mock-model".to_string(),
                     base_url: Some("http://127.0.0.1:9/v1".to_string()),
                     api_key_env: Some("OPPI_TEST_MISSING_DIRECT_PROVIDER_API_KEY".to_string()),
+                    auth_source: Default::default(),
                     system_prompt: None,
                     temperature: None,
                     reasoning_effort: None,
@@ -3252,6 +3348,36 @@ mod tests {
     }
 
     #[test]
+    fn gemini_keys_are_only_for_the_fixed_google_endpoint() {
+        let config: DirectModelProviderConfig = serde_json::from_value(json!({
+            "kind":"google", "model":"gemini-helium", "stream":true
+        }))
+        .unwrap();
+        assert_eq!(config.kind, DirectModelProviderKind::Google);
+        for name in GEMINI_KEY_NAMES {
+            assert!(!provider_api_key_env_allowed(name));
+        }
+        for (base, key) in [
+            (Some("https://example.invalid"), "GEMINI_API_KEY"),
+            (None, "OPENAI_API_KEY"),
+        ] {
+            let provider = OpenAiCompatibleModelProvider::new(
+                DirectModelProviderConfig {
+                    base_url: base.map(str::to_owned),
+                    api_key_env: Some(key.into()),
+                    auth_source: Default::default(),
+                    ..config.clone()
+                },
+                Vec::new(),
+            );
+            assert_eq!(
+                provider.api_key().unwrap_err().code,
+                "invalid_gemini_config"
+            );
+        }
+    }
+
+    #[test]
     fn direct_provider_allows_meridian_placeholder_key_only_for_loopback() {
         unsafe { std::env::remove_var(MERIDIAN_API_KEY_ENV) };
         let loopback = OpenAiCompatibleModelProvider::new(
@@ -3260,6 +3386,7 @@ mod tests {
                 model: "claude-sonnet-4-6".to_string(),
                 base_url: Some("http://127.0.0.1:3456/v1".to_string()),
                 api_key_env: Some(MERIDIAN_API_KEY_ENV.to_string()),
+                auth_source: Default::default(),
                 system_prompt: None,
                 temperature: None,
                 reasoning_effort: None,
@@ -3278,6 +3405,7 @@ mod tests {
                 model: "claude-sonnet-4-6".to_string(),
                 base_url: Some("https://example.com/v1".to_string()),
                 api_key_env: Some(MERIDIAN_API_KEY_ENV.to_string()),
+                auth_source: Default::default(),
                 system_prompt: None,
                 temperature: None,
                 reasoning_effort: None,
@@ -3346,6 +3474,48 @@ mod tests {
                 }
             } if output == "adapter file contents"
         )));
+    }
+
+    #[test]
+    fn models_cannot_select_an_image_credential_or_change_billing() {
+        let mut parent: DirectModelProviderConfig = serde_json::from_value(
+            json!({"kind":"openai","model":"gpt-6-luna","authSource":{"account":"dev"}}),
+        )
+        .unwrap();
+        let image = |arguments: Value| ToolCall {
+            id: "test".into(),
+            name: "image_gen".into(),
+            namespace: None,
+            arguments,
+        };
+        for args in [
+            json!({"backend":"codex_native"}),
+            json!({"apiKeyEnv":"OPENAI_API_KEY"}),
+            json!({"baseUrl":"https://other.invalid"}),
+            json!({"base_url":"http://127.0.0.1:1432"}),
+        ] {
+            assert!(selected_image_backend(&image(args), Some(&parent), 1, false).is_err());
+        }
+        assert!(
+            selected_image_backend(
+                &image(json!({"baseUrl":"https://other.invalid"})),
+                None,
+                1,
+                false
+            )
+            .is_err()
+        );
+        parent.kind = DirectModelProviderKind::OpenAiCodex;
+        parent.auth_source = AuthSource::Environment;
+        assert!(
+            selected_image_backend(&image(json!({"size":"auto"})), Some(&parent), 1, false)
+                .is_err()
+        );
+        assert!(selected_image_backend(&image(json!({})), Some(&parent), 2, false).is_err());
+        assert!(matches!(
+            selected_image_backend(&image(json!({})), Some(&parent), 1, false),
+            Ok(ImageGenBackend::CodexNative)
+        ));
     }
 
     #[test]
@@ -3746,6 +3916,7 @@ mod tests {
             model: "gpt-5.2".to_string(),
             base_url: Some(format!("{base_url}/v1")),
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: Some("You are OPPi.".to_string()),
             temperature: None,
             reasoning_effort: None,
@@ -4556,6 +4727,7 @@ mod tests {
             model: "mock-reviewer".to_string(),
             base_url: Some(base_url),
             api_key_env: Some(key_name),
+            auth_source: Default::default(),
             system_prompt: Some("You are OPPi.".to_string()),
             temperature: None,
             reasoning_effort: None,
@@ -5159,6 +5331,41 @@ mod tests {
     }
 
     #[test]
+    fn model_registry_respects_the_connection_when_a_provider_supplies_a_subset() {
+        let runtime = Runtime::new();
+        let p = PiProvider::find("xai").unwrap();
+        let protected = p.models().find(|(_, m)| m.requires_account).unwrap().0;
+        let params = ModelRegistryListParams {
+            auth_source: AuthSource::SavedKey,
+            thread_id: None,
+            provider: p.id().into(),
+            selected_model_id: Some(p.spec().initial.clone()),
+            scope: Vec::new(),
+            available_only: false,
+            provider_models: [protected, p.spec().initial.as_str(), "unsupported"]
+                .into_iter()
+                .map(|id| ModelRef {
+                    id: id.into(),
+                    provider: p.id().into(),
+                    display_name: id.into(),
+                    context_window: Some(12345),
+                    role: None,
+                })
+                .collect(),
+        };
+        let result = runtime.list_model_registry(params.clone());
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].id, p.spec().initial);
+        assert_eq!(result.items[0].context_window, Some(12345));
+        let result = runtime.list_model_registry(ModelRegistryListParams {
+            auth_source: AuthSource::Token,
+            ..params
+        });
+        assert_eq!(result.items.len(), 2);
+        assert!(result.items.iter().any(|row| row.id == protected));
+    }
+
+    #[test]
     fn model_registry_lists_models_json_entries_with_selection_scope_and_diagnostics() {
         let _lock = TEST_ENV_LOCK.lock().unwrap();
         let root =
@@ -5191,14 +5398,23 @@ mod tests {
         let _models_json = EnvVarGuard::set("OPPI_MODELS_JSON_PATH", &models_path);
 
         let runtime = Runtime::new();
-        let result = runtime.list_model_registry(ModelRegistryListParams {
+        let path = root.join("auth.json");
+        let _auth = EnvVarGuard::set("OPPI_OPENAI_CODEX_AUTH_PATH", &path);
+        let params = ModelRegistryListParams {
+            auth_source: AuthSource::Environment,
             thread_id: None,
             provider: "openai-codex".to_string(),
             selected_model_id: Some(OPENAI_CODEX_MODEL_CATALOG[0].to_string()),
             provider_models: Vec::new(),
             scope: vec!["openai-codex/gpt-local-coder".to_string()],
             available_only: true,
-        });
+        };
+        assert!(
+            runtime.list_model_registry(params.clone()).items.is_empty(),
+            "A custom models.json key cannot sign into Codex"
+        );
+        fs::write(&path,r#"{"openai-codex":{"type":"oauth","access":"fixture","refresh":"renew","expires":1,"accountId":"test"}}"#).unwrap();
+        let result = runtime.list_model_registry(params);
 
         assert_eq!(result.provider, "openai-codex");
         assert!(result.available_only);
@@ -5261,8 +5477,12 @@ mod tests {
         .unwrap();
         let _models_json = EnvVarGuard::set("OPPI_MODELS_JSON_PATH", &models_path);
 
+        let path = root.join("auth.json");
+        fs::write(&path,r#"{"openai-codex":{"type":"oauth","access":"fixture","refresh":"renew","expires":1,"accountId":"test"}}"#).unwrap();
+        let _auth = EnvVarGuard::set("OPPI_OPENAI_CODEX_AUTH_PATH", &path);
         let runtime = Runtime::new();
         let result = runtime.list_model_registry(ModelRegistryListParams {
+            auth_source: AuthSource::Environment,
             thread_id: None,
             provider: "openai-codex".to_string(),
             selected_model_id: Some(OPENAI_CODEX_MODEL_CATALOG[0].to_string()),
@@ -5375,6 +5595,7 @@ mod tests {
             model: "mock-reviewer".to_string(),
             base_url: Some(base_url),
             api_key_env: Some(key_name),
+            auth_source: Default::default(),
             system_prompt: Some("Parent prompt".to_string()),
             temperature: Some(0.7),
             reasoning_effort: Some("high".to_string()),
@@ -5429,6 +5650,7 @@ mod tests {
             model: "mock-main".to_string(),
             base_url: Some("http://127.0.0.1:3456/v1".to_string()),
             api_key_env: Some("OPPI_TEST_KEY".to_string()),
+            auth_source: Default::default(),
             system_prompt: Some("Parent system prompt with current behavior rules.".to_string()),
             temperature: None,
             reasoning_effort: None,
@@ -5510,6 +5732,7 @@ mod tests {
             model: "claude-sonnet-4-6".to_string(),
             base_url: Some("http://127.0.0.1:3456/v1".to_string()),
             api_key_env: Some(MERIDIAN_API_KEY_ENV.to_string()),
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: None,
@@ -5539,6 +5762,10 @@ mod tests {
         };
         let config = guardian_reviewer_provider_config(None, &settings).unwrap();
         assert_eq!(config.kind, DirectModelProviderKind::GitHubCopilot);
+        let mut registered = config.clone();
+        registered.auth_source = AuthSource::Account("work".into());
+        let same = guardian_reviewer_provider_config(Some(&registered), &settings).unwrap();
+        assert_eq!(same.auth_source, registered.auth_source);
         let inherited = guardian_reviewer_provider_config(
             Some(&config),
             &GuardianReviewSettings {
@@ -5878,6 +6105,7 @@ mod tests {
                     model: "mock".to_string(),
                     base_url: Some(base_url),
                     api_key_env: Some(key_name.clone()),
+                    auth_source: Default::default(),
                     system_prompt: Some("You are OPPi.".to_string()),
                     temperature: None,
                     reasoning_effort: None,
@@ -7475,6 +7703,7 @@ mod tests {
                     model: "mock-memory-model".to_string(),
                     base_url: Some(base_url),
                     api_key_env: Some(key_name.clone()),
+                    auth_source: Default::default(),
                     system_prompt: None,
                     temperature: Some(0.2),
                     reasoning_effort: None,
@@ -10110,6 +10339,7 @@ mod tests {
                     model: "mock".to_string(),
                     base_url: Some(base_url),
                     api_key_env: Some(key_name.clone()),
+                    auth_source: Default::default(),
                     system_prompt: Some("base system".to_string()),
                     temperature: None,
                     reasoning_effort: None,
@@ -10263,6 +10493,7 @@ mod tests {
                     model: "mock".to_string(),
                     base_url: Some(base_url),
                     api_key_env: Some(key_name.clone()),
+                    auth_source: Default::default(),
                     system_prompt: Some("base system".to_string()),
                     temperature: None,
                     reasoning_effort: None,
@@ -10298,6 +10529,7 @@ mod tests {
             model: "gpt-future".to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("xhigh".to_string()),
@@ -10337,6 +10569,7 @@ mod tests {
             model: CLAUDE_MAIN_DEFAULT_MODEL.to_string(),
             base_url: Some("http://127.0.0.1:3456".to_string()),
             api_key_env: Some(MERIDIAN_API_KEY_ENV.to_string()),
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("high".to_string()),
@@ -14244,6 +14477,7 @@ mod tests {
                     model: "mock".to_string(),
                     base_url: Some(base_url),
                     api_key_env: Some(key_name.clone()),
+                    auth_source: Default::default(),
                     system_prompt: Some("base system".to_string()),
                     temperature: None,
                     reasoning_effort: None,

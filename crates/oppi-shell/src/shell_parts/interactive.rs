@@ -178,6 +178,10 @@ fn line_interactive_loop(
             editor.handle(EditorInput::Enter)
         };
         match action {
+            EditorAction::Credential => {
+                session.print_text(CREDENTIAL_NOTICE, json)?;
+                continue;
+            }
             EditorAction::Exit => break,
             EditorAction::Submit(prompt) => {
                 let prompt = prompt.trim();
@@ -325,6 +329,10 @@ fn handle_raw_editor_action(
 ) -> Result<bool, String> {
     match action {
         EditorAction::None => Ok(true),
+        EditorAction::Credential => {
+            session.print_text(CREDENTIAL_NOTICE, json)?;
+            Ok(true)
+        }
         EditorAction::Cleared => {
             session.print_text("editor cleared", json)?;
             Ok(true)
@@ -521,10 +529,38 @@ pub(super) enum EditorInput {
     BackTab,
     CtrlP,
 }
+pub(super) const MAX_PRIVATE_INPUT_BYTES: usize = 16_384;
+pub(super) const CREDENTIAL_NOTICE: &str =
+    "Possible sign-in secret discarded. Use /login and paste only in the private field.";
+
+pub(super) fn looks_like_login_secret(text: &str) -> bool {
+    let value = text.trim();
+    value.split_whitespace().any(|part| {
+        if part.contains("https://openrouter.ai/auth?")
+            || part.contains("https://platform.claude.com/oauth/authorize?")
+            || part.contains("https://platform.claude.com/oauth/code/callback?")
+            || part.split_once('#').is_some_and(|(code, state)| {
+                !code.is_empty()
+                    && state.len() >= 43
+                    && state
+                        .bytes()
+                        .take(43)
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            })
+        {
+            return true;
+        }
+        let local = part.starts_with("http://127.0.0.1:")
+            || part.starts_with("http://localhost:")
+            || part.starts_with("http://[::1]:");
+        local && part.contains("/callback") && (part.contains("code=") || part.contains("state="))
+    }) || oppi_core::contains_provider_credential(value)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum EditorAction {
     None,
+    Credential,
     Submit(String),
     SubmitFollowUp(String),
     Steer(String),
@@ -689,6 +725,19 @@ impl LineEditor {
         if !matches!(input, EditorInput::Escape) {
             self.last_empty_escape_at = None;
         }
+        // Editing a recognized secret could reveal a fragment that no longer matches.
+        if !matches!(
+            input,
+            EditorInput::Escape
+                | EditorInput::CtrlC
+                | EditorInput::CtrlD
+                | EditorInput::Enter
+                | EditorInput::AltEnter
+                | EditorInput::CtrlEnter
+        ) && self.has_credential()
+        {
+            return EditorAction::None;
+        }
         match input {
             EditorInput::Text(text) => {
                 self.insert_text(&text);
@@ -809,6 +858,15 @@ impl LineEditor {
         self.clear();
         if submitted.trim().is_empty() {
             return EditorAction::None;
+        }
+        let command = submitted.split_whitespace().next();
+        let login = matches!(command, Some("/login" | "/logout"));
+        if looks_like_login_secret(&submitted) {
+            return EditorAction::Credential;
+        }
+        // Never queue a login as model input or retain its arguments in editor history.
+        if login {
+            return EditorAction::Submit(submitted);
         }
         self.push_history(&submitted);
         match kind {
@@ -973,11 +1031,24 @@ impl LineEditor {
     }
 
     pub(super) fn buffer_preview(&self) -> &str {
-        &self.buffer
+        // Windows consoles can deliver a paste as separate key events instead of one Paste event.
+        if self.has_credential() {
+            "Possible sign-in secret hidden. Esc to discard."
+        } else {
+            &self.buffer
+        }
+    }
+
+    pub(super) fn has_credential(&self) -> bool {
+        looks_like_login_secret(&self.buffer)
     }
 
     pub(super) fn cursor(&self) -> usize {
-        self.cursor.min(self.buffer.len())
+        if self.has_credential() {
+            0
+        } else {
+            self.cursor.min(self.buffer.len())
+        }
     }
 }
 

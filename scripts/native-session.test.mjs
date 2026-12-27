@@ -8,7 +8,7 @@ import test from "node:test";
 
 const binary = name => resolve("target", "debug", process.platform === "win32" ? name + ".exe" : name);
 
-async function runSession(t, { input, reply, settings = {}, preferences = {}, expectedError, args = [], files = {}, codex = false, copilot = false, catalog, usage, autoModel = false, defaultStore = false, memory = 'auto', hindsight = 'http://127.0.0.1:1', setup, afterPhase, textMode = false } = {}) {
+async function runSession(t, { input, reply, settings = {}, preferences = {}, expectedError, args = [], files = {}, codex = false, copilot = false, gemini = false, ollama = false, providerKeys = false, offline = false, workerModel = "", catalog, usage, autoModel = false, defaultStore = false, memory = 'auto', hindsight = 'http://127.0.0.1:1', setup, afterPhase, textMode = false } = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "oppi-session-")));
   const agentDir = join(root, "agent");
   mkdirSync(agentDir);
@@ -34,17 +34,19 @@ async function runSession(t, { input, reply, settings = {}, preferences = {}, ex
   const server = createServer((req, res) => {
     if (copilot && catalog && req.method==="GET" && req.url==="/v1/models"
       && req.headers.authorization==="Bearer mock-access-copilot" && !req.headers["chatgpt-account-id"]
-      && req.headers["copilot-integration-id"]==="vscode-chat") {
+      && req.headers["copilot-integration-id"]==="oppi" && req.headers["x-github-api-version"]==="2026-06-01") {
       res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({data:catalog}));
       return;
     }
     if (catalog && req.method === "GET" && req.url.startsWith("/v1/codex/models?client_version=")
         && req.headers.authorization === "Bearer mock-access" && req.headers["chatgpt-account-id"] === "test-account") {
-      res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({models:catalog}));
+      const data = typeof catalog === "function" ? catalog() : {models:catalog};
+      res.writeHead(data.status ?? 200, {"Content-Type":"application/json"}).end(JSON.stringify(data));
       return;
     }
     if (usage && req.method === "GET" && req.url.endsWith("/usage")) {
-      res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify(usage()));
+      const payload = usage();
+      res.writeHead(payload.status ?? 200, {"Content-Type":"application/json"}).end(JSON.stringify(payload));
       return;
     }
     if (req.method !== "POST") { res.writeHead(404).end(); return; }
@@ -62,6 +64,7 @@ async function runSession(t, { input, reply, settings = {}, preferences = {}, ex
         source:req.headers["x-initiator"], intent:req.headers["openai-intent"],
         integration:req.headers["copilot-integration-id"], account:req.headers["chatgpt-account-id"]
       });
+      else routes.push({auth:req.headers.authorization==="Bearer test-only"});
       calls.push(JSON.parse(body));
       const response = reply?.(calls) ?? [{ content:"hello " }, { content:"there" }];
       if (response.status) {
@@ -78,7 +81,7 @@ async function runSession(t, { input, reply, settings = {}, preferences = {}, ex
       res.writeHead(200, {"Content-Type": "text/event-stream"});
       const responsesApi = req.url.endsWith("/responses");
       for (const delta of response) {
-        res.write("data: " + JSON.stringify(responsesApi || delta.usage || delta.copilot_usage ? delta : {choices:[{delta}]}) + "\n\n");
+        res.write("data: " + JSON.stringify(responsesApi || req.url.endsWith("/messages") || delta.usage || delta.copilot_usage ? delta : {choices:[{delta}]}) + "\n\n");
       }
       res.end(responsesApi ? 'data: {"type":"response.completed"}\n\n' : "data: [DONE]\n\n");
     });
@@ -99,18 +102,23 @@ async function runSession(t, { input, reply, settings = {}, preferences = {}, ex
       "--server", process.env.OPPI_SERVER_BIN || binary("oppi-server"),
       ...(textMode ? [] : ["--json"]), ...(autoModel ? [] : ["--model", phase ? "other-model" : "local-test"]),
       ...(phase ? ["--resume", "thread-1"] : []),
-      ...(codex ? [] : copilot ? ["--provider", "github-copilot", "--base-url", api]
+      ...(codex || ollama ? [] : copilot ? ["--provider", "github-copilot", "--base-url", api]
         : ["--provider", "openai-compatible", "--base-url", api, "--api-key-env","OPPI_SESSION_TEST_API_KEY"]),
       ...args, ...(lines ? ["--line"] : ["who are you"])
     ], {
       cwd, timeout: hindsight===process.env.OPPI_HINDSIGHT_TEST_URL?30000:10000, windowsHide: true,
-      env: { ...process.env, OPPI_HOME:root, OPPI_AGENT_DIR:agentDir, OPPI_ROLE_PROFILES_PATH:join(agentDir,"settings.json"), HOPPI_HOME:join(root,"hoppi"),
+      env: { ...process.env, PI_OFFLINE:offline ? "1" : "0", OPPI_HOME:root, OPPI_AGENT_DIR:agentDir, OPPI_ROLE_PROFILES_PATH:join(agentDir,"settings.json"), HOPPI_HOME:join(root,"hoppi"),
         // A regression in a permission check must never touch a developer's Docker installation.
         DOCKER_HOST: "disabled-in-session-tests",
         OPPI_HOPPI_MODULE:"", OPPI_MEMORY_BACKEND:memory, OPPI_HINDSIGHT_URL:hindsight, OPPI_HINDSIGHT_MODE:"chunks", OPPI_HINDSIGHT_API_KEY:"fixture-hindsight-key", OPPI_RUNTIME_STORE_DIR:defaultStore ? "" : join(root,"store"),
-        OPPI_RUNTIME_WORKER_MODEL:"", OPPI_OPENAI_MODEL:"", OPENAI_MODEL:"", OPPI_OPENAI_CODEX_MODEL:"", OPPI_GITHUB_COPILOT_MODEL:"",
-        OPPI_RUNTIME_WORKER_PROVIDER:"", OPPI_RUNTIME_WORKER_BASE_URL:"", OPPI_RUNTIME_WORKER_API_KEY_ENV:"",
-        OPENAI_API_KEY:"", OPPI_OPENAI_API_KEY:"", OPPI_OPENAI_CODEX_BASE_URL:api, OPPI_GITHUB_COPILOT_AUTH_PATH:authPath,
+        OPPI_RUNTIME_WORKER_MODEL:workerModel, OPPI_OPENAI_MODEL:"", OPENAI_MODEL:"", OPPI_OPENAI_CODEX_MODEL:"", OPPI_GITHUB_COPILOT_MODEL:"",
+        OPPI_RUNTIME_WORKER_PROVIDER:"", OPPI_RUNTIME_WORKER_AUTH:"", OPPI_RUNTIME_WORKER_BASE_URL:"", OPPI_RUNTIME_WORKER_API_KEY_ENV:"",
+        OLLAMA_BASE_URL:api, OLLAMA_API_KEY:ollama ? "test-only" : "",
+        GEMINI_API_KEY:gemini ? "fixture-google-key" : "", GOOGLE_API_KEY:"", OPPI_GEMINI_MODEL:"",
+        ANTHROPIC_CONFIG_DIR:join(root,"console"), OPPI_ANTHROPIC_CLI:"", ANTHROPIC_AUTH_TOKEN:"",
+        OPENCODE_API_KEY:providerKeys ? "fixture-api-opencode" : "", ANTHROPIC_API_KEY:providerKeys ? "fixture-api-anthropic" : "",
+        OPENROUTER_API_KEY:providerKeys ? "fixture-api-openrouter" : "",
+        OPENAI_API_KEY:providerKeys ? "fixture-api-openai" : "", OPPI_OPENAI_API_KEY:"", OPPI_OPENAI_CODEX_BASE_URL:api, OPPI_GITHUB_COPILOT_AUTH_PATH:authPath, OPPI_GITHUB_CLIENT_ID:"",
         OPPI_SESSION_TEST_API_KEY:"test-only", OPPI_OPENAI_CODEX_AUTH_PATH:authPath }
     });
     child.stdin.end(lines);
@@ -119,7 +127,7 @@ async function runSession(t, { input, reply, settings = {}, preferences = {}, ex
     child.stdout.on("data", data => { out += data; });
     child.stderr.on("data", data => { error += data; });
     const result = await new Promise((resolve,reject) => child.on("error", reject).on("close", resolve));
-    assert.doesNotMatch(out + error, /mock-access|unused-test-refresh/);
+    assert.doesNotMatch(out + error, /mock-access|unused-test-refresh|fixture-google-key|fixture-api-/);
     if (expectedError) {
       assert.equal(result, 1, error);
       assert.match(error, expectedError);
@@ -135,6 +143,184 @@ async function runSession(t, { input, reply, settings = {}, preferences = {}, ex
   }
   return { calls, kinds, root, menus, responses, routes };
 }
+
+test("logout stops model turns and side questions until an explicit reconnect", async t => {
+  for (const prompt of ["A normal question", "/btw A short aside", "/model custom/model"]) {
+    const {calls} = await runSession(t,{
+      input:"/logout openai-compatible\n" + prompt + "\n/exit\n",
+      expectedError:/Disconnected.*\/login/i
+    });
+    assert.equal(calls.length,0);
+  }
+  const {calls,responses} = await runSession(t,{textMode:true,gemini:true,
+    input:"/login api gemini\n/logout gemini\n/provider status\n/exit\n"});
+  assert.match(responses.join(" "),/Disconnected.*\/login/);
+  assert.equal(calls.length,0);
+});
+
+test("Claude Console selection, renewal and unlink stay in the selected developer workspace", async t => {
+  const credential = JSON.stringify({
+    version:"1.0", type:"oauth_token", scope:"user:profile user:inference user:developer",
+    organization_uuid:"org-fixture", workspace_id:"wrkspc_01Fixture", expires_at:4102444800,
+    access_token:"sk-ant-oat01-mock-access", refresh_token:"unused-test-refresh"
+  });
+  const path = "console/credentials/studio.json";
+  const {calls, responses, root} = await runSession(t,{
+    offline:true, textMode:true, providerKeys:true,
+    files:{
+      "console/configs/studio.json":JSON.stringify({
+        version:"1.0", authentication:{type:"user_oauth",client_id:"oppi-test"},
+        organization_id:"org-fixture",workspace_id:"wrkspc_01Fixture"
+      }),
+      [path]:credential
+    },
+    input:[
+      "/login account anthropic studio\n/model claude-haiku-4-5\n/login account anthropic studio --force\n/provider validate\n/usage\n/exit\n",
+      (_,root)=>{
+        writeFileSync(join(root,path),credential.replace("mock-access","mock-access-renewed"));
+        return "/login account anthropic studio\n/provider status\n/logout account anthropic studio\n/provider status\n/exit\n";
+      }
+    ]
+  });
+  for (const phase of responses) {
+    assert.match(phase,/Claude Console API billing.*wrkspc_01Fixture/);
+    assert.match(phase,/studio \(saved account\)/);
+  }
+  assert.match(responses[0],/model: claude-haiku-4-5/);
+  assert.match(responses[1],/Removed this connection.*Disconnected.*\/login/is);
+  assert.equal(readFileSync(join(root,path),"utf8"),credential.replace("mock-access","mock-access-renewed"));
+  assert.equal(calls.length,0);
+});
+
+test("Claude browser login will not replace an OPPi-managed profile", async t => {
+  const name = "console/oppi/credentials/studio.json";
+  const existing = JSON.stringify({access_token:"sk-ant-oat01-mock-access", refresh_token:"unused-test-refresh"});
+  const {root, calls} = await runSession(t,{
+    offline:true, textMode:true, providerKeys:true,
+    files:{
+      "console/oppi/configs/studio.json":JSON.stringify({authentication:{type:"user_oauth"}}),
+      [name]:existing
+    },
+    input:"/login account anthropic studio --browser\n/exit\n",
+    expectedError:/Choose a new Claude Console profile name/
+  });
+  assert.equal(readFileSync(join(root,name),"utf8"),existing);
+  assert.equal(calls.length,0);
+});
+
+test("Claude and OpenRouter code entry only accept a response in the private terminal", async t => {
+  for (const id of ["anthropic","openrouter"]) for (const textMode of [true, false]) {
+    const {calls,root}=await runSession(t,{
+      offline:true, textMode, providerKeys:true,
+      input:`/login account ${id} studio --no-browser\n/exit\n`,
+      expectedError:/code entry requires the interactive terminal/
+    });
+    assert.equal(existsSync(join(root,"agent","oppi-accounts.dat")),false);
+    assert.equal(calls.length,0);
+  }
+});
+
+test("native OpenCode and Anthropic keep billing, model IDs and effort separate across providers", async t => {
+  const { calls, responses } = await runSession(t,{
+    textMode:true, providerKeys:true,
+    files:{"agent/models.json":JSON.stringify({providers:{opencode:{baseUrl:"https://invalid.invalid/v1", apiKey:"OPENAI_API_KEY"}}})},
+    preferences:{defaultCodexModel:"gpt-6.2-sol","defaultModel.opencode":"claude-haiku-5-5",fastMode:true},
+    input:["/login opencode-go","/provider validate","/model claude-haiku-5-5","/effort max","/provider status",
+      "/login opencode","/provider validate","/login api openai","/provider validate","/login api anthropic","/provider validate","/logout anthropic",
+      "/login openrouter","/model anthropic/claude-haiku-4.5","/provider status","/exit",""].join("\n")
+  });
+  const result=responses.join("\n");
+  assert.match(result,/provider: opencode-go\s+model: gpt-6-luna/);
+  assert.match(result,/opencode\.ai\/inference\/go\/openai\/v1/);
+  assert.match(result,/OPENCODE_API_KEY \(present\)/);
+  assert.match(result,/reasoningEffort: max/);
+  assert.match(result,/provider: opencode\s+model: claude-haiku-5-5/);
+  assert.match(result,/opencode\.ai\/inference\/anthropic/);
+  assert.match(result,/provider: openai\s+model: gpt-6-luna/);
+  assert.match(result,/OPENAI_API_KEY \(present\)/);
+  assert.match(result,/api\.anthropic\.com/);
+  assert.match(result,/ANTHROPIC_API_KEY \(present\)/);
+  assert.match(result,/Disconnected for this session/);
+  assert.match(result,/provider: openrouter\s+model: anthropic\/claude-haiku-4\.5/);
+  assert.doesNotMatch(result,/invalid\.invalid|gpt-6\.2-sol|reasoningEffort: persistent/);
+  assert.equal(calls.length,0);
+});
+
+test("saved OpenCode Go profile restores its own model and an explicit provider wins", async t => {
+  const preferences={startupProvider:{id:"opencode-go"},"defaultModel.opencode-go":"deepseek-v4-pro"};
+  for (const [args,expected] of [[[],/provider: opencode-go\s+model: deepseek-v4-pro/],
+      [["--provider","opencode"],/provider: opencode\s+model: gpt-6-luna/]]) {
+    const {calls, responses} = await runSession(t,{
+      input:"/provider status\n/exit\n", codex:true, providerKeys:true, autoModel:true, textMode:true, preferences,args
+    });
+    assert.match(responses.join("\n"),expected);
+    assert.equal(calls.length,0);
+  }
+});
+
+test("Gemini API login switches provider, catalog and effort without making a model request", async t => {
+  const {calls, responses} = await runSession(t,{
+    input:"/login api gemini\n/provider validate\n/model gemini-4-neon\n/effort xhigh\n/login api gemini\n/provider status\n/exit\n",
+    preferences:{defaultCodexModel:"gpt-6.2-sol", defaultGeminiModel:"gemini-4-hydrogen"},
+    gemini:true, textMode:true
+  });
+  assert.equal(calls.length,0);
+  const out = responses.join("\n");
+  assert.match(out,/provider: google/);
+  assert.match(out,/model: gemini-4-hydrogen/);
+  assert.match(out,/model: gemini-4-neon/);
+  assert.match(out,/GEMINI_API_KEY \(present\)/);
+  assert.match(out,/generativelanguage\.googleapis\.com/);
+});
+
+test("saved Gemini account wins over an existing login until a provider is explicitly selected", async t => {
+  const preferences={startupProvider:{id:"google",apiKeyEnv:"GEMINI_API_KEY"}, defaultGeminiModel:"gemini-4-hydrogen"};
+  for (const [args,expected] of [[[],/provider: google/],[["--provider","openai-codex"],/provider: openai-codex/]]) {
+    const {calls, responses} = await runSession(t,{
+      input:"/provider status\n/exit\n", codex:true, gemini:true, autoModel:true, textMode:true, preferences,args
+    });
+    assert.match(responses.join("\n"),expected);
+    assert.equal(calls.length,0);
+  }
+});
+
+test("offline startup restores discovered models only for their own saved connection",async t=>{
+  const authSource={"key-profile":"lab"};
+  for(const [id,saved,expected,args=[]] of [
+    ["ollama","atelier/coder:7b","atelier/coder:7b"],
+    ["ollama","atelier/coder:7b","override:1b",["--model","override:1b"]],
+    ["ollama","https://untrusted.invalid/model","gpt-oss:20b"],
+    ["anthropic","claude-haiku-4-5","claude-haiku-4-5"],
+    ["anthropic-foundry","claude-mythos-5","claude-haiku-5-5"],
+  ]){
+    const preferences={startupProvider:{id,authSource},[`defaultModel.${id}.saved-key:lab`]:saved,
+      [`defaultModel.${id}`]:"wrong-account",[`defaultModel.${id}.saved-key:home`]:"wrong-profile"};
+    const {calls,responses}=await runSession(t,{input:"/provider status\n/exit\n",codex:true,
+      autoModel:true,textMode:true,offline:true,preferences,args});
+    assert.equal(calls.length,0);
+    assert.ok(responses.join("\n").split(/\r?\n/).some(line=>line.trim()===`model: ${expected}`), responses.join("\n"));
+  }
+});
+
+test("a broken saved selector cannot fall through to an existing subscription or environment key",async t=>{
+  for(const startupProvider of [{authSource:"saved-key"},null,{id:"anthropic",apiKeyEnv:42},
+    {id:"anthropic",authSource:{"key-profile":"../bad"}},
+    {id:"google",authSource:{"cloud-profile":"--force"}},
+    {id:"openai",authSource:{account:"sk-proj-000000000000000000"}},
+    {id:"xai",authSource:{"key-profile":"dev",account:"work"}},
+    {id:"google",authSource:{account:"dev"},apiKeyEnv:"GEMINI_API_KEY"},
+    {id:"openai-codex",apiKeyEnv:"OPENAI_API_KEY"}]){
+    const {calls}=await runSession(t,{input:"/provider status\n/exit\n",codex:true,autoModel:true,
+      providerKeys:true,gemini:true,preferences:{startupProvider},expectedError:/Invalid saved connection/});
+    assert.equal(calls.length,0);
+  }
+  for(const authSource of ["saved-key",{"key-profile":"work"}]){
+    const {calls,responses}=await runSession(t,{input:"/provider validate\n/exit\n",codex:true,autoModel:true,textMode:true,
+      providerKeys:true,preferences:{startupProvider:{id:"anthropic",authSource}}});
+    assert.equal(calls.length,0);
+    assert.match(responses.join(" "),/validation: blocked/);
+  }
+});
 
 test("MCP file trust stays local to the thread and cursor commands reach a modern server",async t=>{
   const script=String.raw`const rl=require("node:readline").createInterface({input:process.stdin});
@@ -681,6 +867,23 @@ function tool(name, args, id = 1) {
   return [{ tool_calls: [{ index: 0, id: "call_" + id, type: "function",
     function: { name: "oppi__" + name, arguments: JSON.stringify(args) } }] }];
 }
+test("a full-access shell tool runs without inherited provider keys and the model stays authenticated", async t => {
+  const sensitive = ["OPPI_SESSION_TEST_API_KEY","OPPI_HINDSIGHT_API_KEY","ANTHROPIC_API_KEY","OPENCODE_API_KEY","OPENAI_API_KEY","GEMINI_API_KEY","OPPI_SERVER_AUTH_TOKEN"];
+  const script=`const names=${JSON.stringify(sensitive)};
+    console.log(names.some(name => Boolean(process.env[name])) ? "credential-present" : process.env.PATH ? "clean-shell" : "missing-path");`;
+  const { calls, routes, kinds } = await runSession(t,{
+    providerKeys:true, gemini:true, files:{"check-env.cjs":script},
+    input:"/permissions full-access\nRun the fixture\n/approve\n/exit\n",
+    reply: calls=>calls.length===1 ? tool("shell_exec",{command:"node check-env.cjs"}) : [{content:"done"}]
+  });
+  assert.equal(calls.length,2,JSON.stringify(kinds.map(kind=>kind.type)));
+  assert.equal(routes.length,2);
+  assert.ok(routes.every(request=>request.auth));
+  const result=calls[1].messages.find(m=>m.role==="tool")?.content;
+  assert.match(result,/clean-shell/);
+  assert.doesNotMatch(result,/credential-present|test-only|fixture-api/);
+});
+
 test("planning exposes only project reads and survives a restart and revision until explicit approval", async t => {
   const {calls, kinds, root, responses} = await runSession(t,{
     files:{"sample.txt":"before\r\n"},
@@ -1143,7 +1346,79 @@ test("an unavailable account catalog falls back to a supported subscription mode
   });
   assert.equal(calls[0].model, "gpt-6.2-sol");
   assert.ok(menus[0].items.some(item => item.id === "gpt-6-luna"));
-  assert.ok(menus[0].items.every(item => !item.id.startsWith("gpt-5")));
+  assert.ok(menus[0].items.some(item => item.id === "gpt-5.6-sol"));
+  assert.ok(menus[0].items.every(item => item.id !== "gpt-5.3-codex"));
+});
+
+test("one-shot native workers keep the selected local model unless explicitly overridden",async t=>{
+  for(const [args,workerModel,expected] of [
+    [[], "", "atelier/coder:7b"],
+    [[], "atelier/tiny", "atelier/tiny"],
+    [["--model","atelier/manual"],"atelier/tiny","atelier/manual"],
+  ]){
+    const preferences={startupProvider:{id:"ollama"},"defaultModel.ollama":"atelier/coder:7b"};
+    const {calls, routes}=await runSession(t,{autoModel:true,ollama:true,offline:true,preferences,args,workerModel});
+    assert.deepEqual(calls.map(c=>c.model),[expected]);
+    assert.deepEqual(routes,[{auth:true}]);
+  }
+});
+
+test("startup keeps a saved model after discovery fails, with explicit worker overrides first",async t=>{
+  for(const [args,workerModel,expected] of [
+    [[], "", "gpt-6-luna"],
+    [[], "gpt-6.3-astra","gpt-6.3-astra"],
+    [["--model","gpt-6.2-sol"],"gpt-6-luna","gpt-6.2-sol"],
+  ]){
+    const {calls}=await runSession(t,{
+      codex:true,autoModel:true,catalog:()=>({status:503}),preferences:{defaultCodexModel:"gpt-6-luna"},
+      args,workerModel,reply:()=>[{type:"response.output_text.delta",delta:"Done."}],
+    });
+    assert.equal(calls[0].model,expected);
+  }
+});
+
+test("PI_OFFLINE defers account discovery until an explicit refresh", async t => {
+  let lookups = 0, usage = 0;
+  const {menus, calls} = await runSession(t,{
+    codex:true, autoModel:true, offline:true,
+    catalog:()=>{ lookups++; return {models:[{slug:"manual-only",visibility:"list"}]}; },
+    usage:()=>{ usage++; return {plan_type:"business"}; },
+    input:"/models\n/model refresh\n/models\n/usage\n/exit\n",
+  });
+  assert.equal(lookups,1);
+  assert.equal(usage,1);
+  assert.ok(menus[0].items.some(m=>m.id==="gpt-6.2-sol"));
+  assert.deepEqual(menus[1].items.map(m=>m.id),["manual-only"]);
+  assert.equal(calls.length,0);
+});
+
+test("refresh checks the active account, keeps the explicit model and survives a rejected request", async t => {
+  const replies = [
+    {models:[{slug:"gpt-original",visibility:"list"}]},
+    {models:[
+      {slug:"gpt-recent",visibility:"list",display_name:"Test mock-access"},
+      {slug:"gpt-hidden",visibility:"hide"},
+      {slug:"mock-access",visibility:"list"},
+      {slug:"unused-test-refresh",visibility:"list"},
+    ]},
+    {status:403,error:{message:"mock-access"}},
+  ];
+  const {menus, responses, calls} = await runSession(t,{
+    codex:true,autoModel:true,catalog:()=>replies.shift(),
+    args:["--model","gpt-original","--effort","low"],
+    input:["/models","/model refresh","/models","/model refresh","/models","Keep going","/exit",""].join("\n"),
+    reply:()=>[{type:"response.output_text.delta",delta:"Done."}],
+  });
+  assert.equal(replies.length,0);
+  assert.ok(menus[0].items.some(m=>m.id==="gpt-original"));
+  assert.deepEqual(menus[1].items.map(m=>m.id),["gpt-recent"]);
+  assert.deepEqual(menus[1].items,menus[2].items);
+  const notices = responses.map(r=>r.shell).filter(Boolean).join(" ");
+  assert.match(notices,/Refreshed 1 model.*no longer listed/);
+  assert.match(notices,/HTTP 403.*Kept the previous list/);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].model,"gpt-original");
+  assert.equal(calls[0].reasoning.effort,"low");
 });
 
 
@@ -1181,6 +1456,32 @@ const astraOptions = {
   reply: () => [{type:"response.output_text.delta",delta:"Done."}]
 };
 
+test("reselecting Codex preserves explicit effort and a disabled paid speed tier", async t => {
+  const {calls} = await runSession(t,{
+    ...astraOptions,
+    args:["--model","gpt-6.3-astra","--no-fast","--effort","medium"],
+    preferences:{reasoningEffort:"persistent",fastMode:true},
+    input:"/login subscription codex\nCheck\n/exit\n"
+  });
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].model,"gpt-6.3-astra");
+  assert.equal(calls[0].reasoning.effort,"medium");
+  assert.equal(calls[0].service_tier,undefined);
+});
+
+test("Copilot refuses conflicting legacy hosts before selection or renewal", async t => {
+  const credential = {type:"oauth", access:"mock-access", refresh:"unused-test-refresh",
+    expires:Date.now()+3600000, enterpriseUrl:"one.ghe.com", enterpriseDomain:"two.ghe.com"};
+  for (const command of ["/login github-copilot", "/login subscription copilot --force"]) {
+    const {calls, routes} = await runSession(t,{
+      offline:true, input:command+"\n/exit\n",
+      files:{"agent/auth.json":JSON.stringify({"github-copilot":credential})},
+      expectedError:/conflicting hosts/,
+    });
+    assert.equal(calls.length+routes.length,0);
+  }
+});
+
 test("GitHub Copilot sign-in resets the previous account's model and keeps a Copilot selection on re-entry", async t => {
   const {calls, menus, responses} = await runSession(t, {
     ...astraOptions, copilot:true,
@@ -1198,10 +1499,11 @@ test("GitHub Copilot discovers selectable account models and keeps each provider
   const options = {
     copilot:true, autoModel:true,
     catalog:[
+      {id:"mock-access-copilot"}, {id:"test-mock-access-copilot"},
       {id:"disabled",policy:{state:"disabled"}}, {id:"hidden",model_picker_enabled:false},
       {id:"text-only",capabilities:{supports:{tool_calls:false}}},
       {id:"image",capabilities:{type:"embeddings"}}, {id:"bad\nname"}, {id:"unsupported",supported_endpoints:["/v1/messages"]},
-      {id:"gpt-6.2-sol",name:"Sol",supported_endpoints:["/responses"],capabilities:{limits:{max_context_window_tokens:500000}}},
+      {id:"gpt-6.2-sol",name:"Sol · mock-access-copilot",supported_endpoints:["/responses"],capabilities:{limits:{max_context_window_tokens:500000}}},
       {id:"gpt-6.2-sol"}, {id:"gpt-6.3-astra",name:"Astra",supported_endpoints:["/responses"]},
     ],
     input:"/models\nHello\n/exit\n",
@@ -1256,7 +1558,7 @@ test("GitHub Copilot GPT requests use Responses and keep the provider on tool co
     }] : [{type:"response.output_text.delta",delta:"Done."}]
   });
   assert.deepEqual(routes, ["user","agent"].map(source=>({
-    path:"/v1/responses", auth:true, source, intent:"conversation-edits", integration:"vscode-chat", account:undefined
+    path:"/v1/responses", auth:true, source, intent:"conversation-edits", integration:"oppi", account:undefined
   })));
   assert.equal(calls[0].model, "gpt-5.3-codex");
   assert.equal(calls[0].service_tier, undefined);
@@ -1308,6 +1610,38 @@ test("GitHub Copilot auth and plan errors point to the right account", async t =
   }
 });
 
+test("Copilot Claude uses Messages with OPPi permissions, native tool replay and plan credits", async t => {
+  const {calls,routes,responses} = await runSession(t,{
+    copilot:true, autoModel:true, textMode:true, files:{"note.txt":"receipt-verified"},
+    catalog:[{id:"claude-sonnet-4.6",supported_endpoints:["/v1/messages"],model_picker_enabled:true}],
+    input:"Read note.txt\n/exit\n",
+    reply: calls => {
+      const reading = calls.length===1;
+      const content_block = reading ? {type:"tool_use",name:"oppi__read_file",id:"tool1",input:{}}
+        : {type:"text",text:""};
+      const delta = reading ? {type:"input_json_delta",partial_json:JSON.stringify({path:"note.txt"})}
+        : {type:"text_delta",text:"Read complete."};
+      return [
+        {type:"message_start",message:{content:[],usage:{input_tokens:100}}},
+        {type:"content_block_start",index:0,content_block},
+        {type:"content_block_delta",index:0,delta},
+        {type:"content_block_stop",index:0},
+        {type:"message_delta",delta:{stop_reason:reading?"tool_use":"end_turn"},usage:{output_tokens:12}},
+        {type:"message_stop",copilot_usage:{total_nano_aiu:1250000000}},
+      ];
+    },
+  });
+  assert.equal(calls.length,2);
+  assert.deepEqual(routes.map(r=>r.source),["user","agent"]);
+  assert.ok(routes.every(r=>r.auth && r.path==="/v1/messages" && r.integration==="oppi"));
+  assert.ok(calls[0].tools.some(t=>t.name==="oppi__read_file"));
+  const result = calls[1].messages.at(-1).content[0];
+  assert.equal(result.type,"tool_result");
+  assert.equal(result.tool_use_id,"tool1");
+  assert.match(result.content,/receipt-verified/);
+  assert.match(responses[0],/224 tokens · ↑200 ↓24 · 2\.50 AI credits/);
+});
+
 test("GitHub Copilot chat models still use chat completions", async t => {
   const {calls,routes,kinds} = await runSession(t, {
     copilot:true, autoModel:true, args:["--model","gemini-3.1-pro-preview"], input:"hello\n/exit\n"
@@ -1335,6 +1669,18 @@ test("Fast rates follow the current model without changing speed or sending a pr
   assert.equal(rows[0].model, "gpt-6.3-astra");
   assert.match(rows[0].usage.source, /^https:\/\/learn\.chatgpt\.com\/docs\/pricing/);
   assert.equal(JSON.parse(readFileSync(join(root,"agent/settings.json"),"utf8")).oppi.fastMode,undefined);
+  assert.equal(calls.length, 0);
+});
+
+test("usage keeps credentials and arbitrary response text out of the transcript", async t => {
+  const { calls, responses } = await runSession(t, {
+    ...astraOptions,
+    usage: () => ({ status: 403, message: "mock-access unused-test-refresh leak-marker" }),
+    input: "/usage\n/exit\n",
+    textMode: true
+  });
+  assert.match(responses.join(" "), /HTTP 403/);
+  assert.doesNotMatch(responses.join(" "), /leak-marker/);
   assert.equal(calls.length, 0);
 });
 

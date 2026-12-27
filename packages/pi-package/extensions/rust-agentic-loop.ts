@@ -127,7 +127,7 @@ function runtimeLoopMode(cwd: string): RuntimeLoopMode {
 
 function redactText(value: string): string {
   return value
-    .replace(/(?:sk-[a-zA-Z0-9_-]{12,}|[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,})/g, "[redacted-secret]")
+    .replace(/(?:(?:sk-|oc_sk_|gsk_|xai-|hf_|nvapi-|LLM_|fw_|fpk_|kilo_(?:pat|bot)_|github_pat_|gh[pousr]_|glpat-|ksk_|cfut_|\bwk-[\w-]+\.ws-|\bws-|\bttp-|\btp-|AKIA|ASIA|AIza|ya29\.|AQ\.)[a-zA-Z0-9_-]{12,}|[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,}\.[a-zA-Z0-9_-]{20,})/g, "[redacted-secret]")
     .replace(/(token|secret|password|api[_-]?key|authorization)(["'`\s:=]+)([^\s"'`,}]+)/gi, "$1$2[redacted]");
 }
 

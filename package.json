@@ -1,6 +1,6 @@
 {
   "name": "oppi-monorepo",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "OPPi monorepo: opinionated Pi-powered coding agent.",
@@ -21,7 +21,7 @@
     "check": "pnpm -r --if-present check",
     "build": "pnpm -r --if-present build",
     "test": "pnpm -r --if-present test",
-    "test:native-session": "node --test scripts/native-session.test.mjs",
+    "test:native-session": "node --test scripts/native-session.test.mjs scripts/subscription-bridge.test.mjs",
     "test:hindsight": "node --test scripts/hindsight.test.mjs",
     "test:hoppi": "node --test scripts/hoppi-map.test.mjs",
     "package:windows": "pwsh -NoLogo -NoProfile -File scripts/package-windows.ps1",

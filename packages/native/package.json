@@ -1,6 +1,6 @@
 {
   "name": "@oppiai/native",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "description": "OPPi terminal launcher with bundled oppi-shell and oppi-server binaries.",
   "license": "MIT",

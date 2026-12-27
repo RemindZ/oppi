@@ -10,12 +10,14 @@
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, LocalFree};
+use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidA;
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, LOGON32_LOGON_BATCH,
-    LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LUA_TOKEN, LogonUserW, SID_AND_ATTRIBUTES,
-    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_PRIVILEGES, TOKEN_ADJUST_SESSIONID,
-    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+    CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, GetTokenInformation,
+    LOGON32_LOGON_BATCH, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LUA_TOKEN,
+    LogonUserW, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+    TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, TokenLogonSid,
     WRITE_RESTRICTED, WinLowLabelSid,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -32,6 +34,7 @@ pub struct WindowsRestrictedTokenStatus {
 #[derive(Debug)]
 pub struct WindowsRestrictedToken {
     handle: HANDLE,
+    pub(super) desktop_logon: String,
 }
 
 impl WindowsRestrictedToken {
@@ -115,6 +118,48 @@ pub unsafe fn create_restricted_low_integrity_primary_token_from(
 ) -> Result<WindowsRestrictedToken, String> {
     let mut restricted: HANDLE = null_mut();
     let flags = DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED;
+    // An empty restricting list under WRITE_RESTRICTED prevents User32 initialization.
+    // The aligned buffer owns this logon SID through CreateRestrictedToken.
+    let mut bytes = 0;
+    unsafe {
+        GetTokenInformation(base_token, TokenLogonSid, null_mut(), 0, &mut bytes);
+    }
+    if (bytes as usize) < std::mem::size_of::<TOKEN_GROUPS>() {
+        return Err(format_last_error("GetTokenInformation(TokenLogonSid)"));
+    }
+    let mut data = vec![0usize; (bytes as usize).div_ceil(std::mem::size_of::<usize>())];
+    if unsafe {
+        GetTokenInformation(
+            base_token,
+            TokenLogonSid,
+            data.as_mut_ptr().cast(),
+            bytes,
+            &mut bytes,
+        )
+    } == 0
+    {
+        return Err(format_last_error("GetTokenInformation(TokenLogonSid)"));
+    }
+    let group = unsafe { &*data.as_ptr().cast::<TOKEN_GROUPS>() };
+    if group.GroupCount != 1 || group.Groups[0].Sid.is_null() {
+        return Err("Missing Windows logon SID for the private desktop".to_string());
+    }
+    let logon = SID_AND_ATTRIBUTES {
+        Sid: group.Groups[0].Sid,
+        Attributes: 0,
+    };
+    let mut raw = null_mut();
+    if unsafe { ConvertSidToStringSidA(logon.Sid, &mut raw) } == 0 {
+        return Err(format_last_error("ConvertSidToStringSidA"));
+    }
+    let desktop_logon = unsafe {
+        std::ffi::CStr::from_ptr(raw.cast())
+            .to_string_lossy()
+            .into_owned()
+    };
+    unsafe {
+        LocalFree(raw.cast());
+    }
     let created = unsafe {
         CreateRestrictedToken(
             base_token,
@@ -123,8 +168,8 @@ pub unsafe fn create_restricted_low_integrity_primary_token_from(
             std::ptr::null(),
             0,
             std::ptr::null(),
-            0,
-            std::ptr::null(),
+            1,
+            &logon,
             &mut restricted,
         )
     };
@@ -132,7 +177,10 @@ pub unsafe fn create_restricted_low_integrity_primary_token_from(
         return Err(format_last_error("CreateRestrictedToken"));
     }
 
-    let token = WindowsRestrictedToken { handle: restricted };
+    let token = WindowsRestrictedToken {
+        handle: restricted,
+        desktop_logon,
+    };
     unsafe { set_low_integrity(token.handle) }?;
     Ok(token)
 }

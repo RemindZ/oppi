@@ -44,7 +44,7 @@ function runRpc(child, baseUrl, input, reject) {
           assert.equal(event.data.model.baseUrl, baseUrl);
           if (event.data.isStreaming || event.data.isCompacting) return send({ type: "get_state" });
         } else if (event.command !== "prompt" || awaitingTurn) return;
-      } else if (event.type === "agent_end" && awaitingTurn) {
+      } else if (event.type === "agent_settled" && awaitingTurn) {
         return send({ type: "get_state" });
       } else {
         return;
@@ -62,7 +62,7 @@ function runRpc(child, baseUrl, input, reject) {
   send(prompts ? { type: "get_state" } : queue.shift());
 }
 
-async function runPi(t, args, input, providers, settings, extra = {}) {
+async function runPi(t, args, input, providers, settings, extra = {}, login = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "oppi-pi-"));
   const home = join(cwd, ".oppi");
   const agent = join(home, "agent");
@@ -71,6 +71,7 @@ async function runPi(t, args, input, providers, settings, extra = {}) {
   const marker = join(home, "legacy-invoked");
   writeFileSync(legacy, 'import {writeFileSync} from "node:fs"; writeFileSync(' + JSON.stringify(marker) + ', "unexpected legacy startup");');
   const calls = [];
+  const requests = [];
   const server = createServer((req, res) => {
     // Pi tries a WebSocket upgrade before falling back to compressed SSE.
     if (req.method !== "POST") return res.writeHead(404).end();
@@ -78,9 +79,28 @@ async function runPi(t, args, input, providers, settings, extra = {}) {
     req.on("data", chunk => chunks.push(chunk));
     req.on("end", () => {
       const body = Buffer.concat(chunks);
+      requests.push({
+        path: req.url, session: req.headers["x-opencode-session"],
+        accountHeader: req.headers.authorization === "Bearer sk-ant-oat-fixture-local",
+        apiHeader: req.headers["x-api-key"] === "fixture-local",
+        consoleBearer: req.headers.authorization === "Bearer test-only",
+        consoleKey: req.headers["x-api-key"] === "test-only",
+      });
       calls.push(JSON.parse(req.headers["content-encoding"] === "zstd" ? zstdDecompressSync(body) : body));
       // Release the test server socket before closing Pi's RPC input on Windows.
       res.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
+      if (req.url.split("?")[0].endsWith("/messages")) {
+        const events = [
+          { type:"message_start", message:{ id:"msg_local", role:"assistant", type:"message", model:calls.at(-1).model,
+            content:[], usage:{ input_tokens:100, output_tokens:0 } } },
+          { type:"content_block_start", index:0, content_block:{ type:"text", text:"" } },
+          { type:"content_block_delta", index:0, delta:{ type:"text_delta", text:"Local Claude reply" } },
+          { type:"content_block_stop", index:0 },
+          { type:"message_delta", delta:{stop_reason:"end_turn"}, usage:{ output_tokens:10 } },
+          { type:"message_stop" }
+        ];
+        return res.end(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""));
+      }
       if (req.url.endsWith("/responses")) return res.end(codexReply());
       res.end('data: {"choices":[{"index":0,"delta":{"content":"Local test reply"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
     });
@@ -97,6 +117,7 @@ async function runPi(t, args, input, providers, settings, extra = {}) {
     writeFileSync(join(agent, "auth.json"), JSON.stringify({
       "openai-codex": { type: "oauth", access: key, refresh: "fixture", expires: 4_102_444_800_000, accountId: "local-test" },
       "github-copilot": { type: "api_key", key:"test-only" },
+      ...login,
     }));
   }
   if (settings) writeFileSync(join(agent, "settings.json"), JSON.stringify(settings));
@@ -118,7 +139,7 @@ async function runPi(t, args, input, providers, settings, extra = {}) {
     if (input) runRpc(child, baseUrl, input, reject);
     else child.stdin.end();
   });
-  return { stdout, calls, cwd, agent, legacyUsed: existsSync(marker) };
+  return { stdout, calls, requests, cwd, agent, legacyUsed: existsSync(marker) };
 }
 
 async function rpcModels(t, providers) {
@@ -255,6 +276,90 @@ test("Pi and native Hindsight share consent, notes and the project bank", {
     assert.ok(!existsSync(join(cwd, "forbidden")), "Pi touched the conversation store");
   } finally {
     await session.close();
+  }
+});
+
+test("Pi exits cleanly on RPC EOF immediately after consecutive streamed replies", async t => {
+  const { calls, stdout } = await runPi(t, ["--mode", "rpc"], ["First sample", "Second sample", "Third sample"]);
+  assert.equal(calls.length, 3);
+  assert.equal(stdout.trim().split("\n").filter(line => JSON.parse(line).type === "agent_settled").length, 3);
+});
+
+test("automatic Pi saving keeps only completed turns between capture on and off", {
+  skip: !process.env.OPPI_HINDSIGHT_TEST_URL, timeout: 45000,
+}, async t => {
+  const url = process.env.OPPI_HINDSIGHT_TEST_URL;
+  const { cwd, calls } = await runPi(t, ["--mode", "rpc"], [
+    "/memory connect",
+    "An old idea about crimson labels should not be included in new automatic notes.",
+    "/memory capture on",
+    "Save the decision that customer invoice totals use plum borders and a narrow space before EUR.",
+    "/memory capture off",
+    "A later discussion about orange boxes should be kept outside the project notes.",
+  ], undefined, undefined, { OPPI_HINDSIGHT_URL:url, OPPI_HINDSIGHT_MODE:"chunks" });
+  assert.equal(calls.length, 3);
+  const { HindsightSession } = await import("../packages/pi-package/extensions/lib/hindsight.mjs");
+  const session = new HindsightSession(cwd, { ...process.env, OPPI_NATIVE_SERVER_BIN:"", OPPI_SERVER_BIN:memoryServer,
+    OPPI_HINDSIGHT_URL:url, OPPI_HINDSIGHT_MODE:"chunks" });
+  try {
+    const {items} = await session.run("list");
+    assert.equal(items.length,1);
+    assert.match(items[0].content,/plum borders/);
+    assert.match(items[0].content,/Local test reply/);
+    assert.doesNotMatch(items[0].content,/crimson|orange/);
+  } finally {
+    await session.close();
+  }
+});
+
+test("Pi keeps Anthropic account sign-in and API key billing separate through local Messages", async t => {
+  for (const account of [true,false]) {
+    const auth = account ? {type:"oauth", access:"sk-ant-oat-fixture-local", refresh:"unused", expires:4_102_444_800_000}
+      : {type:"api_key", key:"fixture-local"};
+    const { stdout, calls, requests } = await runPi(t, ["--mode","rpc","--provider","anthropic","--model","claude-haiku-4-5"],
+      ["Reply locally."], baseUrl => ({ anthropic:{baseUrl} }), {defaultProvider:"openai-codex",defaultModel:"gpt-6.2-sol"},
+      { ANTHROPIC_API_KEY:"", ANTHROPIC_AUTH_TOKEN:"", ANTHROPIC_OAUTH_TOKEN:"" }, {anthropic:auth});
+    assert.equal(calls.length, 1, JSON.stringify(requests));
+    assert.equal(calls[0].model, "claude-haiku-4-5");
+    assert.match(requests[0].path, /\/messages/);
+    assert.equal(requests[0].accountHeader, account);
+    assert.equal(requests[0].apiHeader, !account);
+    assert.match(stdout, /Local Claude reply/);
+    assert.equal(stdout.includes("Claude · extra usage"), account);
+    assert.doesNotMatch(stdout, /fixture-local/);
+  }
+});
+
+for (const provider of ["opencode", "opencode-go"]) {
+  test(`Pi keeps ${provider} on the selected account for Responses and Messages`, async t => {
+    for (const model of ["gpt-6-luna", "claude-haiku-5-5"]) {
+      const claude = model.startsWith("claude-");
+      const { calls, stdout, requests } = await runPi(t, ["--mode", "rpc", "--provider", provider, "--model", model],
+        ["First local prompt.", "Second local prompt."], baseUrl => ({ [provider]: { baseUrl, apiKey: "test-only" } }),
+        { defaultProvider: "openai-codex", defaultModel: "gpt-6.2-sol" }, { OPENCODE_API_KEY: "", ANTHROPIC_API_KEY: "" });
+      assert.equal(calls.length, 2);
+      assert.ok(calls.every(call => call.model === model));
+      assert.ok(requests.every(r => r.consoleKey === claude && r.consoleBearer === !claude));
+      assert.ok(requests[0].session);
+      assert.equal(requests[0].session, requests[1].session);
+      assert.equal(stdout.includes("OpenCode Go plan"), provider === "opencode-go");
+      assert.match(stdout, claude ? /Local Claude reply/ : /Local test reply/);
+      assert.doesNotMatch(stdout, /test-only|Claude · extra usage/);
+    }
+  });
+}
+
+test("Pi keeps Gemini API and the Ultra subscription separate from the saved Codex account", async t => {
+  for (const [provider, api] of [["google","google-generative-ai"], ["google-ai-ultra","google-interactions"]]) {
+    const { stdout, calls } = await runPi(t, ["--mode","rpc","--provider",provider,"--model","gemini-helium"],
+      '{"type":"get_state"}\n', {}, {defaultProvider:"openai-codex",defaultModel:"gpt-6.2-sol"},
+      { GEMINI_API_KEY:"fixture-google-key", GOOGLE_API_KEY:"" });
+    const model = stdout.trim().split("\n").map(line=>JSON.parse(line)).find(row=>row.command==="get_state").data.model;
+    assert.equal(model.provider,provider);
+    assert.equal(model.id,"gemini-helium");
+    assert.equal(model.api,api);
+    assert.doesNotMatch(stdout, /fixture-google-key/);
+    assert.equal(calls.length,0);
   }
 });
 

@@ -4112,9 +4112,9 @@ fn builtin_theme_colors(name: &str) -> (Value, Option<Value>) {
             colors.insert("dim".to_string(), json!("#7c8c96"));
             colors.insert("text".to_string(), json!("#16252f"));
             colors.insert("selectedBg".to_string(), json!("#d7f4f8"));
-            colors.insert("userMessageBg".to_string(), json!("#f8fbf8"));
+            colors.insert("userMessageBg".to_string(), json!("#efe7ff"));
             colors.insert("customMessageBg".to_string(), json!("#def3f4"));
-            colors.insert("toolPendingBg".to_string(), json!("#e7f1ef"));
+            colors.insert("toolPendingBg".to_string(), json!("#e9edfb"));
             colors.insert("toolSuccessBg".to_string(), json!("#edf8ef"));
             colors.insert("toolErrorBg".to_string(), json!("#fff0f0"));
             colors.insert("mdLink".to_string(), json!("#3267c9"));
@@ -4143,9 +4143,9 @@ fn builtin_theme_colors(name: &str) -> (Value, Option<Value>) {
             colors.insert("muted".to_string(), json!("#526c78"));
             colors.insert("dim".to_string(), json!("#7c8c96"));
             colors.insert("selectedBg".to_string(), json!("#d7f4f8"));
-            colors.insert("userMessageBg".to_string(), json!("#f1f7f6"));
+            colors.insert("userMessageBg".to_string(), json!("#efe7ff"));
             colors.insert("customMessageBg".to_string(), json!("#e7f1ef"));
-            colors.insert("toolPendingBg".to_string(), json!("#e7f1ef"));
+            colors.insert("toolPendingBg".to_string(), json!("#e9edfb"));
             colors.insert("toolSuccessBg".to_string(), json!("#edf8ef"));
             colors.insert("toolErrorBg".to_string(), json!("#fff0f0"));
             colors.insert("mdLink".to_string(), json!("#3267c9"));
@@ -4177,9 +4177,9 @@ fn builtin_theme_colors(name: &str) -> (Value, Option<Value>) {
             colors.insert("dim".to_string(), json!("#66717d"));
             colors.insert("text".to_string(), json!(""));
             colors.insert("selectedBg".to_string(), json!("#15323a"));
-            colors.insert("userMessageBg".to_string(), json!("#17242c"));
+            colors.insert("userMessageBg".to_string(), json!("#2a2041"));
             colors.insert("customMessageBg".to_string(), json!("#182832"));
-            colors.insert("toolPendingBg".to_string(), json!("#13242b"));
+            colors.insert("toolPendingBg".to_string(), json!("#1b2236"));
             colors.insert("toolSuccessBg".to_string(), json!("#172a22"));
             colors.insert("toolErrorBg".to_string(), json!("#321b24"));
             colors.insert("mdLink".to_string(), json!("#7aa2f7"));
@@ -4208,9 +4208,9 @@ fn builtin_theme_colors(name: &str) -> (Value, Option<Value>) {
             colors.insert("muted".to_string(), json!("#9aa7b2"));
             colors.insert("dim".to_string(), json!("#66717d"));
             colors.insert("selectedBg".to_string(), json!("#15323a"));
-            colors.insert("userMessageBg".to_string(), json!("#17242c"));
+            colors.insert("userMessageBg".to_string(), json!("#2a2041"));
             colors.insert("customMessageBg".to_string(), json!("#182832"));
-            colors.insert("toolPendingBg".to_string(), json!("#13242b"));
+            colors.insert("toolPendingBg".to_string(), json!("#1b2236"));
             colors.insert("toolSuccessBg".to_string(), json!("#172a22"));
             colors.insert("toolErrorBg".to_string(), json!("#321b24"));
             colors.insert("mdLink".to_string(), json!("#7aa2f7"));

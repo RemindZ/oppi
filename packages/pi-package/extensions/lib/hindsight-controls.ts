@@ -1,4 +1,5 @@
 import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { readPermissionConfig } from "../permissions";
 import { HindsightSession, connectionId, endpointLabel, manageHindsight, memoryBackend } from "./hindsight.mjs";
 
@@ -11,9 +12,9 @@ type Preferences = {
 };
 
 const unsupported = "Use OPPI_MEMORY_BACKEND=hindsight or open the native app for embedded memory.";
-const help = "Use /memory setup, start, model [provider] [id], extraction [facts|chunks], update, rollback, connect, disconnect, on, off, remember [#tag] <note>, recall <query>, list, map, dashboard, pin, unpin, edit, forget or capture on/off.";
+const help = "Use /memory setup, check, start, model [provider] [id], extraction [facts|chunks], update, rollback, connect, disconnect, on, off, remember [#tag] <note>, recall <query>, list, map, dashboard, pin, unpin, edit, forget or capture on/off.";
 const privacy = "When related recall is on, new prompts are queried against this service. Matching notes can reach your model. Saving turn notes is optional.";
-export const commands = ["setup", "start", "model", "model chatgpt", "model openai", "model anthropic", "model gemini", "model copilot", "model ollama", "model off", "extraction", "extraction facts", "extraction chunks", "update", "rollback", "status", "connect", "disconnect", "on", "off", "remember ", "recall ", "list", "map", "dashboard", "pin ", "unpin ", "edit ", "forget ", "capture on", "capture off", "help"];
+export const commands = ["setup", "check", "start", "model", "model chatgpt", "model openai", "model anthropic", "model gemini", "model copilot", "model ollama", "model off", "extraction", "extraction facts", "extraction chunks", "update", "rollback", "status", "connect", "disconnect", "on", "off", "remember ", "recall ", "list", "map", "dashboard", "pin ", "unpin ", "edit ", "forget ", "capture on", "capture off", "help"];
 
 export function connected(config: Preferences): boolean {
   return memoryBackend() === "hindsight" && config.hindsightConnection === connectionId();
@@ -26,6 +27,40 @@ function split(text: string): [string, string] {
 
 function safe(text: string): string {
   return text.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ");
+}
+function reviewSetup(ctx: ExtensionCommandContext, summary: string): Promise<boolean> {
+  return ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
+    let offset = 0, last = 0, page = 1;
+    return {
+      invalidate() {},
+      render(width) {
+        const inner = Math.max(1, width - 4);
+        const lines = wrapTextWithAnsi(safe(summary), inner);
+        page = Math.max(1, tui.terminal.rows - 4);
+        last = Math.max(0, lines.length - page);
+        offset = Math.min(offset, last);
+        const row = (text: string, bar = false) => {
+          const label = truncateToWidth(text, inner, "…");
+          const pad = " ".repeat(Math.max(0, width - 2 - visibleWidth(label)));
+          return theme.bg(bar ? "selectedBg" : "customMessageBg", "  " + theme.fg(bar ? "accent" : "text", label) + pad);
+        };
+        const hint = offset < last ? "Enter more" : "Enter confirm";
+        return [
+          row("4/4 · Review Hindsight", true),
+          ...lines.slice(offset, offset + page).map(line => row(line)),
+          row(hint + " · Esc cancel" + (last ? " · ↑↓ scroll" : ""), true),
+        ];
+      },
+      handleInput(data) {
+        if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) return done(false);
+        if (matchesKey(data, Key.enter) && offset === last) return done(true);
+        if (matchesKey(data, Key.enter)) offset = Math.min(last, offset + page);
+        if (matchesKey(data, Key.up)) offset = Math.max(0, offset - 1);
+        if (matchesKey(data, Key.down)) offset = Math.min(last, offset + 1);
+        tui.requestRender();
+      },
+    };
+  }, { overlay: true, overlayOptions: { width: 86, margin: 1 }, blocked: { kind: "permission", message: "Review Hindsight settings" } });
 }
 
 export class HindsightControls<T extends Preferences> {
@@ -104,7 +139,7 @@ export class HindsightControls<T extends Preferences> {
 
   private warn(ctx: ExtensionContext, error: unknown) {
     this.publish(ctx, "mem:error");
-    const detail = error instanceof Error ? safe(error.message) : "Check /memory setup.";
+    const detail = error instanceof Error ? safe(error.message) : "Run /memory check.";
     ctx.ui.notify("Hindsight · " + detail, "warning");
   }
 
@@ -119,6 +154,77 @@ export class HindsightControls<T extends Preferences> {
     }
   }
 
+  private async setup(ctx: ExtensionCommandContext, cfg: T): Promise<string | undefined> {
+    const id = connectionId();
+    const origin = endpointLabel();
+    const linked = connected(cfg);
+    const local = ["http://127.0.0.1:8888", "http://localhost:8888"].includes(origin);
+    const docker = "Install or start locally · Docker, several GB";
+    const running = "Use an existing service · " + origin;
+    const services = local ? [docker, running] : [running];
+    const service = await ctx.ui.select("1/4 · Where should project memories live?", linked ? services.reverse() : services);
+    if (!service) return;
+    const install = service === docker;
+    const choices = new Map<string, string>([
+      ["Searchable text · embeddings only", "chunks"],
+    ]);
+    if (install) {
+      const result = await manageHindsight(ctx.cwd, "model", ["--json"], {
+        ...process.env, OPPI_HINDSIGHT_HINT_PROVIDER: ctx.model?.provider,
+      });
+      const { models = [] } = JSON.parse(result);
+      for (const { provider, id, suggested } of models) {
+        choices.set(provider + " · " + id + (suggested ? " · suggested" : ""), "model " + provider + " " + id);
+      }
+    } else {
+      choices.set("Use the service’s model · extract facts", "facts");
+      choices.set("Keep project settings", "keep");
+    }
+    const labels = [...choices.keys()];
+    if (!install) labels.reverse();
+    const label = await ctx.ui.select("2/4 · How should Hindsight process new notes?", labels);
+    const model = label && choices.get(label);
+    if (!model) return;
+    const automatic = "Automatic · save excerpts of new tasks and replies";
+    const saving = [automatic, "Manual · only /memory remember"];
+    const selection = await ctx.ui.select("3/4 · What should this profile save per project?",
+      linked && !cfg.hindsightCapture ? saving.reverse() : saving);
+    if (!selection) return;
+    const capture = selection === automatic;
+    const operation = install ? (model.startsWith("model ") ? model : "start") : undefined;
+    const mode = model.startsWith("model ") ? "facts" : model;
+    const preview = operation === "start" ? "Install or start Hindsight in Docker. Several GB, persistent local storage."
+      : operation ? (await this.execute(ctx, operation))?.replace(/\nRun \/memory model .*$/, "")
+        .replace("Project extraction settings stay unchanged.", "Only this project switches to fact extraction.") : "";
+    const effect = mode === "chunks" ? "Text only. Observations off."
+      : mode === "facts" ? "Extract facts for this project. Observations off. Model usage may cost extra."
+      : "Retain the service’s settings. Notes may reach a model and use credits.";
+    const recall = cfg.taskStartRecall ? "Related recall sends new prompts to Hindsight and matches to your coding model."
+      : "Related recall is off.";
+    if (!await reviewSetup(ctx, [`Connect Hindsight at ${origin}`, label, selection, "", effect, recall, preview].join("\n"))) return;
+
+    const check = () => {
+      const current = this.read(ctx.cwd);
+      if (connectionId() !== id || current.hindsightConnection !== cfg.hindsightConnection ||
+          current.hindsightCapture !== cfg.hindsightCapture || current.enabled !== cfg.enabled) {
+        throw new Error("The service or memory settings changed. Run /memory setup again.");
+      }
+    };
+    check();
+    if (operation) await this.execute(ctx, operation + " --yes");
+    check();
+    const bank = this.bank(ctx);
+    const status = await bank.run("status");
+    check();
+    if (mode !== "keep") {
+      if (readPermissionConfig(ctx.cwd).mode === "read-only") throw new Error("Extraction changes are unavailable in read-only mode.");
+      await bank.run("extraction", { mode, confirmed: true });
+    }
+    check();
+    this.write({ ...this.read(ctx.cwd), enabled: true, hindsightConnection: id, hindsightCapture: capture });
+    return "Hindsight connected · " + status.memoryCount + " project notes · " + selection;
+  }
+
   private async execute(ctx: ExtensionCommandContext, args: string): Promise<string | undefined> {
     const [action, rest] = split(args);
     const cfg = this.read(ctx.cwd);
@@ -129,6 +235,7 @@ export class HindsightControls<T extends Preferences> {
     };
     if (!action || action === "help") return help;
     if (this.maintenance) throw new Error("Wait for local Hindsight maintenance to finish.");
+    if (action === "setup" && !rest && ctx.mode === "tui") return this.setup(ctx, cfg);
     if (action === "start" || action === "model" || action === "update" || action === "rollback") {
       const parts = rest ? rest.split(/\s+/) : [];
       if (parts.includes("--yes")) {
@@ -154,7 +261,7 @@ export class HindsightControls<T extends Preferences> {
     }
     if (action === "capture" && rest === "off") return update({ hindsightCapture: false }, "Only manual notes will be saved.");
     if (action === "status" && (!cfg.enabled || !connected(cfg))) return "Hindsight · " + (!cfg.enabled ? "Off" : "Set up with /memory setup");
-    if (["setup", "status", "connect"].includes(action) && !rest) {
+    if (["setup", "status", "connect", "check"].includes(action) && !rest) {
       const id = connectionId();
       const status = await this.bank(ctx).run("status", { includeVersion: action !== "connect" });
       const counts = status.memoryCount + " project notes · " + status.pinnedCount + " pinned";
@@ -164,10 +271,10 @@ export class HindsightControls<T extends Preferences> {
           "Connected to Hindsight · " + counts + "\n" + privacy);
       }
       return `Hindsight${status.backendVersion ? " " + status.backendVersion : ""} · ` + endpointLabel() + " · " + counts + "\n" + privacy +
-        (connected(cfg) ? "\n/memory remember <note> · /memory dashboard" : "\nUse /memory connect to enable.");
+        (connected(cfg) ? "\n/memory remember <note> · /memory dashboard" : "\nUse /memory setup for guided saving or /memory connect for manual notes only.");
     }
     if (!cfg.enabled) throw new Error("Memory is off. Use /memory on.");
-    if (!connected(cfg)) throw new Error("Check /memory setup and use /memory connect first.");
+    if (!connected(cfg)) throw new Error("Use /memory setup to connect Hindsight first.");
     const bank = this.bank(ctx);
     if (action === "extraction") {
       if (rest && !/^(facts|chunks)( --yes)?$/.test(rest)) throw new Error("Use /memory extraction facts or chunks. Add --yes to apply.");

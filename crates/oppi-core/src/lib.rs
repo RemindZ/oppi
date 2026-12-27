@@ -57,6 +57,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+pub use tools_guardian_registry::codex_base_url;
 use tools_guardian_registry::*;
 
 const MAX_CONTINUATIONS: u32 = 8;
@@ -170,7 +171,6 @@ const PI_REQUIRED_THEME_COLOR_TOKENS: [&str; 51] = [
 ];
 const MERIDIAN_API_KEY_ENV: &str = "OPPI_MERIDIAN_API_KEY";
 const OPENAI_CODEX_PROVIDER_ID: &str = "openai-codex";
-const OPENAI_CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const OPENAI_CODEX_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 const OPENAI_CODEX_DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api";
 const GITHUB_COPILOT_PROVIDER_ID: &str = "github-copilot";
@@ -189,17 +189,22 @@ const OPENAI_DIRECT_MODEL_CATALOG: &[&str] = &[
     "gpt-5.3-codex",
     "gpt-5.3-codex-spark",
 ];
+pub use oppi_protocol::GEMINI_MODEL_CATALOG;
 use oppi_protocol::OPENAI_CODEX_MODEL_CATALOG;
-/// Offline choices when GitHub's account catalog is unavailable.
-pub const GITHUB_COPILOT_MODEL_CATALOG: &[&str] = &[
-    "gpt-5.3-codex",
-    "gpt-6.2-sol",
-    "gpt-6.3-astra",
-    "gpt-6-luna",
-    "claude-haiku-4.5",
-    "claude-sonnet-4.6",
-    "claude-opus-4.8",
-];
+pub const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+
+pub const GEMINI_KEY_NAMES: [&str; 2] = ["GOOGLE_API_KEY", "GEMINI_API_KEY"];
+
+pub fn gemini_api_key_env() -> &'static str {
+    GEMINI_KEY_NAMES
+        .into_iter()
+        .find(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()))
+        .unwrap_or("GEMINI_API_KEY")
+}
+
+pub use oppi_protocol::contains_provider_credential;
+
+pub use oppi_protocol::GITHUB_COPILOT_MODEL_CATALOG;
 const MERIDIAN_MODEL_CATALOG: &[&str] =
     &["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"];
 
@@ -610,7 +615,11 @@ fn default_subagent_model_for_provider(
 ) -> Option<&str> {
     if matches!(
         provider.kind,
-        DirectModelProviderKind::OpenAiCodex | DirectModelProviderKind::GitHubCopilot
+        DirectModelProviderKind::OpenAiCodex
+            | DirectModelProviderKind::GitHubCopilot
+            | DirectModelProviderKind::Google
+            | DirectModelProviderKind::Kiro
+            | DirectModelProviderKind::Catalog(_)
     ) {
         Some(&provider.model)
     } else if provider_uses_claude_defaults(provider) {

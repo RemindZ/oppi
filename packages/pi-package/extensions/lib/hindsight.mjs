@@ -97,7 +97,7 @@ export class HindsightSession {
     return new Promise((resolve, reject) => {
       const id = ++this.#seq;
       const line = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
-      const timer = setTimeout(() => this.close("Hindsight timed out. Check /memory setup before retrying."), 30000);
+      const timer = setTimeout(() => this.close("Hindsight timed out. Run /memory check before retrying."), 30000);
       this.#pending.set(id, { resolve, reject, timer });
       this.#child.stdin.write(line);
     });

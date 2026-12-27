@@ -6332,8 +6332,47 @@ impl Runtime {
             .as_deref()
             .or(self.selected_model.as_deref());
         let mut entries = params.provider_models;
+        let listed = !entries.is_empty()
+            && matches!(
+                provider.as_str(),
+                "openai-codex" | "github-copilot" | "google"
+            );
         entries.retain(|model| model.provider == provider && !model.id.trim().is_empty());
-        if entries.is_empty() {
+        let catalog = PiProvider::find(&provider);
+        if params.auth_source.delegates_model(&provider) {
+            if let Some(client) = bridge::Client::for_id(&provider) {
+                if entries.is_empty() {
+                    entries.extend(client.defaults().iter().map(|&id| ModelRef {
+                        id: id.into(),
+                        provider: provider.clone(),
+                        display_name: id.into(),
+                        context_window: None,
+                        role: None,
+                    }));
+                }
+                entries.retain(|entry| client.validate_model(&entry.id).is_ok());
+            } else {
+                entries.clear();
+            }
+        } else if let Some(p) = catalog {
+            if !entries.is_empty() {
+                entries.retain(|entry| {
+                    p.model(&entry.id)
+                        .is_some_and(|m| m.available_to(&params.auth_source))
+                });
+            } else {
+                entries = p
+                    .models_for(&params.auth_source)
+                    .map(|(id, model)| ModelRef {
+                        id: id.into(),
+                        provider: provider.clone(),
+                        display_name: id.into(),
+                        context_window: Some(model.context).filter(|n| *n > 0),
+                        role: None,
+                    })
+                    .collect();
+            }
+        } else if entries.is_empty() && !listed {
             entries.extend(
                 model_registry_builtin_model_ids(&provider)
                     .iter()
@@ -6352,7 +6391,8 @@ impl Runtime {
             {
                 model_registry_upsert(&mut entries, model.clone());
             }
-        } else if let Some(selected) = selected_model_id
+        } else if !listed
+            && let Some(selected) = selected_model_id
             && !entries.iter().any(|entry| entry.id == selected)
             && let Some(model) = self
                 .models
@@ -6363,7 +6403,12 @@ impl Runtime {
         }
 
         let models_path = model_registry_models_json_path();
-        let (providers, mut diagnostics) = model_registry_providers_from_path(&models_path);
+        let (providers, mut diagnostics) =
+            if catalog.is_some() || listed || params.auth_source.uses_client(&provider) {
+                (None, Vec::new())
+            } else {
+                model_registry_providers_from_path(&models_path)
+            };
         if let Some(providers) = providers.as_ref() {
             diagnostics.extend(model_registry_apply_models_json(
                 &provider,
@@ -6373,7 +6418,11 @@ impl Runtime {
             ));
         }
         if params.available_only
-            && !model_registry_builtin_auth_configured(&provider, providers.as_ref())
+            && !(if params.auth_source.is_environment() {
+                model_registry_builtin_auth_configured(&provider, providers.as_ref())
+            } else {
+                accounts::present(&provider, &params.auth_source)
+            })
         {
             entries.clear();
         }
@@ -7710,6 +7759,7 @@ impl Runtime {
     ) -> Result<AgenticTurnResult, RuntimeError> {
         let config = provider.direct_config();
         let direct = config.is_some();
+        let session = self.model_session_id(&turn.thread_id, config.as_ref(), "turn");
         let persistent =
             config.is_some_and(|config| config.reasoning_effort.as_deref() == Some("persistent"));
         // continuation is zero-based. The first call uses one step too.
@@ -7768,7 +7818,7 @@ impl Runtime {
 
                 self.transition_agentic_phase(&mut state, &mut turn, TurnPhase::Api, &mut emitted)?;
                 let request = ModelRequest {
-                    thread_id: turn.thread_id.clone(),
+                    thread_id: session.clone(),
                     turn_id: turn.id.clone(),
                     input: input.clone(),
                     continuation,
@@ -7783,6 +7833,7 @@ impl Runtime {
                 );
                 let provider_started = Instant::now();
                 let mut streaming_item = None;
+                let _scope = provider.request_scope(&self.thread(&turn.thread_id)?.project.cwd);
                 let response = if provider_config.is_some() && self.event_mirror.is_some() {
                     // Only this loop owns the event log. A cancelled HTTP reader cannot run tools or commit late output.
                     let (tx, rx) = mpsc::sync_channel(64);
@@ -7804,6 +7855,8 @@ impl Runtime {
                             if let Some(snapshot) = &mut before_request
                                 && !snapshot.messages.is_empty()
                             {
+                                // Steering starts another agent on the updated transcript.
+                                snapshot.subscription_agent = None;
                                 snapshot.messages.push(if uses_responses(&snapshot.config) {
                                     codex_user_message(&text)
                                 } else {
@@ -8457,6 +8510,7 @@ impl Runtime {
         for definition in definitions {
             registry.register(definition);
         }
+        accounts::services::register(&mut registry);
         registry
     }
 
@@ -8644,6 +8698,33 @@ impl Runtime {
         tail.reverse();
         compact.extend(tail);
         compact
+    }
+
+    // Thread numbers start at one in each project. Keep cache and billing sessions distinct
+    // across stores and stable across a replay without sending a project path as a header.
+    pub(super) fn model_session_id(
+        &self,
+        id: &str,
+        config: Option<&DirectModelProviderConfig>,
+        scope: &str,
+    ) -> String {
+        if !matches!(
+            config.map(|c| c.kind),
+            Some(DirectModelProviderKind::Catalog(_))
+        ) {
+            return id.to_owned();
+        }
+        let Some(first) = self.event_store.thread_slice(id).first() else {
+            return id.to_owned();
+        };
+        let project = self
+            .threads
+            .get(id)
+            .map(|t| t.project.cwd.as_str())
+            .unwrap_or_default();
+        let data = format!("{}\0{id}\0{scope}\0{project}", first.created_at_ms);
+        let tag = ring::digest::digest(&ring::digest::SHA256, data.as_bytes());
+        URL_SAFE_NO_PAD.encode(tag.as_ref())
     }
 
     fn provider_history_events(&self, thread_id: &str) -> Vec<Event> {
@@ -9014,6 +9095,16 @@ impl Runtime {
             return AgenticToolExecution::result(
                 self.execute_plugin_runner_tool(turn, call, definition),
             );
+        }
+        if definition.namespace.as_deref() == Some("oppi")
+            && definition.requires_approval
+            && definition.capabilities.iter().any(|c| c == "provider-tool")
+        {
+            let enabled = self
+                .turn_sandbox_policies
+                .get(&turn.id)
+                .is_some_and(|p| p.network == NetworkPolicy::Enabled);
+            return AgenticToolExecution::result(accounts::services::execute(call, enabled));
         }
         if is_agent_tool(definition, call) {
             return self.execute_agent_tool(turn, registry, call, parent_provider_config);
@@ -10366,6 +10457,11 @@ impl Runtime {
     ) -> Result<GuardianReviewRecord, RuntimeError> {
         let config = guardian_reviewer_provider_config(parent_config, &self.guardian_settings)?;
         let reviewer_model = Some(config.model.clone());
+        let session = self.model_session_id(
+            &turn.thread_id,
+            Some(&config),
+            &format!("review:{}:{}", turn.id, call.id),
+        );
         let reviewer_tools = reviewer_tool_definitions(&self.tool_registry);
         let reviewer_registry = tool_registry_from_definitions(reviewer_tools.clone());
         let mut provider = model_provider(Some(config), Vec::new(), reviewer_tools, None)?;
@@ -10392,12 +10488,13 @@ impl Runtime {
         for continuation in 0..GUARDIAN_REVIEWER_MAX_CONTINUATIONS {
             remaining()?;
             let request = ModelRequest {
-                thread_id: turn.thread_id.clone(),
+                thread_id: session.clone(),
                 turn_id: turn.id.clone(),
                 input: input.clone(),
                 continuation,
                 history: Vec::new(),
             };
+            let _scope = provider.request_scope(&self.thread(&turn.thread_id)?.project.cwd);
             // Only the waiting runtime can act on a verdict. Discard late HTTP results.
             let (send, receive) = mpsc::channel();
             std::thread::spawn(move || {
@@ -11319,6 +11416,20 @@ impl Runtime {
                 .get("apiKeyEnv")
                 .or_else(|| call.arguments.get("api_key_env"))
                 .and_then(Value::as_str);
+            // Only a dedicated, user-configured image credential may cross a billing boundary.
+            let dedicated = parent_provider_config.is_some_and(|c| {
+                !c.auth_source.is_environment()
+                    || !matches!(c.kind.id(), "openai" | "openai-compatible")
+                    || c.base_url.is_some()
+                    || c.api_key_env.is_some()
+                    || (c.kind.id() == "openai-compatible"
+                        && std::env::var_os("OPPI_OPENAI_BASE_URL").is_some())
+            }) || std::env::var_os("OPPI_IMAGE_API_BASE_URL").is_some();
+            let explicit_env = if dedicated && explicit_env.is_none() {
+                Some("OPPI_IMAGE_API_KEY")
+            } else {
+                explicit_env
+            };
             let candidates = image_api_key_env_candidates(explicit_env).map_err(|error| {
                 (
                     ToolResultStatus::Denied,
@@ -11435,6 +11546,7 @@ impl Runtime {
         let (images, backend_label, backend_model, endpoint) = match backend {
             ImageGenBackend::CodexNative => {
                 let agent = ureq::AgentBuilder::new()
+                    .redirects(0)
                     .timeout(Duration::from_secs(120))
                     .build();
                 let auth = read_or_refresh_codex_auth(&agent).map_err(|error| {
@@ -11446,7 +11558,8 @@ impl Runtime {
                         ),
                     )
                 })?;
-                let endpoint = openai_codex_responses_endpoint(parent_provider_config);
+                let endpoint = openai_codex_responses_endpoint(parent_provider_config)
+                    .map_err(|error| (ToolResultStatus::Error, error.message))?;
                 let codex_model = codex_native_image_model(parent_provider_config);
                 let body = codex_native_image_request_body(
                     &codex_model,
@@ -11458,7 +11571,7 @@ impl Runtime {
                     .post(&endpoint)
                     .set("authorization", &format!("Bearer {}", auth.access_token))
                     .set("chatgpt-account-id", &auth.account_id)
-                    .set("originator", "pi")
+                    .set("originator", "oppi")
                     .set("User-Agent", &codex_user_agent())
                     .set("OpenAI-Beta", "responses=experimental")
                     .set("accept", "text/event-stream")
@@ -11468,26 +11581,16 @@ impl Runtime {
                     Ok(response) => {
                         parse_codex_image_generation_stream(BufReader::new(response.into_reader()))?
                     }
-                    Err(ureq::Error::Status(status, response)) => {
-                        let detail = response.into_string().unwrap_or_default();
+                    Err(ureq::Error::Status(status, _)) => {
                         return Err((
                             ToolResultStatus::Error,
-                            format!(
-                                "image_gen Codex native image_generation HTTP request failed with status {status}{}",
-                                if detail.trim().is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(": {}", compact_provider_error(&detail))
-                                }
-                            ),
+                            format!("Codex image generation failed with HTTP {status}"),
                         ));
                     }
-                    Err(error) => {
+                    Err(_) => {
                         return Err((
                             ToolResultStatus::Error,
-                            format!(
-                                "image_gen Codex native image_generation transport error: {error}"
-                            ),
+                            "Codex image connection failed.".into(),
                         ));
                     }
                 };
@@ -11514,6 +11617,10 @@ impl Runtime {
                     background,
                     n,
                 );
+                let agent = ureq::AgentBuilder::new()
+                    .redirects(0)
+                    .timeout(Duration::from_secs(120))
+                    .build();
                 let response = if edits {
                     let boundary = format!(
                         "oppi-image-{}-{}",
@@ -11590,7 +11697,8 @@ impl Runtime {
                         );
                     }
                     body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-                    ureq::post(&endpoint)
+                    agent
+                        .post(&endpoint)
                         .set("authorization", &format!("Bearer {api_key}"))
                         .set(
                             "content-type",
@@ -11598,7 +11706,8 @@ impl Runtime {
                         )
                         .send_bytes(&body)
                 } else {
-                    ureq::post(&endpoint)
+                    agent
+                        .post(&endpoint)
                         .set("authorization", &format!("Bearer {api_key}"))
                         .set("content-type", "application/json")
                         .send_json(generation_body)
@@ -11610,24 +11719,16 @@ impl Runtime {
                             format!("image_gen backend returned invalid JSON: {error}"),
                         )
                     })?,
-                    Err(ureq::Error::Status(status, response)) => {
-                        let detail = response.into_string().unwrap_or_default();
+                    Err(ureq::Error::Status(status, _)) => {
                         return Err((
                             ToolResultStatus::Error,
-                            format!(
-                                "image_gen backend HTTP request failed with status {status}{}",
-                                if detail.trim().is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(": {}", compact_provider_error(&detail))
-                                }
-                            ),
+                            format!("image_gen failed with HTTP {status}"),
                         ));
                     }
-                    Err(error) => {
+                    Err(_) => {
                         return Err((
                             ToolResultStatus::Error,
-                            format!("image_gen backend transport error: {error}"),
+                            "image_gen connection failed.".into(),
                         ));
                     }
                 };
@@ -12470,11 +12571,7 @@ fn provider_lifecycle_labels(
 ) -> (&'static str, String, bool) {
     match provider_config {
         Some(config) => {
-            let provider = match config.kind {
-                DirectModelProviderKind::OpenAiCompatible => "openai-compatible",
-                DirectModelProviderKind::OpenAiCodex => "openai-codex",
-                DirectModelProviderKind::GitHubCopilot => "github-copilot",
-            };
+            let provider = config.kind.id();
             (provider, config.model.clone(), config.stream)
         }
         None => ("scripted", "scripted".to_string(), false),

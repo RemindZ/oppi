@@ -56,11 +56,13 @@ fn estimate(rate: &Value, usage: ProviderTokenUsage) -> Option<f64> {
     if fresh < 0 {
         return None;
     }
-    let offset = if rate[4].as_i64().is_some_and(|threshold| input > threshold) {
-        5
-    } else {
-        0
-    };
+    let mut offset = 0;
+    while rate[offset + 4]
+        .as_i64()
+        .is_some_and(|threshold| input > threshold)
+    {
+        offset += 5;
+    }
     let mut total = 0.;
     for (i, tokens) in [fresh, read, write, usage.output_tokens?]
         .into_iter()
@@ -80,8 +82,17 @@ pub(super) fn record(
     usage: ProviderTokenUsage,
 ) {
     use DirectModelProviderKind::*;
+    if config.auth_source.plan(config.kind.id()).is_some() {
+        metadata.insert("billing".into(), "subscription".into());
+        if config.kind == GitHubCopilot
+            && let Some(nano) = usage.nano_aiu
+        {
+            metadata.insert("copilotNanoAiu".into(), nano.to_string());
+        }
+        return;
+    }
     let provider = match config.kind {
-        OpenAiCodex => return,
+        OpenAiCodex | Kiro => return,
         GitHubCopilot => {
             if let Some(nano) = usage.nano_aiu {
                 metadata.insert("copilotNanoAiu".into(), nano.to_string());
@@ -89,9 +100,20 @@ pub(super) fn record(
             }
             "github-copilot"
         }
-        OpenAiCompatible => {
-            if let Some(usd) = usage.cost_usd {
+        OpenAiCompatible | Google | Catalog(_) => {
+            // Only OpenRouter denominates this credit field in dollars. Perplexity reports list price.
+            if let Some(usd) = usage.cost_usd.or_else(|| match config.kind.id() {
+                "openrouter" => usage.credits,
+                "xai" => usage.usd_ticks.map(|ticks| ticks as f64 / 1e10),
+                _ => None,
+            }) {
                 metadata.insert("costUsd".into(), usd.to_string());
+                return;
+            }
+            if config.kind.id() == "perplexity"
+                && let Some(price) = usage.list_price
+            {
+                metadata.insert("estimatedCostUsd".into(), price.to_string());
                 return;
             }
             match metadata["endpoint"].as_str() {
@@ -103,7 +125,9 @@ pub(super) fn record(
         }
     };
     let custom;
-    let rate = if provider == "custom" {
+    let rate = if let Some(model) = config.kind.catalog_model(&config.model) {
+        &model.rate
+    } else if provider == "custom" {
         let (Some(providers), _) =
             model_registry_providers_from_path(&model_registry_models_json_path())
         else {
@@ -133,6 +157,62 @@ mod tests {
             assert_eq!(parse(json!({(key):0})).unwrap().cost_usd, Some(0.));
         }
     }
+    #[test]
+    fn provider_specific_prices_do_not_convert_arbitrary_credits_to_dollars() {
+        for (id, price, field) in [
+            ("openrouter", json!(0.012), "costUsd"),
+            (
+                "perplexity",
+                json!({"total_cost":0.012}),
+                "estimatedCostUsd",
+            ),
+            ("ollama", json!(0.012), ""),
+        ] {
+            let usage = provider_usage(
+                &json!({"usage":{"input_tokens":10,"output_tokens":5,"cost":price}}),
+                None,
+            )
+            .unwrap();
+            let config = serde_json::from_value(
+                json!({"kind":id,"model":PiProvider::find(id).unwrap().spec().initial}),
+            )
+            .unwrap();
+            let mut metadata = BTreeMap::from([("endpoint".to_owned(), "unknown".to_owned())]);
+            record(&mut metadata, &config, "", usage);
+            if field.is_empty() {
+                assert_eq!(metadata.len(), 1);
+            } else {
+                assert_eq!(metadata[field], "0.012");
+            }
+        }
+    }
+
+    #[test]
+    fn grok_api_ticks_are_dollars_only_for_xai_api_billing() {
+        let config = |id: &str, auth: &str| {
+            serde_json::from_value(
+            json!({"kind":id,"model":PiProvider::find(id).unwrap().spec().initial,"authSource":oppi_protocol::AuthSource::parse(auth).unwrap()})
+        ).unwrap()
+        };
+        let receipt = |id: &str, auth: &str, ticks: Value| {
+            let usage=provider_usage(&json!({"response":{"usage":{"input_tokens":10,"output_tokens":5,"cost_in_usd_ticks":ticks}}}),None).unwrap();
+            let mut metadata = BTreeMap::from([("endpoint".to_owned(), "unknown".to_owned())]);
+            record(&mut metadata, &config(id, auth), "", usage);
+            metadata
+        };
+        let api = receipt("xai", "saved-key", json!(37756000));
+        assert_eq!(api["costUsd"], "0.0037756");
+        assert!(!api.contains_key("estimatedCostUsd"));
+        assert_eq!(receipt("xai", "env", json!(0))["costUsd"], "0");
+        for bad in [json!(-1), json!(1.5), json!("invalid")] {
+            assert!(!receipt("xai", "env", bad).contains_key("costUsd"));
+        }
+        assert!(!receipt("ollama", "env", json!(123)).contains_key("costUsd"));
+        let plan = receipt("xai", "account:travel", json!(123));
+        assert_eq!(plan["billing"], "subscription");
+        assert!(!plan.contains_key("costUsd") && !plan.contains_key("estimatedCostUsd"));
+    }
+
     #[test]
     fn rates_charge_cache_once_and_use_the_correct_request_tier() {
         let rate = &RATES["github-copilot"]["claude-haiku-5.5"];

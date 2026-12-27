@@ -24,14 +24,29 @@ function writeNotices(repoRoot, outDir) {
   const metadata = JSON.parse(execFileSync("cargo", [
     "metadata", "--locked", "--format-version", "1", "--filter-platform", host,
   ], { cwd: repoRoot, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }));
-  const notices = ["OPPi third-party notices", "Rust workspace dependencies for " + host];
+  const notices = [
+    "OPPi third-party notices",
+    "=== Pi model metadata (@earendil-works/pi-ai) ===",
+    readFileSync(join(repoRoot, "crates/oppi-protocol/src/pi-providers.LICENSE"), "utf8").trim(),
+    "=== Oh My Pi model metadata and provider adapters ===",
+    readFileSync(join(repoRoot, "crates/oppi-protocol/src/omp-providers.LICENSE"), "utf8").trim(),
+    "=== Pi Claude Code transport (Rust adaptation) ===",
+    readFileSync(join(repoRoot, "crates/oppi-core/src/core_parts/bridge/pi-claude-code.LICENSE"), "utf8").trim(),
+    "Rust workspace dependencies for " + host,
+  ];
   for (const pkg of metadata.packages.filter(pkg => pkg.source)) {
     const dir = dirname(pkg.manifest_path);
     const files = readdirSync(dir, { withFileTypes: true })
       .filter(file => file.isFile() && /^(LICENSE|COPYING|NOTICE)/i.test(file.name))
       .map(file => file.name).sort();
-    if (!files.length) throw new Error(`No license text for ${pkg.name}@${pkg.version}`);
     notices.push(`=== ${pkg.name} ${pkg.version} (${pkg.license}) ===`);
+    // These two published crates omit the workspace license at Nugine/simd@d74c030d9dc4f3cae02146d1f497ff62726ef09a.
+    if (!files.length && ["vsimd", "base64-simd"].includes(pkg.name) && pkg.version === "0.8.0"
+        && pkg.repository === "https://github.com/Nugine/simd" && pkg.license === "MIT") {
+      notices.push(readFileSync(join(repoRoot, "packages/native/scripts/nugine-simd.LICENSE"), "utf8").trim());
+      continue;
+    }
+    if (!files.length) throw new Error(`No license text for ${pkg.name}@${pkg.version}`);
     for (const file of files) notices.push(file + "\n" + readFileSync(join(dir, file), "utf8").trim());
   }
   writeFileSync(join(outDir, "THIRD-PARTY-NOTICES.txt"), notices.join("\n\n") + "\n");

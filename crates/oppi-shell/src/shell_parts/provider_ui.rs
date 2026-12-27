@@ -1,5 +1,62 @@
 use super::*;
 
+pub(super) fn key_billing(id: &str) -> &'static str {
+    use oppi_core::accounts;
+    match id {
+        _ if accounts::services::find(id).is_some() => {
+            "Enable this optional tool for OPPi and workers. Separate API billing. Your chat model stays selected."
+        }
+        "meta" => "Pay-as-you-go Model API. For a Muse Code plan, use /login subscription meta.",
+        "mistral" => {
+            "Use the API allowance. Check your Mistral organization’s pay-as-you-go settings."
+        }
+        "kimi-coding" | "kimi-code-global" => {
+            "Use a Kimi Code membership key. Choose China or global according to your plan."
+        }
+        "anthropic-aws" => {
+            "Claude Platform on AWS key only. AWS Marketplace bills the selected workspace."
+        }
+        "anthropic" => {
+            "Anthropic API billing. Linked credits can apply. Check your API spend limit."
+        }
+        "gitlab-duo" => {
+            "Use a GitLab access token with API scope and Duo enabled in your organization."
+        }
+        "github-copilot" => {
+            "Fine-grained GitHub token with Copilot Requests permission. Uses your Copilot plan."
+        }
+        "google" => "Gemini API billing is separate from Google AI plans.",
+        "cline-pass" => "Existing accounts only. Cline says ClinePass ends on 15 January 2027.",
+        "fireworks-nexus" => {
+            "Use your Nexus fw_ key. Auto selects a model. Serverless charges or shared provider billing can apply."
+        }
+        "firepass" => "Use a Fire Pass key beginning with fpk_ for covered coding routes only.",
+        "kilo" => "Uses the Kilo balance of the person or organization tied to the key.",
+        "qwen-token-plan-individual" => "Use your individual Qwen Token Plan key from Qwen Cloud.",
+        "qwen-token-plan-individual-cn" => {
+            "Use an individual Token Plan key from Qianwen in mainland China."
+        }
+        "qwen-token-plan" => {
+            "Use a team Token Plan key from Qwen Cloud. This spends the team allowance."
+        }
+        "qwen-token-plan-cn" => "Use a team Token Plan key from Qianwen in mainland China.",
+        "opencode" => "Uses the OpenCode Zen balance.",
+        "opencode-go" => "Uses OpenCode Go. Check plan overages in Console.",
+        "openrouter" => "Uses OpenRouter credits. Set a limit on the key.",
+        "radius" => "Uses the Radius gateway.",
+        "perplexity" => {
+            "Uses the Perplexity Agent API balance. A Pro or Max website login is separate."
+        }
+        _ if PiProvider::find(id).is_some_and(|p| p.is_loopback()) => {
+            "Sends a key to a loopback server. Check your server and upstream billing."
+        }
+        _ if AuthSource::SavedKey.plan(id).is_some() => {
+            "Uses a plan key. Check the provider’s allowance and overage settings."
+        }
+        _ => "Check the provider’s billing settings and spend limits before use.",
+    }
+}
+
 fn meridian_host_port() -> Option<(String, u16)> {
     base_url_host_port(&meridian_base_url())
 }
@@ -83,50 +140,13 @@ pub(super) fn spawn_meridian_command(command: &Path) -> Result<Child, String> {
     cmd.spawn().map_err(|error| format!("spawn: {error}"))
 }
 
-fn claude_auth_status_summary() -> String {
-    match Command::new("claude").args(["auth", "status"]).output() {
-        Ok(output) if output.status.success() => {
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                let logged_in = value
-                    .get("loggedIn")
-                    .and_then(Value::as_bool)
-                    .map(|value| if value { "yes" } else { "no" })
-                    .unwrap_or("unknown");
-                let subscription = value
-                    .get("subscriptionType")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                format!("loggedIn={logged_in}; subscription={subscription}")
-            } else if text.is_empty() {
-                "status command succeeded".to_string()
-            } else {
-                compact_process_output(text.as_bytes())
-            }
-        }
-        Ok(output) => {
-            let tail = compact_process_output(&[output.stdout, output.stderr].concat());
-            format!(
-                "unavailable: claude auth status exited {}{}{}",
-                output.status,
-                if tail.is_empty() { "" } else { ": " },
-                tail
-            )
-        }
-        Err(error) => {
-            format!("unavailable: {error}; run `claude login` after installing Claude Code")
-        }
-    }
-}
-
 pub(super) fn meridian_status_panel() -> String {
     let reachable = meridian_reachable();
     format!(
-        "Meridian Claude bridge\nbaseUrl: {}\nloopbackOnly: {}\nreachable: {}\nclaudeCodeAuth: {}\nmanagedBin: {} ({})\nlocalBin: {} ({})\nmanagedModule: {} ({})\npolicy: no hidden npx/proxy/credential-helper spawning; install requires explicit approval through /login subscription claude install --yes or the picker; Claude tokens remain owned by Claude Code/Meridian\nnext: `/login subscription claude login` if needed, choose a model with `/model`, then `/login subscription claude start` or `/login subscription claude use`.",
+        "Meridian Claude bridge\nbaseUrl: {}\nloopbackOnly: {}\nreachable: {}\nclaudeCodeAuth: /login subscription claude status\nmanagedBin: {} ({})\nlocalBin: {} ({})\nmanagedModule: {} ({})\npolicy: no hidden npx/proxy/credential-helper spawning. Install only after approval with /meridian install. Claude Code or Meridian handles account access.\nnext: If needed, use /meridian login, choose a model with /model and run /meridian start or /meridian use.",
         redacted_base_url_label(&meridian_base_url()),
         meridian_base_url_is_loopback(),
         if reachable { "yes" } else { "no" },
-        claude_auth_status_summary(),
         format_path_for_display(&managed_meridian_bin_path()),
         if managed_meridian_bin_path().exists() {
             "installed"
@@ -159,6 +179,7 @@ pub(super) fn meridian_provider_config(model: Option<&str>) -> OpenAiCompatibleC
             .to_string(),
         base_url: Some(meridian_base_url()),
         api_key_env: Some(MERIDIAN_API_KEY_ENV.to_string()),
+        auth_source: Default::default(),
         system_prompt: None,
         temperature: None,
         reasoning_effort: None,
@@ -187,7 +208,7 @@ pub(super) fn redacted_base_url_label(raw: &str) -> String {
         .map(|(scheme, rest)| (format!("{scheme}://"), rest))
         .unwrap_or_else(|| (String::new(), value));
     let host = rest
-        .split('/')
+        .split(['/', '?', '#'])
         .next()
         .unwrap_or(rest)
         .rsplit('@')
@@ -196,12 +217,37 @@ pub(super) fn redacted_base_url_label(raw: &str) -> String {
     format!("{scheme}{host}")
 }
 
+fn destination_label(config: &OpenAiCompatibleConfig) -> String {
+    if let Some(url) = &config.base_url {
+        return redacted_base_url_label(url);
+    }
+    match oppi_core::accounts::check_destination(config.flavor, &config.auth_source, &config.model)
+    {
+        Ok(Some(label)) => label,
+        Err(advice) => format!("Unavailable · {advice}"),
+        Ok(None) => match config.flavor {
+            DirectProviderFlavor::OpenAiCompatible => {
+                "OPPI_OPENAI_BASE_URL or https://api.openai.com/v1"
+            }
+            DirectProviderFlavor::OpenAiCodex => {
+                "OPPI_OPENAI_CODEX_BASE_URL or https://chatgpt.com/backend-api"
+            }
+            DirectProviderFlavor::GitHubCopilot => "GitHub Copilot",
+            DirectProviderFlavor::Google => GEMINI_BASE_URL,
+            DirectProviderFlavor::Kiro => "Kiro CLI",
+            DirectProviderFlavor::Catalog(_) => "Catalog endpoint",
+        }
+        .into(),
+    }
+}
+
 pub(super) fn provider_status_panel(
     provider: &ProviderConfig,
     models: &[ModelRef],
     session: &ShellSession,
 ) -> String {
     match provider {
+        ProviderConfig::Disconnected => DISCONNECTED.into(),
         ProviderConfig::Mock => format!(
             "provider: {MOCK_PROVIDER_DISPLAY_LABEL}\nauth: not required\nliveCalls: none\nselectedModel: {}\nregisteredModels: {}\n{}",
             session
@@ -222,24 +268,25 @@ pub(super) fn provider_status_panel(
             let auth_env = provider_api_key_env(config);
             let auth_status = provider_auth_status_label(config);
             let provider_label = provider_name(provider);
-            let base_default = match config.flavor {
-                DirectProviderFlavor::OpenAiCompatible => {
-                    "OPPI_OPENAI_BASE_URL or https://api.openai.com/v1"
-                }
-                DirectProviderFlavor::OpenAiCodex => {
-                    "OPPI_OPENAI_CODEX_BASE_URL or https://chatgpt.com/backend-api"
-                }
-                DirectProviderFlavor::GitHubCopilot => "GitHub Copilot token proxy endpoint",
-            };
             let login_hint = match config.flavor {
+                DirectProviderFlavor::Kiro => "Use /login subscription kiro to connect Kiro CLI.",
+                _ if !config.auth_source.is_environment() => {
+                    "Use /login to switch profiles and /login manage to renew or remove a saved connection."
+                }
                 DirectProviderFlavor::OpenAiCompatible => {
                     "/login api openai env <ENV>, /login subscription codex, /login subscription copilot, or /login subscription claude"
                 }
                 DirectProviderFlavor::OpenAiCodex => {
-                    "/login subscription codex [--force] refreshes browser OAuth; model stays in /model"
+                    "Use /login account openai for ChatGPT or /login subscription codex for an existing Codex connection."
                 }
                 DirectProviderFlavor::GitHubCopilot => {
-                    "/login subscription copilot [--force] [--enterprise <domain>] uses Pi's GitHub device-code flow; model stays in /model"
+                    "Use /login subscription copilot-cli with the official client. Direct login supports a fine-grained GitHub token or OPPI_GITHUB_CLIENT_ID."
+                }
+                DirectProviderFlavor::Google => {
+                    "/login api gemini uses GEMINI_API_KEY or GOOGLE_API_KEY"
+                }
+                DirectProviderFlavor::Catalog(_) => {
+                    "Set the listed variable before launching OPPi. Choose models with /model."
                 }
             };
             format!(
@@ -249,11 +296,7 @@ pub(super) fn provider_status_panel(
                     .selected_model
                     .as_deref()
                     .unwrap_or(config.model.as_str()),
-                config
-                    .base_url
-                    .as_deref()
-                    .map(redacted_base_url_label)
-                    .unwrap_or_else(|| base_default.to_string()),
+                destination_label(config),
                 auth_env,
                 auth_status,
                 config.stream,
@@ -285,6 +328,7 @@ pub(super) fn provider_status_panel(
 
 pub(super) fn provider_validation_panel(provider: &ProviderConfig) -> String {
     match provider {
+        ProviderConfig::Disconnected => DISCONNECTED.into(),
         ProviderConfig::Mock => {
             "provider validation: mock provider ready; no credentials, network, or live calls used"
                 .to_string()
@@ -293,16 +337,13 @@ pub(super) fn provider_validation_panel(provider: &ProviderConfig) -> String {
             let auth_env = provider_api_key_env(config);
             let auth_status = provider_auth_status_label(config);
             let provider_label = provider_name(provider);
-            let base_default = match config.flavor {
-                DirectProviderFlavor::OpenAiCompatible => {
-                    "OPPI_OPENAI_BASE_URL or https://api.openai.com/v1"
-                }
-                DirectProviderFlavor::OpenAiCodex => {
-                    "OPPI_OPENAI_CODEX_BASE_URL or https://chatgpt.com/backend-api"
-                }
-                DirectProviderFlavor::GitHubCopilot => "GitHub Copilot token proxy endpoint",
-            };
             let auth_guidance = match config.flavor {
+                DirectProviderFlavor::Kiro => {
+                    "Kiro CLI owns the sign-in. Check credits and overages in Kiro."
+                }
+                _ if !config.auth_source.is_environment() => {
+                    "Only the selected credential source is used. Use /login to change it."
+                }
                 DirectProviderFlavor::OpenAiCompatible => {
                     "API/env auth: use `/login api openai env <ENV>`, or use subscription routes for Codex/Copilot/Claude"
                 }
@@ -310,22 +351,24 @@ pub(super) fn provider_validation_panel(provider: &ProviderConfig) -> String {
                     "Codex auth: use `/login subscription codex [--force]`; tokens stay in the protected auth store"
                 }
                 DirectProviderFlavor::GitHubCopilot => {
-                    "Copilot auth: use `/login subscription copilot [--force] [--enterprise <domain>]`; tokens stay in the protected auth store"
+                    "Use /login copilot for plans and keys or /login account github-copilot work --enterprise company.ghe.com for a separate enterprise login."
+                }
+                DirectProviderFlavor::Google => {
+                    "Gemini uses the Google AI Studio API. Keys stay in your environment. Use /login api gemini."
+                }
+                DirectProviderFlavor::Catalog(_) => {
+                    "The API destination and credential variable are fixed for this provider."
                 }
             };
             format!(
-                "provider validation: {}\nprovider: {provider_label}\nmodel: {}\nbaseUrl: {}\nauth: {} ({})\nliveCalls: none during validation\n{auth_guidance}\nanthropic: use `/login subscription claude` for explicit managed Meridian setup; install asks approval and no hidden proxy spawning\nsmoke: run /provider smoke to make an explicit redacted live provider call",
+                "provider validation: {}\nprovider: {provider_label}\nmodel: {}\nbaseUrl: {}\nauth: {} ({})\nliveCalls: none during validation\n{auth_guidance}\nsmoke: run /provider smoke to make an explicit redacted live provider call",
                 if provider_local_validation_ready(provider) {
                     "ready"
                 } else {
                     "blocked"
                 },
                 config.model,
-                config
-                    .base_url
-                    .as_deref()
-                    .map(redacted_base_url_label)
-                    .unwrap_or_else(|| base_default.to_string()),
+                destination_label(config),
                 auth_env,
                 auth_status
             )
@@ -335,9 +378,10 @@ pub(super) fn provider_validation_panel(provider: &ProviderConfig) -> String {
 
 pub(super) fn provider_local_validation_ready(provider: &ProviderConfig) -> bool {
     match provider {
+        ProviderConfig::Disconnected => false,
         ProviderConfig::Mock => true,
         ProviderConfig::OpenAiCompatible(config) => {
-            !config.model.trim().is_empty() && provider_auth_present(config)
+            !config.model.trim().is_empty() && provider_setup_advice(provider).is_none()
         }
     }
 }
@@ -367,7 +411,7 @@ pub(super) fn provider_for_role_config_with_complexity(
         return provider.clone();
     };
     match provider {
-        ProviderConfig::Mock => ProviderConfig::Mock,
+        ProviderConfig::Mock | ProviderConfig::Disconnected => provider.clone(),
         ProviderConfig::OpenAiCompatible(config) => {
             let mut config = config.clone();
             config.model = model.clone();
@@ -406,7 +450,7 @@ pub(super) fn default_model_for_role(
     }
     let strong_role = promote_complex_subagent;
     match provider {
-        ProviderConfig::Mock => None,
+        ProviderConfig::Mock | ProviderConfig::Disconnected => None,
         ProviderConfig::OpenAiCompatible(config)
             if provider_uses_meridian_placeholder(config)
                 || (config.flavor == DirectProviderFlavor::OpenAiCompatible
@@ -440,9 +484,9 @@ fn default_effort_for_role_model(
 ) -> Option<String> {
     let role = normalize_role(role)?;
     let role_provider = provider_with_model(provider, model)?;
-    let level = if is_anthropic_like_model(&role_provider, model) {
-        ThinkingLevel::High
-    } else if role == "subagent" && !promote_complex_subagent {
+    let level = if is_anthropic_like_model(&role_provider, model)
+        || (role == "subagent" && !promote_complex_subagent)
+    {
         ThinkingLevel::High
     } else if model == GPT_MAIN_DEFAULT_MODEL {
         ThinkingLevel::XHigh
@@ -460,7 +504,7 @@ fn default_effort_for_role_model(
 
 fn provider_with_model(provider: &ProviderConfig, model: &str) -> Option<ProviderConfig> {
     match provider {
-        ProviderConfig::Mock => None,
+        ProviderConfig::Mock | ProviderConfig::Disconnected => None,
         ProviderConfig::OpenAiCompatible(config) => {
             let mut config = config.clone();
             config.model = model.to_string();
@@ -492,11 +536,11 @@ pub(super) fn complex_subagent_task(task: &str) -> bool {
 }
 
 pub(super) fn provider_policy_text() -> &'static str {
-    "provider policy: native shell owns mock, OpenAI-compatible direct API, ChatGPT/Codex OAuth, and GitHub Copilot device-code OAuth today, with /login as the primary setup UX. /login is a picker for Subscription vs API; model choice belongs to /model or future /settings. Status/validate are local and redacted; /provider smoke is the only provider command that makes a live model call. Codex and Copilot OAuth open the browser after explicit selection and store tokens only in the protected auth store. Anthropic/Claude subscription support uses an explicit user-selected managed Meridian bridge over the Claude Code SDK. OPPi must not spawn Meridian, npx, subscription proxies, external brokers, or credential helper processes implicitly; /login subscription claude install requires explicit user approval and /login subscription claude login is the explicit Claude Code auth step."
+    "provider policy: /login selects accounts and API keys. Use /model for OPPi models. Codex and Copilot keep sign-in tokens in protected storage. Claude Code, Antigravity, Muse Code, Kimi Code and Grok can work inside OPPi. The official clients keep their credentials. OPPi controls project tools and permissions. OPPi must not spawn Meridian or install packages implicitly. /provider validate is local and /provider smoke makes a live model call."
 }
 
 pub(super) fn anthropic_provider_evaluation() -> &'static str {
-    "anthropic evaluation: native /login exposes the subscription-auth path through an explicit managed Meridian bridge over the Claude Code SDK. Meridian runs on loopback with visible install/login/start/stop/use lifecycle, forces client-owned passthrough tools for OPPi, avoids implicit npx or hidden proxy spawning, and asks before managed install. Claude OAuth tokens stay in Claude Code/Meridian; OPPi does not extract or store them. Model selection stays in /model or future /settings."
+    "Claude.ai · /login subscription claude keeps you in OPPi and uses Claude Code for model requests. /login subscription claude status checks the sign-in method. Anthropic API · /login api anthropic uses ANTHROPIC_API_KEY with OPPi tools. The optional managed Meridian bridge is separate. Use /meridian status."
 }
 
 pub(super) fn normalize_role(raw: &str) -> Option<&'static str> {
@@ -543,6 +587,56 @@ pub(super) fn format_suggestion_debug(suggestion: &SuggestedNextMessage) -> Stri
         "suggest-next debug:\nmessage: {}\nconfidence: {:.2}\nreason: {}",
         suggestion.message, suggestion.confidence, reason
     )
+}
+
+pub(super) fn usage_source_label(source: &str) -> String {
+    AuthSource::parse(source)
+        .map(|s| s.display_label())
+        .unwrap_or_else(|_| source.to_string())
+}
+
+pub(super) fn account_details(provider: &ProviderConfig) -> Vec<(String, String)> {
+    let id = provider_name(provider);
+    let source = provider.auth_source();
+    let mut fields = Vec::new();
+    if let Some(target) = oppi_core::accounts::billing_target(id, source) {
+        fields.push(("Destination".into(), target));
+    }
+    let billing = match (id, source) {
+        ("mock", _) => "Local simulation",
+        ("openai-codex", _) | ("openai", AuthSource::Account(_)) => {
+            "ChatGPT plan · https://chatgpt.com/settings/usage"
+        }
+        ("openrouter", _) => "OpenRouter credits",
+        ("opencode-go", _) => "OpenCode Go · check overages in Console",
+        ("opencode", _) => "OpenCode Zen balance",
+        ("radius", _) => "Radius gateway",
+        ("github-copilot", AuthSource::Bridge) => "Copilot plan · check paid usage on GitHub",
+        ("gitlab-duo", AuthSource::Bridge) => "GitLab.com · Duo credits via glab",
+        ("github-copilot" | "gitlab-duo" | "otari", _) => "",
+        ("anthropic", AuthSource::Bridge | AuthSource::BridgeProfile(_)) => {
+            "Claude.ai · check extra usage in Claude Code"
+        }
+        ("google", AuthSource::Bridge) => "Antigravity · AI credit overages off",
+        ("kiro", AuthSource::Bridge) => "Kiro CLI · check credits and overages in Kiro",
+        ("anthropic", _) => "Claude Console · check credits and spend limits",
+        (id, _) if PiProvider::find(id).is_some_and(|p| p.is_loopback()) => {
+            "Check the local server’s upstream charges"
+        }
+        _ => source
+            .plan(id)
+            .unwrap_or("API billing · check your provider’s spend limit"),
+    };
+    if !billing.is_empty() {
+        fields.push(("Billing".into(), billing.into()));
+    }
+    for (s, src) in oppi_core::accounts::services::active() {
+        fields.push((
+            s.role().into(),
+            format!("{} · {} · separate API billing", s.id, src.display_label()),
+        ));
+    }
+    fields
 }
 
 pub(super) fn format_usage_panel(session: &ShellSession, provider: &ProviderConfig) -> String {
@@ -600,8 +694,16 @@ pub(super) fn format_usage_panel(session: &ShellSession, provider: &ProviderConf
     } else {
         String::new()
     };
+    let mut connection = format!("\nConnection  {}", provider.connection_label());
+    for (name, value) in account_details(provider) {
+        connection.push_str(&format!("\n{name}  {value}"));
+    }
+    for ((id, source, model), receipt) in &usage.by_model {
+        let source = usage_source_label(source);
+        connection.push_str(&format!("\n{id} · {source} · {model}  {}", receipt.line()));
+    }
     format!(
-        "usage/status:\nprovider: {}\nmodel: {}{speed}\nthread: {}\npermission: {} ({})\nsession tokens: total={} input={} output={} providerCalls={}\ncontext: {}\n{}\nfooter: {}\nmemory: {}\ngoal: {}\ntodos: {}/{} active\nqueued follow-ups: {}\nqueued steering: {}\nsuggestion: {}",
+        "usage/status:\nprovider: {}{connection}\nmodel: {}{speed}\nthread: {}\npermission: {} ({})\nsession tokens: total={} input={} output={} providerCalls={}\ncontext: {}\n{}\nfooter: {}\nmemory: {}\ngoal: {}\ntodos: {}/{} active\nqueued follow-ups: {}\nqueued steering: {}\nsuggestion: {}",
         display_provider_id(provider),
         model,
         session.thread_id,
@@ -612,7 +714,18 @@ pub(super) fn format_usage_panel(session: &ShellSession, provider: &ProviderConf
         usage.session.output_tokens,
         usage.session.provider_calls,
         context,
-        usage.panel_limits_line(),
+        if codex_usage_provider_config(provider).is_some()
+            || usage.live_limits.is_some()
+            || usage.live_error.is_some()
+        {
+            usage.panel_limits_line()
+        } else if let Some(api) = &usage.api_limits {
+            api.clone()
+        } else if provider_name(provider) == "anthropic" && provider.bridge().is_none() {
+            "Claude API · check credits and spend limits in Console".into()
+        } else {
+            "Account balance and limits are managed by the provider.".into()
+        },
         footer,
         memory,
         session.goal_status_label(),
@@ -1281,11 +1394,7 @@ pub(super) fn append_system_prompt_to_provider(provider: &mut Value, heading: &s
 }
 
 pub(super) fn openai_provider_json(config: &OpenAiCompatibleConfig) -> Value {
-    let kind = match config.flavor {
-        DirectProviderFlavor::OpenAiCompatible => "openai-compatible",
-        DirectProviderFlavor::OpenAiCodex => "openai-codex",
-        DirectProviderFlavor::GitHubCopilot => "github-copilot",
-    };
+    let kind = config.flavor.id();
     let mut value = json!({
         "kind": kind,
         "model": config.model,
@@ -1296,6 +1405,9 @@ pub(super) fn openai_provider_json(config: &OpenAiCompatibleConfig) -> Value {
     }
     if let Some(api_key_env) = &config.api_key_env {
         value["apiKeyEnv"] = json!(api_key_env);
+    }
+    if !config.auth_source.is_environment() {
+        value["authSource"] = json!(config.auth_source);
     }
     let system_prompt = config
         .system_prompt
@@ -1331,7 +1443,8 @@ pub(super) fn openai_provider_json(config: &OpenAiCompatibleConfig) -> Value {
     value
 }
 
-fn parse_provider_flavor(value: &str) -> Result<DirectProviderFlavor, String> {
+pub(super) fn parse_provider_flavor(value: &str) -> Result<DirectProviderFlavor, String> {
+    let value = BridgeClient::alias(value).map_or(value, |client| client.id());
     match value.trim().to_ascii_lowercase().as_str() {
         "openai-compatible" | "openai" | "api" | "api-key" => {
             Ok(DirectProviderFlavor::OpenAiCompatible)
@@ -1340,7 +1453,11 @@ fn parse_provider_flavor(value: &str) -> Result<DirectProviderFlavor, String> {
             Ok(DirectProviderFlavor::OpenAiCodex)
         }
         "github-copilot" | "copilot" | "github" => Ok(DirectProviderFlavor::GitHubCopilot),
-        _ => Err(format!("unsupported provider: {value}")),
+        "google" | "gemini" | "gemini-api" => Ok(DirectProviderFlavor::Google),
+        "kiro" => Ok(DirectProviderFlavor::Kiro),
+        id => catalog_login(id)
+            .map(DirectProviderFlavor::Catalog)
+            .ok_or_else(|| "Unsupported provider. See /login api.".to_owned()),
     }
 }
 
@@ -1366,6 +1483,10 @@ pub(super) fn parse_args(args: Vec<String>) -> Result<ShellCommand, String> {
     let mut model: Option<String> = None;
     let mut base_url = None;
     let mut api_key_env = None;
+    let mut auth_choice = None;
+    let mut explicit_openai = false;
+    let mut account_alias = false;
+    let mut bridge_alias = false;
     let mut system_prompt = None;
     let mut temperature = None;
     let mut reasoning_effort = None;
@@ -1417,6 +1538,9 @@ pub(super) fn parse_args(args: Vec<String>) -> Result<ShellCommand, String> {
                     mock = true;
                 } else {
                     provider_requested = true;
+                    explicit_openai = value.eq_ignore_ascii_case("openai");
+                    account_alias = value.eq_ignore_ascii_case("xai-oauth");
+                    bridge_alias = BridgeClient::alias(&value).is_some();
                     provider_flavor = Some(parse_provider_flavor(&value)?);
                 }
             }
@@ -1441,6 +1565,17 @@ pub(super) fn parse_args(args: Vec<String>) -> Result<ShellCommand, String> {
                 index += 1;
                 base_url = Some(required_option_value(&args, index, "--base-url")?);
                 provider_requested = true;
+            }
+            flag if flag == "--auth" || flag.starts_with("--auth=") => {
+                let value = if let Some(value) = flag.strip_prefix("--auth=") {
+                    value.to_string()
+                } else {
+                    index += 1;
+                    required_option_value(&args, index, "--auth")?
+                };
+                if auth_choice.replace(AuthSource::parse(&value)?).is_some() {
+                    return Err("Specify --auth once.".into());
+                }
             }
             "--api-key-env" => {
                 index += 1;
@@ -1490,7 +1625,7 @@ pub(super) fn parse_args(args: Vec<String>) -> Result<ShellCommand, String> {
             arg if arg.starts_with("--resume=") => {
                 resume_thread = Some(arg.trim_start_matches("--resume=").to_string());
             }
-            arg if arg == "--sessions" => list_sessions = true,
+            "--sessions" => list_sessions = true,
             arg if arg.starts_with("--model=") => {
                 model = Some(arg.trim_start_matches("--model=").to_string());
                 provider_requested = true;
@@ -1549,10 +1684,45 @@ pub(super) fn parse_args(args: Vec<String>) -> Result<ShellCommand, String> {
     } else {
         // An endpoint or key supplied on the command line selects API auth unless a provider was explicit.
         if provider_flavor.is_none() && base_url.is_none() && api_key_env.is_none() {
-            provider_flavor = configured_env("OPPI_RUNTIME_WORKER_PROVIDER")
-                .as_deref()
-                .map(parse_provider_flavor)
-                .transpose()?;
+            if let Some(name) = configured_env("OPPI_RUNTIME_WORKER_PROVIDER") {
+                explicit_openai = name.eq_ignore_ascii_case("openai");
+                account_alias = name.eq_ignore_ascii_case("xai-oauth");
+                bridge_alias = BridgeClient::alias(&name).is_some();
+                provider_flavor = Some(parse_provider_flavor(&name)?);
+            }
+            if auth_choice.is_none() {
+                auth_choice = configured_env("OPPI_RUNTIME_WORKER_AUTH")
+                    .as_deref()
+                    .map(AuthSource::parse)
+                    .transpose()?;
+            }
+        }
+        let kiro_key = provider_flavor == Some(DirectProviderFlavor::Kiro)
+            && auth_choice == Some(AuthSource::Token);
+        if bridge_alias && !kiro_key && !auth_choice.get_or_insert(AuthSource::Bridge).is_bridge() {
+            return Err("A subscription alias requires --auth bridge. Choose the API provider explicitly for API billing.".into());
+        }
+        if account_alias {
+            let source = auth_choice.get_or_insert_with(|| AuthSource::Account("main".into()));
+            if !matches!(source, AuthSource::Account(_) | AuthSource::Token) {
+                return Err(
+                    "xai-oauth uses an account or token. To use an API key, choose --provider xai."
+                        .into(),
+                );
+            }
+        }
+        if explicit_openai && auth_choice.is_some() {
+            provider_flavor = PiProvider::find("openai").map(DirectProviderFlavor::Catalog);
+        }
+        if auth_choice.is_some() && provider_flavor.is_none() {
+            return Err("Choose --provider together with --auth.".into());
+        }
+        if auth_choice.as_ref().is_some_and(|s| !s.is_environment())
+            && (api_key_env.is_some() || base_url.is_some())
+        {
+            return Err(
+                "Saved credentials cannot be combined with --base-url or --api-key-env.".into(),
+            );
         }
         if matches!(
             provider_flavor,
@@ -1560,10 +1730,95 @@ pub(super) fn parse_args(args: Vec<String>) -> Result<ShellCommand, String> {
         ) {
             base_url = base_url.or_else(|| configured_env("OPPI_RUNTIME_WORKER_BASE_URL"));
             api_key_env = api_key_env.or_else(|| configured_env("OPPI_RUNTIME_WORKER_API_KEY_ENV"));
-        } else if api_key_env.is_some() {
+            // Explicit launcher or worker settings always outrank a saved setup choice.
+            if provider_flavor.is_none() && base_url.is_none() && api_key_env.is_none() {
+                let invalid = "Invalid saved connection. Start with --provider and repeat /setup.";
+                let settings=read_json_or_empty(&role_profile_settings_path()).map_err(|_|"Unable to read settings. Check settings.json or choose --provider explicitly.")?;
+                if !settings.is_object()
+                    || settings.get("oppi").is_some_and(|oppi| !oppi.is_object())
+                {
+                    return Err(invalid.into());
+                }
+                let saved = &settings["oppi"]["startupProvider"];
+                if settings["oppi"].get("startupProvider").is_some()
+                    && (!saved["id"].is_string()
+                        || saved.get("apiKeyEnv").is_some_and(|k| {
+                            !k.is_string()
+                                || !saved["authSource"].is_null()
+                                || matches!(
+                                    saved["id"].as_str(),
+                                    Some(GITHUB_COPILOT_PROVIDER_ID | OPENAI_CODEX_PROVIDER_ID)
+                                )
+                        }))
+                {
+                    return Err(invalid.into());
+                }
+                if let Some(value) = saved.get("authSource") {
+                    auth_choice = Some(serde_json::from_value(value.clone()).map_err(|_| invalid)?);
+                }
+                match saved["id"].as_str() {
+                    Some("kiro") if auth_choice == Some(AuthSource::Bridge) => {
+                        provider_flavor = Some(DirectProviderFlavor::Kiro)
+                    }
+                    Some("google") if auth_choice.as_ref().is_some_and(|s| !s.is_environment()) => {
+                        provider_flavor = Some(DirectProviderFlavor::Google);
+                    }
+                    Some("google") => {
+                        provider_flavor = Some(DirectProviderFlavor::Google);
+                        api_key_env = Some(saved["apiKeyEnv"].as_str()
+                            .filter(|name| GEMINI_KEY_NAMES.contains(name))
+                            .ok_or("Invalid Gemini key setting. Use --provider gemini and repeat /setup.")?.into());
+                    }
+                    Some(OPENAI_CODEX_PROVIDER_ID) => {
+                        provider_flavor = Some(DirectProviderFlavor::OpenAiCodex)
+                    }
+                    Some(GITHUB_COPILOT_PROVIDER_ID) => {
+                        provider_flavor = Some(DirectProviderFlavor::GitHubCopilot)
+                    }
+                    Some(id) => {
+                        provider_flavor = PiProvider::find(id).map(DirectProviderFlavor::Catalog);
+                        api_key_env = saved["apiKeyEnv"].as_str().map(str::to_owned);
+                        if provider_flavor.is_none() {
+                            return Err("Saved provider unavailable. Use --provider to choose a provider and repeat /setup.".into());
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        if provider_flavor == Some(DirectProviderFlavor::Google) {
+            if base_url.is_some() {
+                return Err("Gemini uses Google's fixed API endpoint. Remove --base-url.".into());
+            }
+            if api_key_env
+                .as_deref()
+                .is_some_and(|name| !GEMINI_KEY_NAMES.contains(&name))
+            {
+                return Err(
+                    "Gemini accepts only GEMINI_API_KEY or GOOGLE_API_KEY references.".into(),
+                );
+            }
+        } else if let Some(DirectProviderFlavor::Catalog(p)) = provider_flavor {
+            if base_url.is_some()
+                || api_key_env.as_deref().is_some_and(|key| {
+                    !p.accepts_key(key) || auth_choice.as_ref().is_some_and(|s| !s.is_environment())
+                })
+            {
+                return Err(format!(
+                    "{} uses a fixed endpoint and {}. Remove custom credential or URL flags.",
+                    p.spec().name,
+                    p.spec().env
+                ));
+            }
+        } else if api_key_env.is_some()
+            && provider_flavor.is_some_and(|p| p != DirectProviderFlavor::OpenAiCompatible)
+        {
             return Err("--api-key-env requires an OpenAI-compatible provider".to_string());
         }
-        if api_key_env
+        if matches!(
+            provider_flavor,
+            None | Some(DirectProviderFlavor::OpenAiCompatible)
+        ) && api_key_env
             .as_deref()
             .is_some_and(|name| !is_safe_api_key_env_name(name))
         {
@@ -1584,7 +1839,22 @@ pub(super) fn parse_args(args: Vec<String>) -> Result<ShellCommand, String> {
             Some(ProviderConfig::OpenAiCompatible(config)) => Some(config.flavor),
             _ => None,
         });
+        if !interactive && !prompt_parts.is_empty() && model.is_none() {
+            model = configured_env("OPPI_RUNTIME_WORKER_MODEL");
+        }
+        let bridge = if kiro_key || auth_choice.as_ref().is_some_and(AuthSource::is_bridge) {
+            Some(
+                flavor
+                    .and_then(|f| BridgeClient::for_id(f.id()))
+                    .ok_or("Unsupported subscription bridge.")?,
+            )
+        } else {
+            None
+        };
         let model = model.or_else(|| match flavor {
+            _ if bridge.is_some() => None,
+            Some(DirectProviderFlavor::Catalog(_)) => None,
+            Some(DirectProviderFlavor::Google) => configured_env("OPPI_GEMINI_MODEL"),
             Some(DirectProviderFlavor::GitHubCopilot) => {
                 configured_env("OPPI_RUNTIME_WORKER_MODEL")
                     .or_else(|| configured_env("OPPI_GITHUB_COPILOT_MODEL"))
@@ -1607,10 +1877,13 @@ pub(super) fn parse_args(args: Vec<String>) -> Result<ShellCommand, String> {
             } else {
                 DirectProviderFlavor::OpenAiCodex
             });
+            let model = model.or_else(|| bridge.map(|client| client.defaults()[0].to_owned()));
             let model = match (model, flavor) {
                 (Some(value), _) if !value.trim().is_empty() => value,
                 (None, DirectProviderFlavor::OpenAiCodex) => OPENAI_CODEX_DEFAULT_MODEL.to_string(),
                 (None, DirectProviderFlavor::GitHubCopilot) => GITHUB_COPILOT_DEFAULT_MODEL.to_string(),
+                (None, DirectProviderFlavor::Catalog(p)) => p.spec().initial.clone(),
+                (None, DirectProviderFlavor::Google) => GEMINI_MODEL_CATALOG[0].to_owned(),
                 (None, DirectProviderFlavor::OpenAiCompatible) if !direct => OPENAI_DIRECT_DEFAULT_MODEL.to_string(),
                 _ => return Err("Pass --model or set OPPI_RUNTIME_WORKER_MODEL for the OpenAI-compatible endpoint.".into()),
             };
@@ -1619,6 +1892,7 @@ pub(super) fn parse_args(args: Vec<String>) -> Result<ShellCommand, String> {
                 model,
                 base_url,
                 api_key_env,
+                auth_source: auth_choice.unwrap_or_default(),
                 provider_id: None,
                 system_prompt: None,
                 temperature: None,
@@ -1628,6 +1902,24 @@ pub(super) fn parse_args(args: Vec<String>) -> Result<ShellCommand, String> {
                 stream,
             }
         };
+        oppi_core::accounts::validate_source(config.flavor, &config.auth_source)?;
+        if let Some(client) = bridge.filter(|c| *c != BridgeClient::GitLab) {
+            client.validate_model(&config.model)?;
+            if fast == Some(true)
+                || temperature.is_some()
+                || (client != BridgeClient::Claude && max_output_tokens.is_some())
+            {
+                return Err("This subscription client does not support these speed, temperature or output overrides.".into());
+            }
+        } else if let DirectProviderFlavor::Catalog(p) = config.flavor
+            && p.model(&config.model)
+                .is_none_or(|m| !m.available_to(&config.auth_source))
+        {
+            return Err(format!(
+                "Unknown model for {}. Start without --model and use /model to see available choices.",
+                p.spec().name
+            ));
+        }
         config.system_prompt = system_prompt.or(config.system_prompt);
         config.modes.fast = fast;
         if let Some(effort) = reasoning_effort {
@@ -1638,6 +1930,14 @@ pub(super) fn parse_args(args: Vec<String>) -> Result<ShellCommand, String> {
             } else {
                 let level = normalize_thinking_level(&effort)
                     .ok_or("Unknown effort. Choose off, minimal, low, medium, high, xhigh, max, persistent or auto.")?;
+                if let Some(client) = bridge.filter(|c| *c != BridgeClient::GitLab)
+                    && !client.efforts(&config.model).contains(&level.as_str())
+                {
+                    return Err(
+                        "This model does not support that effort. Use --effort auto or /model."
+                            .into(),
+                    );
+                }
                 config.reasoning_effort = Some(level.as_str().to_string());
             }
         }
@@ -1657,6 +1957,11 @@ pub(super) fn parse_args(args: Vec<String>) -> Result<ShellCommand, String> {
         interactive = false;
     } else {
         interactive |= initial_prompt.is_none();
+    }
+    if interactive
+        && matches!(&provider, ProviderConfig::OpenAiCompatible(c) if c.flavor == DirectProviderFlavor::Kiro && c.auth_source == AuthSource::Token)
+    {
+        return Err("KIRO_API_KEY is for non-interactive jobs. Pass a prompt or use /login subscription kiro.".into());
     }
     Ok(ShellCommand {
         initial_prompt,
@@ -1728,6 +2033,26 @@ fn print_help() {
   oppi --list-sessions         Show saved sessions
   oppi --resume <thread-id>    Continue a session from the same directory
   oppi --mock "hello"          Test locally without a model account
+  oppi --provider claude-subscription [--model sonnet] [prompt]
+                               Use Claude.ai through Claude Code with OPPi tools.
+  oppi --provider anthropic    Use OPPi tools with ANTHROPIC_API_KEY
+  oppi --provider opencode     OpenCode Zen using OPENCODE_API_KEY
+  oppi --provider opencode-go  OpenCode Go plan using OPENCODE_API_KEY
+  oppi --provider gemini-subscription [--model <id>] [prompt]
+                               Use Gemini through Antigravity with OPPi tools.
+  oppi --provider muse-code [--model <id>] [prompt]
+                               Use a Muse Code plan with Contributor mode off.
+  oppi --provider kimi-subscription | kimi-cn-subscription
+                               Use Kimi Code Global or China with OPPi tools.
+  oppi --provider grok-subscription [--model <id>] [prompt]
+                               Grok Build may use additional requests for titles.
+  oppi --provider copilot-cli  GitHub Copilot CLI login with OPPi tools.
+  oppi --provider mistral-vibe Mistral Vibe browser login with OPPi tools.
+  oppi --provider kiro          Kiro CLI account with OPPi project tools.
+  oppi --provider glab          GitLab Duo through your GitLab CLI account
+  oppi --provider kiro --auth token "Check tests"  Use KIRO_API_KEY in an isolated non-interactive job.
+  oppi --provider claude-external | gemini-external
+                               Open the separate agent with its own permissions.
   oppi --start-hindsight       Preview Docker setup. Add --yes to start.
   oppi mem model [provider] [id]  Preview Hindsight's own model. Add --yes to apply.
   oppi --update-hindsight [1.3.x]  Preview an upgrade on a copy. Add --yes to apply.
@@ -1737,9 +2062,11 @@ Use /login to connect, /model to choose a model, /permissions to review
 access, /help for commands and /exit to save and leave.
 
 Options
-  --provider <name>   openai-codex, github-copilot or openai-compatible
+  --provider <name>   openai-codex, github-copilot, gemini (API), openai-compatible,
+                      anthropic, opencode, opencode-go and more in /login api
   --model <id>        Model identifier
   --base-url <url>    OpenAI-compatible API endpoint
+  --auth <source>      env, saved-key[:name], account[:name], bridge[:name], token, cloud[:name] or local
   --api-key-env <var> Environment variable holding an API key
   --effort <level>    Reasoning level, including max and persistent where available
   --fast | --no-fast  Request or disable priority speed. /fast status compares usage rates.

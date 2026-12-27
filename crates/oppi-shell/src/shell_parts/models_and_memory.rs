@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn current_provider_model(provider: &ProviderConfig) -> Option<&str> {
     match provider {
+        ProviderConfig::Disconnected => None,
         ProviderConfig::Mock => Some(MOCK_MODEL_ID),
         ProviderConfig::OpenAiCompatible(config) => Some(config.model.as_str()),
     }
@@ -9,13 +10,13 @@ pub(super) fn current_provider_model(provider: &ProviderConfig) -> Option<&str> 
 
 pub(super) fn provider_name(provider: &ProviderConfig) -> &str {
     match provider {
+        ProviderConfig::Disconnected => "disconnected",
         ProviderConfig::Mock => "mock",
         ProviderConfig::OpenAiCompatible(config) => match config.flavor {
             DirectProviderFlavor::OpenAiCompatible => {
                 config.provider_id.as_deref().unwrap_or("openai-compatible")
             }
-            DirectProviderFlavor::OpenAiCodex => "openai-codex",
-            DirectProviderFlavor::GitHubCopilot => "github-copilot",
+            flavor => flavor.id(),
         },
     }
 }
@@ -23,7 +24,9 @@ pub(super) fn provider_name(provider: &ProviderConfig) -> &str {
 pub(super) fn display_provider_id(provider: &ProviderConfig) -> &str {
     match provider {
         ProviderConfig::Mock => "local-test",
-        ProviderConfig::OpenAiCompatible(_) => provider_name(provider),
+        ProviderConfig::OpenAiCompatible(_) | ProviderConfig::Disconnected => {
+            provider_name(provider)
+        }
     }
 }
 
@@ -132,12 +135,40 @@ fn is_reasoning_capable_model(provider: &ProviderConfig, model: &str) -> bool {
         || is_anthropic_like_model(provider, model)
         || id.contains("gemini-2.5")
         || id.contains("gemini-3")
+        || GEMINI_MODEL_CATALOG.contains(&model)
 }
 
 pub(super) fn allowed_effort_levels_for_model(
     provider: &ProviderConfig,
     model: &str,
 ) -> Vec<ThinkingLevel> {
+    if let Some(client) = provider.bridge().filter(|c| *c != BridgeClient::GitLab) {
+        if let ProviderConfig::OpenAiCompatible(c) = provider
+            && let Some(cap) = c.modes.catalog.get(model)
+            && !cap.levels.is_empty()
+        {
+            return cap.levels.clone();
+        }
+        return client
+            .efforts(model)
+            .iter()
+            .filter_map(|s| normalize_thinking_level(s))
+            .collect();
+    }
+    let spec = match provider {
+        ProviderConfig::OpenAiCompatible(c) => c.flavor.catalog_model(model),
+        _ => None,
+    };
+    if let Some(spec) = spec {
+        return spec
+            .levels
+            .iter()
+            .filter_map(|s| normalize_thinking_level(s))
+            .collect();
+    }
+    if provider.catalog_provider().is_some() {
+        return vec![ThinkingLevel::Off];
+    }
     let capability = codex_capability(provider, model);
     if let Some(cap) = capability
         && !cap.levels.is_empty()
@@ -183,6 +214,18 @@ pub(super) fn allowed_effort_levels_for_provider(provider: &ProviderConfig) -> V
 
 pub(super) fn recommended_effort_level_for_provider(provider: &ProviderConfig) -> ThinkingLevel {
     let model = current_provider_model(provider).unwrap_or("unknown");
+    if provider.bridge().is_some() || provider.catalog_provider().is_some() {
+        let levels = allowed_effort_levels_for_model(provider, model);
+        return [
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::Low,
+        ]
+        .into_iter()
+        .find(|l| levels.contains(l))
+        .or_else(|| levels.first().copied())
+        .unwrap_or(ThinkingLevel::Off);
+    }
     if let Some(cap) = codex_capability(provider, model) {
         if let Some(recommended) = cap.recommended {
             return recommended;
@@ -234,7 +277,7 @@ pub(super) fn recommended_effort_level_for_provider(provider: &ProviderConfig) -
 
 pub(super) fn current_effort_level_for_provider(provider: &ProviderConfig) -> ThinkingLevel {
     match provider {
-        ProviderConfig::Mock => ThinkingLevel::Off,
+        ProviderConfig::Mock | ProviderConfig::Disconnected => ThinkingLevel::Off,
         ProviderConfig::OpenAiCompatible(config) => {
             normalize_current_thinking_level(config.reasoning_effort.as_deref())
         }
@@ -246,7 +289,11 @@ pub(super) fn effort_level_label_for_provider(
     level: ThinkingLevel,
 ) -> &'static str {
     let model = current_provider_model(provider).unwrap_or("unknown");
-    if level == ThinkingLevel::XHigh && is_anthropic_like_model(provider, model) {
+    if level == ThinkingLevel::XHigh
+        && provider.bridge().is_none()
+        && provider.catalog_provider().is_none()
+        && is_anthropic_like_model(provider, model)
+    {
         "Max"
     } else {
         level.label()
@@ -255,7 +302,10 @@ pub(super) fn effort_level_label_for_provider(
 
 pub(super) fn set_provider_effort_level(provider: &mut ProviderConfig, level: ThinkingLevel) {
     if let ProviderConfig::OpenAiCompatible(config) = provider {
-        config.reasoning_effort = if level == ThinkingLevel::Off {
+        config.reasoning_effort = if level == ThinkingLevel::Off
+            && (config.bridge().is_some()
+                || !matches!(config.flavor, DirectProviderFlavor::Catalog(_)))
+        {
             None
         } else {
             Some(level.as_str().to_string())
@@ -291,6 +341,7 @@ pub(super) fn apply_saved_reasoning_effort(
 pub(super) fn compatible_effort(provider: &ProviderConfig, level: ThinkingLevel) -> ThinkingLevel {
     let allowed = allowed_effort_levels_for_provider(provider);
     if level == ThinkingLevel::Max
+        && provider.bridge() != Some(BridgeClient::Claude)
         && !allowed.contains(&level)
         && allowed.contains(&ThinkingLevel::XHigh)
     {
@@ -317,6 +368,12 @@ pub(super) fn format_effort_status(provider: &ProviderConfig) -> String {
     let current = current_effort_level_for_provider(provider);
     let recommended = recommended_effort_level_for_provider(provider);
     let allowed = allowed_effort_levels_for_provider(provider);
+    if allowed.is_empty() {
+        return format!(
+            "Effort  Client default\n{} controls reasoning for this connection.",
+            provider.label()
+        );
+    }
     let allowed_text = allowed
         .iter()
         .map(|level| level.as_str())
@@ -343,16 +400,18 @@ pub(super) fn effort_status_json(provider: &ProviderConfig) -> Value {
         "recommended": recommended.as_str(),
         "recommendedLabel": effort_level_label_for_provider(provider, recommended),
         "allowed": allowed.iter().map(|level| level.as_str()).collect::<Vec<_>>(),
-        "reasoningCapable": allowed.as_slice() != [ThinkingLevel::Off],
+        "reasoningCapable": !allowed.is_empty() && allowed.as_slice() != [ThinkingLevel::Off],
         "fastSupported": fast_status(provider).0,
         "fastMode": fast_status(provider).1,
     })
 }
 
-pub(super) fn native_model_catalog_for_provider(
-    provider: &ProviderConfig,
-) -> &'static [&'static str] {
-    match provider {
+pub(super) fn native_model_catalog_for_provider(provider: &ProviderConfig) -> Vec<&'static str> {
+    if let Some(client) = provider.bridge() {
+        return client.defaults().to_vec();
+    }
+    let builtin: &[&'static str] = match provider {
+        ProviderConfig::Disconnected => &[],
         ProviderConfig::Mock => &[MOCK_MODEL_ID],
         ProviderConfig::OpenAiCompatible(config)
             if config.flavor == DirectProviderFlavor::OpenAiCompatible
@@ -370,8 +429,17 @@ pub(super) fn native_model_catalog_for_provider(
             }
             DirectProviderFlavor::OpenAiCodex => OPENAI_CODEX_MODEL_CATALOG,
             DirectProviderFlavor::GitHubCopilot => GITHUB_COPILOT_MODEL_CATALOG,
+            DirectProviderFlavor::Google => &GEMINI_MODEL_CATALOG,
+            DirectProviderFlavor::Kiro => BridgeClient::Kiro.defaults(),
+            DirectProviderFlavor::Catalog(p) => {
+                return p
+                    .models_for(&config.auth_source)
+                    .map(|(id, _)| id)
+                    .collect();
+            }
         },
-    }
+    };
+    builtin.to_vec()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -461,7 +529,11 @@ impl NativeModelCatalogEntry {
     }
 }
 
-fn model_ref_for_provider(provider: &ProviderConfig, model: &str, role: Option<&str>) -> ModelRef {
+pub(super) fn model_ref_for_provider(
+    provider: &ProviderConfig,
+    model: &str,
+    role: Option<&str>,
+) -> ModelRef {
     ModelRef {
         id: model.to_string(),
         provider: provider_name(provider).to_string(),
@@ -507,6 +579,7 @@ pub(super) fn models_json_path() -> PathBuf {
 
 fn provider_aliases_for_models_json(provider: &ProviderConfig) -> Vec<String> {
     match provider {
+        ProviderConfig::Disconnected => vec![],
         ProviderConfig::Mock => vec!["mock".to_string()],
         ProviderConfig::OpenAiCompatible(config)
             if config.flavor == DirectProviderFlavor::OpenAiCompatible
@@ -526,6 +599,9 @@ fn provider_aliases_for_models_json(provider: &ProviderConfig) -> Vec<String> {
             }
             DirectProviderFlavor::OpenAiCodex => vec!["openai-codex".to_string()],
             DirectProviderFlavor::GitHubCopilot => vec!["github-copilot".to_string()],
+            DirectProviderFlavor::Google => vec!["google".into(), "gemini".into()],
+            DirectProviderFlavor::Kiro => vec!["kiro".into()],
+            DirectProviderFlavor::Catalog(_) => vec![],
         },
     }
 }
@@ -536,6 +612,7 @@ fn native_models_json_builtin_model_ids(provider_name: &str) -> Option<Vec<&'sta
         "openai-compatible" | "openai" => Some(OPENAI_DIRECT_MODEL_CATALOG.to_vec()),
         "openai-codex" => Some(OPENAI_CODEX_MODEL_CATALOG.to_vec()),
         "github-copilot" => Some(GITHUB_COPILOT_MODEL_CATALOG.to_vec()),
+        "google" | "gemini" => Some(GEMINI_MODEL_CATALOG.to_vec()),
         "anthropic" | "meridian" => Some(MERIDIAN_MODEL_CATALOG.to_vec()),
         _ => None,
     }
@@ -866,11 +943,32 @@ pub(super) fn native_model_entries_for_provider_at_path_with_diagnostics(
     provider: &ProviderConfig,
     models_path: &Path,
 ) -> (Vec<NativeModelCatalogEntry>, Vec<String>) {
+    if let Some(client) = provider.bridge().filter(|c| *c != BridgeClient::GitLab) {
+        let models = client
+            .defaults()
+            .iter()
+            .map(|&id| NativeModelCatalogEntry::new(id, id))
+            .collect();
+        return (models, Vec::new());
+    }
+    if let Some(p) = provider.catalog_provider() {
+        let entries = p
+            .models_for(provider.auth_source())
+            .map(|(id, model)| {
+                let mut item = NativeModelCatalogEntry::new(id, id);
+                item.context_window = Some(model.context);
+                item.max_tokens = Some(u64::from(model.max));
+                item.reasoning = Some(model.levels.iter().any(|v| v != "off"));
+                item
+            })
+            .collect();
+        return (entries, Vec::new());
+    }
     let mut seen = BTreeSet::<String>::new();
     let mut out = Vec::<NativeModelCatalogEntry>::new();
     for model in native_model_catalog_for_provider(provider) {
-        if seen.insert((*model).to_string()) {
-            out.push(NativeModelCatalogEntry::new(*model, *model));
+        if seen.insert(model.to_string()) {
+            out.push(NativeModelCatalogEntry::new(model, model));
         }
     }
     let diagnostics = apply_models_json_merge_from_path(provider, models_path, &mut out);
@@ -1026,6 +1124,7 @@ pub(super) fn custom_provider_config_for_model_at_path(
         model: model_id.to_string(),
         base_url: Some(base_url.to_string()),
         api_key_env: Some(api_key.to_string()),
+        auth_source: Default::default(),
         system_prompt: None,
         temperature: None,
         reasoning_effort: None,
@@ -1045,17 +1144,26 @@ fn native_provider_auth_configured_at_paths(
     codex_auth_path: &Path,
     copilot_auth_path: &Path,
 ) -> bool {
-    if models_json_provider_request_auth_configured_at(provider, models_path) {
+    if !provider.auth_source().is_environment() || provider.catalog_provider().is_some() {
+        return provider_setup_advice(provider).is_none();
+    }
+    if matches!(provider,ProviderConfig::OpenAiCompatible(c) if c.flavor == DirectProviderFlavor::OpenAiCompatible)
+        && models_json_provider_request_auth_configured_at(provider, models_path)
+    {
         return true;
     }
     match provider {
+        ProviderConfig::Disconnected => false,
         ProviderConfig::Mock => true,
         ProviderConfig::OpenAiCompatible(config) => match config.flavor {
             DirectProviderFlavor::OpenAiCodex => codex_auth_present_at(codex_auth_path),
             DirectProviderFlavor::GitHubCopilot => {
                 github_copilot_auth_present_at(copilot_auth_path)
             }
-            DirectProviderFlavor::OpenAiCompatible => {
+            DirectProviderFlavor::OpenAiCompatible
+            | DirectProviderFlavor::Google
+            | DirectProviderFlavor::Kiro
+            | DirectProviderFlavor::Catalog(_) => {
                 configured_api_key_env(config).is_some()
                     || provider_uses_meridian_placeholder(config)
             }
@@ -1344,9 +1452,11 @@ pub(super) fn main_model_ids_for_provider(
     }
     // The account catalog arrives before the picker warms the registry.
     // Typing a prefix must not trigger disk or provider lookups on each key.
-    if subscription_config(provider).is_some() && !session.account_models.is_empty() {
+    if !session.account_models.is_empty() {
         return ordered_model_ids(
-            session.session_model(provider),
+            session
+                .session_model(provider)
+                .filter(|id| session.account_models.iter().any(|model| model.id == *id)),
             &session.scoped_model_ids,
             provider,
             session.account_models.iter().map(|model| model.id.as_str()),
@@ -1356,11 +1466,37 @@ pub(super) fn main_model_ids_for_provider(
 }
 
 pub(super) fn provider_api_key_env(config: &OpenAiCompatibleConfig) -> &str {
+    match &config.auth_source {
+        AuthSource::Account(name)
+        | AuthSource::CloudProfile(name)
+        | AuthSource::BridgeProfile(name)
+        | AuthSource::KeyProfile(name) => return name,
+        AuthSource::Token => {
+            return oppi_core::accounts::token_env(config.flavor.id()).unwrap_or("Access token");
+        }
+        AuthSource::Bridge => return config.bridge().map_or("Subscription", BridgeClient::label),
+        AuthSource::Cloud => return "Cloud credentials",
+        AuthSource::Local => return "Loopback · no credentials",
+        AuthSource::SavedKey => return "OPPi saved key",
+        AuthSource::Environment => {}
+    }
     if config.flavor == DirectProviderFlavor::OpenAiCodex {
         return "Pi/OPPi auth store (openai-codex)";
     }
     if config.flavor == DirectProviderFlavor::GitHubCopilot {
         return "Pi/OPPi auth store (github-copilot)";
+    }
+    if let DirectProviderFlavor::Catalog(p) = config.flavor {
+        return config
+            .api_key_env
+            .as_deref()
+            .unwrap_or_else(|| oppi_core::accounts::key_env(p));
+    }
+    if config.flavor == DirectProviderFlavor::Google {
+        return config
+            .api_key_env
+            .as_deref()
+            .unwrap_or_else(|| gemini_api_key_env());
     }
     config
         .api_key_env
@@ -1369,6 +1505,19 @@ pub(super) fn provider_api_key_env(config: &OpenAiCompatibleConfig) -> &str {
 }
 
 fn configured_api_key_env(config: &OpenAiCompatibleConfig) -> Option<String> {
+    if !config.auth_source.is_environment() {
+        return oppi_core::accounts::present(config.flavor.id(), &config.auth_source)
+            .then(|| config.auth_source.label());
+    }
+    if matches!(
+        config.flavor,
+        DirectProviderFlavor::Catalog(_) | DirectProviderFlavor::Google
+    ) {
+        let name = provider_api_key_env(config);
+        return configured_env(name)
+            .filter(|v| oppi_core::accounts::key_valid(v))
+            .map(|_| name.to_owned());
+    }
     if let Some(name) = config.api_key_env.as_deref() {
         return env::var(name)
             .ok()
@@ -1393,6 +1542,9 @@ fn configured_api_key_env(config: &OpenAiCompatibleConfig) -> Option<String> {
 }
 
 pub(super) fn provider_auth_present(config: &OpenAiCompatibleConfig) -> bool {
+    if !config.auth_source.is_environment() {
+        return configured_api_key_env(config).is_some();
+    }
     if config.flavor == DirectProviderFlavor::OpenAiCodex {
         return codex_auth_present_at(&auth_store_path());
     }
@@ -1403,11 +1555,70 @@ pub(super) fn provider_auth_present(config: &OpenAiCompatibleConfig) -> bool {
 }
 
 pub(super) fn provider_setup_advice(provider: &ProviderConfig) -> Option<String> {
+    if matches!(provider, ProviderConfig::Disconnected) {
+        return Some(DISCONNECTED.into());
+    }
     let ProviderConfig::OpenAiCompatible(config) = provider else {
         return None;
     };
     if provider_auth_present(config) {
-        return None;
+        return oppi_core::accounts::check_destination(
+            config.flavor,
+            &config.auth_source,
+            &config.model,
+        )
+        .err();
+    }
+    match &config.auth_source {
+        AuthSource::Account(name) => {
+            return Some(format!(
+                "Reconnect with /login account {} {name}. API keys will not be used.",
+                config.flavor.id()
+            ));
+        }
+        AuthSource::Token => {
+            return Some(format!(
+                "Set {} to a current access token for {}.",
+                provider_api_key_env(config),
+                config.flavor.id()
+            ));
+        }
+        AuthSource::Bridge => return config.bridge().map(|client| client.install().into()),
+        AuthSource::BridgeProfile(_) => {
+            return config.bridge().map(|client| {
+                if client.installed() {
+                    client.sign_in_hint(&config.auth_source)
+                } else {
+                    client.install().into()
+                }
+            });
+        }
+        AuthSource::Cloud => return oppi_core::accounts::cloud_advice(config.flavor.id()),
+        AuthSource::CloudProfile(name) => {
+            return Some(format!(
+                "Create this profile with /login cloud {} {name}.",
+                config.flavor.id()
+            ));
+        }
+        AuthSource::Local => {
+            return Some(
+                "Choose a local server with /login local <provider>. Check the loopback address."
+                    .into(),
+            );
+        }
+        AuthSource::KeyProfile(name) => {
+            return Some(format!(
+                "Add this key with /login key {} --name {name} in the terminal.",
+                config.flavor.id()
+            ));
+        }
+        AuthSource::SavedKey => {
+            return Some(format!(
+                "Save a key with /login key {} in the terminal.",
+                config.flavor.id()
+            ));
+        }
+        AuthSource::Environment => {}
     }
     Some(match config.flavor {
         DirectProviderFlavor::OpenAiCodex => {
@@ -1416,6 +1627,23 @@ pub(super) fn provider_setup_advice(provider: &ProviderConfig) -> Option<String>
         DirectProviderFlavor::GitHubCopilot => {
             "Use /login github-copilot to connect your account.".to_string()
         }
+        DirectProviderFlavor::Catalog(p) => format!(
+            "Set {} privately before launching OPPi, then use /login api {}. Use a provider API key and keep it out of chat.{}",
+            provider_api_key_env(config),
+            p.id(),
+            if p.id() == "anthropic" {
+                " For Claude Console profiles use /login claude."
+            } else if p.is_opencode() {
+                " Get a key from https://opencode.ai/console."
+            } else {
+                ""
+            }
+        ),
+        DirectProviderFlavor::Kiro => BridgeClient::Kiro.reconnect().into(),
+        DirectProviderFlavor::Google => format!(
+            "Set {} privately before launch. Get a Gemini key at https://aistudio.google.com/apikey. Do not paste it in chat.",
+            provider_api_key_env(config)
+        ),
         DirectProviderFlavor::OpenAiCompatible => format!(
             "Set {} before starting OPPi or choose /login.",
             provider_api_key_env(config)
@@ -1431,7 +1659,7 @@ pub(super) fn provider_auth_status_label(config: &OpenAiCompatibleConfig) -> &'s
             "missing"
         };
     }
-    if config.flavor == DirectProviderFlavor::GitHubCopilot {
+    if config.flavor == DirectProviderFlavor::GitHubCopilot && config.auth_source.is_environment() {
         return if github_copilot_auth_present_at(&github_copilot_auth_store_path()) {
             "stored oauth"
         } else {
@@ -1439,7 +1667,18 @@ pub(super) fn provider_auth_status_label(config: &OpenAiCompatibleConfig) -> &'s
         };
     }
     if configured_api_key_env(config).is_some() {
-        "present"
+        match config.auth_source {
+            AuthSource::Environment => "present",
+            AuthSource::Token => "access token",
+            AuthSource::Bridge | AuthSource::BridgeProfile(_) => {
+                "client installed · login checked on send"
+            }
+            AuthSource::Cloud => "cloud credentials",
+            AuthSource::CloudProfile(_) => "cloud profile",
+            AuthSource::Local => "local · no credentials",
+            AuthSource::SavedKey | AuthSource::KeyProfile(_) => "saved API key",
+            AuthSource::Account(_) => "saved account",
+        }
     } else if provider_uses_meridian_placeholder(config) {
         "loopback placeholder"
     } else {
@@ -1455,6 +1694,7 @@ pub(super) fn github_copilot_provider(model: String) -> ProviderConfig {
         // The proxy host belongs to the current token and may change on refresh.
         base_url: None,
         api_key_env: None,
+        auth_source: Default::default(),
         system_prompt: None,
         temperature: None,
         reasoning_effort: None,
@@ -1467,17 +1707,12 @@ pub(super) fn github_copilot_provider(model: String) -> ProviderConfig {
 pub(super) fn default_authenticated_provider_config() -> Option<ProviderConfig> {
     let codex_present = codex_auth_present_at(&auth_store_path());
     let copilot_present = github_copilot_auth_present_at(&github_copilot_auth_store_path());
-    default_authenticated_provider_config_from_state(
-        codex_present,
-        copilot_present,
-        !codex_present && !copilot_present && meridian_reachable(),
-    )
+    default_authenticated_provider_config_from_state(codex_present, copilot_present)
 }
 
 pub(super) fn default_authenticated_provider_config_from_state(
     codex_present: bool,
     copilot_present: bool,
-    claude_bridge_reachable: bool,
 ) -> Option<ProviderConfig> {
     if codex_present {
         return Some(ProviderConfig::OpenAiCompatible(
@@ -1487,6 +1722,7 @@ pub(super) fn default_authenticated_provider_config_from_state(
                 model: OPENAI_CODEX_DEFAULT_MODEL.to_string(),
                 base_url: None,
                 api_key_env: None,
+                auth_source: Default::default(),
                 system_prompt: None,
                 temperature: None,
                 reasoning_effort: None,
@@ -1499,12 +1735,6 @@ pub(super) fn default_authenticated_provider_config_from_state(
 
     if copilot_present {
         return Some(github_copilot_provider(GITHUB_COPILOT_DEFAULT_MODEL.into()));
-    }
-
-    if claude_bridge_reachable {
-        return Some(ProviderConfig::OpenAiCompatible(meridian_provider_config(
-            None,
-        )));
     }
 
     None
@@ -1728,7 +1958,7 @@ pub(super) fn install_meridian_package() -> Result<String, String> {
         .map_err(|error| format!("spawn npm install: {error}"))?;
     if output.status.success() && managed_meridian_bin_path().exists() {
         Ok(format!(
-            "Installed Meridian bridge {} into {}. Next: run `claude login` if needed, choose a model with `/model`, then `/login subscription claude start`.",
+            "Installed Meridian bridge {} into {}. Next: run `claude auth login` if needed, choose a model with `/model`, then `/meridian start`.",
             spec,
             format_path_for_display(&root)
         ))

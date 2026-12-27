@@ -1,16 +1,16 @@
 # OPPi
 
-**A Rust coding assistant for your terminal.** Plan a change, inspect a patch and pick up the same conversation tomorrow. Connect ChatGPT, GitHub Copilot or a [local model](docs/windows-portable.md#configuration-and-troubleshooting).
+**A Rust coding assistant for your terminal.** Plan a change, inspect a patch and pick up the same conversation tomorrow. Connect Claude, ChatGPT, Gemini, GitHub Copilot or a [local model](docs/windows-portable.md#configuration-and-troubleshooting).
 
-[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.1.0/OPPi-1.1.0-win32-x64.zip) · [Install with npm](#install-with-npm) · [Screenshots](#a-session-in-pictures) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.1.0)
+[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.2.0/OPPi-1.2.0-win32-x64.zip) · [Install with npm](#install-with-npm) · [Screenshots](#a-session-in-pictures) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.2.0) · [Compare providers](docs/provider-parity.md)
 
 ![OPPi in a Windows terminal, with project shortcuts and the GitHub Copilot status bar](docs/images/oppi-home.png)
 
 ## Install the Rust app
 
-**OPPi 1.1.0 for Windows x64** includes the Rust terminal and local server. [What’s new in 1.1.0](CHANGELOG.md#110---2026-12-22)
+**OPPi 1.2.0 for Windows x64** includes the Rust terminal and local server. [What’s new in 1.2.0](CHANGELOG.md#120---2026-12-27)
 
-**OPPi 1.1.0 is unsigned.** We’re preparing for free Windows signing through SignPath Foundation. See our [Code signing policy](docs/code-signing.md) and [Privacy policy](docs/privacy.md).
+**OPPi 1.2.0 is unsigned.** We’re preparing for free Windows signing through SignPath Foundation. See our [Code signing policy](docs/code-signing.md) and [Privacy policy](docs/privacy.md).
 
 ### Install with npm
 
@@ -26,11 +26,11 @@ oppi-rs
 
 [View on npm](https://www.npmjs.com/package/@oppiai/native) · [Windows installation help](docs/cli-reference.md#if-an-npm-install-script-cannot-find-node-on-windows) · [Install from GitHub](#install-with-npm-from-github)
 
-The 1.1.0 npm package includes the Rust terminal, local server and management commands. It installs without additional npm dependencies. [Dependency and credential details](docs/cli-reference.md#npm-dependencies)
+The 1.2.0 npm package includes the Rust terminal, local server and management commands. It installs without additional npm dependencies. [Dependency and credential details](docs/cli-reference.md#npm-dependencies)
 
 ### Portable ZIP
 
-[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.1.0/OPPi-1.1.0-win32-x64.zip). Extract **all** files together. Open PowerShell in the extracted folder.
+[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.2.0/OPPi-1.2.0-win32-x64.zip). Extract **all** files together. Open PowerShell in the extracted folder.
 
 ```powershell
 $oppi = (Resolve-Path .\oppi.exe).Path
@@ -43,14 +43,14 @@ In that PowerShell window, change to your project folder and run `& $oppi`. Keep
 ### Install with npm from GitHub
 
 <details>
-<summary>Install the exact 1.1.0 Rust package without changing global commands</summary>
+<summary>Install the exact 1.2.0 Rust package without changing global commands</summary>
 
 With x64 Node.js 20.6 or newer, run this in PowerShell. It installs just the native package in your user folder.
 
 ```powershell
-$release = "https://github.com/RemindZ/oppi/releases/download/v1.1.0"
-$dir = Join-Path $env:LOCALAPPDATA "Programs\OPPi\1.1.0"
-npm.cmd install --prefix "$dir" --ignore-scripts "$release/oppiai-native-1.1.0.tgz"
+$release = "https://github.com/RemindZ/oppi/releases/download/v1.2.0"
+$dir = Join-Path $env:LOCALAPPDATA "Programs\OPPi\1.2.0"
+npm.cmd install --prefix "$dir" --ignore-scripts "$release/oppiai-native-1.2.0.tgz"
 if ($LASTEXITCODE) { throw "OPPi installation failed" }
 $oppi = Join-Path $dir "node_modules\.bin\oppi-native.cmd"
 & $oppi --version
@@ -60,7 +60,7 @@ $oppi = Join-Path $dir "node_modules\.bin\oppi-native.cmd"
 Open a project you trust and run `& $oppi`. You can start OPPi again in a new PowerShell window with the same installed launcher.
 
 ```powershell
-$oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.1.0\node_modules\.bin\oppi-native.cmd"
+$oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.2.0\node_modules\.bin\oppi-native.cmd"
 & $oppi
 ```
 
@@ -68,11 +68,36 @@ $oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.1.0\node_modules\.bin\oppi-native.cmd
 
 ## Your first session
 
-1. Choose **ChatGPT** or **GitHub Copilot** in setup. You can skip sign-in and return with `/setup`. For Copilot, enter the device code on GitHub, then use `/model` to pick a model.
+1. Choose an account in setup or skip sign-in and return with `/setup`. For Copilot, enter the device code on GitHub and use `/model` to pick a model.
 2. Choose `/permissions read-only` to explore. The usual `auto-review` mode can approve actions automatically.
 3. Try **Where does this app start, and which test covers it?** Use `/plan` before editing, `/diff` to inspect changes and `/exit` to get a resume command.
 
-With both accounts saved and the global npm launcher installed, run `oppi-rs --provider github-copilot` to choose Copilot. In a running session use `/login github-copilot`. [Provider options](docs/cli-reference.md#github-copilot)
+## Connect a provider
+
+See the [account guide](docs/providers.md) and [Pi / Oh My Pi comparison](docs/provider-parity.md). The Windows ZIP includes `providers.html`, a searchable offline guide to 118 model connections.
+
+Open `/login` to choose a saved connection, browser login, private key or local server. Confirm the provider and billing method in `/usage`, then choose a model with `/model`. Press **Shift+Tab** in the picker or use [`/model refresh`](docs/providers.md#model-lists) to check availability. Save a startup choice through `/setup`. Never paste a key into the chat.
+
+| Connect | In the Rust terminal |
+| --- | --- |
+| ChatGPT | `/login account openai` or select an existing Codex connection |
+| Claude.ai plan | Install [Claude Code](https://code.claude.com/docs/en/setup), then use `/login subscription claude` and `/model sonnet`. Use `/login claude` → **Add Claude.ai profile** for [separate work and personal logins](docs/providers.md#claude). OPPi runs the tools and checks permissions. |
+| Google AI, Muse Code, Kimi, Grok, Copilot CLI, GitLab Duo, Kiro or Mistral Vibe | Choose a [subscription client](docs/providers.md#subscription-clients) in `/login`. For Google, install Antigravity CLI and run `/login subscription google`. |
+| Claude API | `/login claude` for a Console profile, developer key or workload identity. [Sign in by browser or code](docs/providers.md#claude) with the optional Anthropic helper. |
+| Claude through a cloud account | [Choose the billed workspace](docs/providers.md#claude-through-a-cloud-provider) in `/login claude`. Foundry, Claude on Google Cloud, Vertex, Claude Platform on AWS and Bedrock use separate connections. |
+| GitHub Copilot | `/login copilot` for Copilot CLI, a fine-grained token or [personal and enterprise device login](docs/providers.md#github-copilot) |
+| Gemini API | `/login key google browser` or connect your Google Cloud project |
+| Kimi Code | `/login key kimi-code-global` or `/login key kimi-coding` for China |
+| Meta or xAI API | `/login key meta browser` or `/login key xai browser` |
+| OpenRouter | `/login account openrouter` to authorize a key with a spending limit. Add `--no-browser` to sign in on another device. |
+| OpenCode | `/login key opencode` for Zen or `/login key opencode-go` for Go |
+| Ollama | `/login local ollama` with your local server running |
+
+To keep work and personal keys separate, press **Tab** on a provider in `/login key`. For example, `/login key anthropic --name studio` saves a key. `/login saved anthropic studio` selects it again. Workers can use `--provider anthropic --auth saved-key:studio`.
+
+| First-time account setup | Review usage after a tool call |
+| --- | --- |
+| [![Connect a provider in OPPi for Windows](docs/images/oppi-account-setup.png)](docs/images/oppi-account-setup.png) | [![Copilot CLI usage from two simulated calls](docs/images/oppi-usage.png)](docs/images/oppi-usage.png) |
 
 ## A session in pictures
 
@@ -80,11 +105,15 @@ These screenshots show a sample project using local model fixtures. Select any i
 
 | Choose an account with `/setup` | Search preferences with `/settings` |
 | --- | --- |
-| [![Setup with GitHub Copilot highlighted](docs/images/oppi-setup.png)](docs/images/oppi-setup.png) | [![General settings and sign-in controls](docs/images/oppi-settings.png)](docs/images/oppi-settings.png) |
-| **Review a receipt formatter** | **Inspect the patch with `/diff`** |
-| [![Example review of a currency formatter with a suggested test](docs/images/oppi-review.png)](docs/images/oppi-review.png) | [![Staged and unstaged files with additions and deletions](docs/images/oppi-diff.png)](docs/images/oppi-diff.png) |
+| [![Setup with account, plan and API choices](docs/images/oppi-setup.png)](docs/images/oppi-setup.png) | [![General settings and sign-in controls](docs/images/oppi-settings.png)](docs/images/oppi-settings.png) |
+| **Follow a conversation and its tool calls** | **Inspect the patch with `/diff`** |
+| [![User bubbles, read tool and OPPi replies in a sample project](docs/images/oppi-review.png)](docs/images/oppi-review.png) | [![Staged and unstaged files with additions and deletions](docs/images/oppi-diff.png)](docs/images/oppi-diff.png) |
 
-**Optional project memory.** Hindsight stores notes and Hoppi shows how they connect. Try `/memory map` in the terminal or `/memory dashboard` in the browser. [Connect a memory bank](docs/memory.md)
+**Optional project memory.** Run `/memory setup` to install or connect Hindsight. Choose searchable text or a separate model for facts. **Automatic** is preselected for a new connection. Review and confirm to start saving short excerpts of completed tasks and replies per project. [Read the setup guide and privacy controls](docs/memory.md).
+
+| Choose a memory model | Inspect the automatically saved note |
+| --- | --- |
+| [![Hindsight model choices in OPPi](docs/images/oppi-hindsight-setup.png)](docs/images/oppi-hindsight-setup.png) | [![One completed task and answer in the project bank](docs/images/oppi-memory-turn.png)](docs/images/oppi-memory-turn.png) |
 
 ![Hoppi's 3D memory map showing the project notes connected to a receipt design decision](docs/images/oppi-hoppi.png)
 
@@ -92,7 +121,7 @@ These screenshots show a sample project using local model fixtures. Select any i
 
 | Distribution | Launcher | What opens |
 | --- | --- | --- |
-| [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.1.0) | `oppi.exe` | Portable Rust terminal |
+| [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.2.0) | `oppi.exe` | Portable Rust terminal |
 | `npm i -g @oppiai/native` | `oppi-rs` or `oppi-native` | Rust terminal with package management |
 | `npm i -g @oppiai/cli` | `oppi` | Pi client and extensions, Node.js 22.19 or later |
 
@@ -107,7 +136,7 @@ The [GitHub npm archive](#install-with-npm-from-github) puts both native launche
 | Review preferences or repeat setup | `/settings` or `/setup` |
 | Replay or disable the three-second intro | `/startup replay` or `/startup animation off` |
 | Explore memory in 3D | `/memory map` in the terminal or `/memory dashboard` in a browser |
-| Check or update local Hindsight | `/memory setup` for the installed version, `/memory update` for a preview |
+| Set up, check or update Hindsight | `/memory setup` for the guide, `/memory check` for the version, `/memory update` for a preview |
 | Pick model, effort and speed | `/model`, `/effort` and `/fast` |
 | Check access before editing | `/permissions` |
 | Respond to a pending operation | `/approve` or `/deny` |
@@ -130,13 +159,20 @@ The [GitHub npm archive](#install-with-npm-from-github) puts both native launche
 | Diagnose an issue | `/debug` shows session log paths |
 | Leave and return | `/exit`, then use the printed command in the same project |
 
-Project memory is optional. [Hindsight stores the notes and Hoppi visualizes them](docs/memory.md). Use `/memory setup` to check an existing service or `/memory start` to review local Docker setup. Connect explicitly before recall. Automatic saving is off initially. Existing stores stay separate. Starting an older service keeps its version. [Updates and rollback](docs/memory.md#update-a-local-installation) require confirmation.
+Manage recall and saving in `/memory`. Pause automatic saving with `/memory capture off` or switch memory off with `/memory off`. Your old stores stay separate. [Updates and rollback](docs/memory.md#update-a-local-installation) require confirmation.
 
 The [command guide](docs/cli-reference.md#native-workspace-commands) includes shortcuts and line-mode examples. The [release notes comparison](docs/command-review.md) explains how the latest Claude Code and Codex terminal changes informed the native commands.
 
 The status bar shows provider, model, effort and speed. Standard is the default. On eligible ChatGPT models, open `/fast` or run `/fast status` to compare plan usage and credits without switching. For Astra 6.3 and Sol 6.2, work that uses 1% of a limit on Standard normally uses about 2% on Fast. See [model rates and the temporary Business exception](docs/cli-reference.md#fast-mode-and-usage). Use `/fast off` and `/effort auto` to return to Standard and the model’s recommended effort.
 
 The normal permission mode is `auto-review`. It can authorize actions automatically. Use `default` for interactive approval of ordinary project writes. Check the actual host sandbox status before relying on isolation. Provider calls may cost money. A cancelled request can continue at the provider while OPPi discards late results.
+
+## New in 1.2
+
+- Use [Claude Code or Antigravity](docs/providers.md#subscription-clients) in the background. OPPi keeps the conversation, tool approvals and memory in your terminal.
+- Keep separate work and personal accounts. Check the active profile and billing method in `/usage` before your first turn.
+- Follow `/memory setup` to connect Hindsight and choose how to save project memories. [Review the data each service receives](docs/privacy.md).
+- Read the [Windows shell limits](docs/providers.md#shell-tools-on-windows) if Git or PowerShell fails in a restricted process.
 
 ## New in 1.1
 

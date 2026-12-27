@@ -10,13 +10,12 @@ const REPOSITORY: &str = "images.hindsight.ai/hindsight";
 const LEGACY: &str = "images.hindsight.ai/hindsight@sha256:469ca4b49bf3863ec383cc0c509483bb58180def7c6ae0e6a592dc27369c9ff5";
 pub(super) const IMAGE: &str = "images.hindsight.ai/hindsight@sha256:ca6b4698ea4ce9f1df45cd539fa3f558939ac4a6e6917af0f4c5c0603ec94272";
 const LOCAL: &str = "Choose a local Docker Desktop or Unix socket context for Hindsight.";
-const CONFLICT: &str = "The Hindsight container is not managed by OPPi or its configuration changed. Check Docker Desktop and /memory setup.";
+const CONFLICT: &str = "The Hindsight container is not managed by OPPi or its configuration changed. Check Docker Desktop and /memory check.";
 const BAD_VOLUME: &str =
     "This is not an exclusive OPPi Hindsight data volume. No other installation will be changed.";
-const BAD_IMAGE: &str = "Could not verify the official Hindsight release and its image digest. Use /memory setup to check the local service.";
+const BAD_IMAGE: &str = "Could not verify the official Hindsight release and its image digest. Use /memory check to check the local service.";
 const CATALOG: &str = "http://127.0.0.1:8888/v1/default/banks";
-const CATALOG_ERROR: &str =
-    "Could not verify the local Hindsight bank counts. Check /memory setup.";
+const CATALOG_ERROR: &str = "Could not verify the local Hindsight bank counts. Run /memory check.";
 
 pub(super) type Banks = BTreeMap<String, u64>;
 
@@ -91,7 +90,7 @@ impl Host for Local {
             }
             std::thread::sleep(Duration::from_secs(1));
         }
-        Err("Hindsight did not pass its health check within two minutes. Check Docker Desktop and /memory setup.".into())
+        Err("Hindsight did not pass its health check within two minutes. Check Docker Desktop and /memory check.".into())
     }
     fn banks(&mut self) -> Result<Banks, String> {
         let mut banks = Banks::new();
@@ -135,19 +134,9 @@ fn executable() -> Result<PathBuf, String> {
             return Ok(path);
         }
     }
-    let project = env::current_dir().ok().and_then(|p| p.canonicalize().ok());
-    env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .filter(|p| p.is_absolute())
-        .map(|p| {
-            p.join(if cfg!(windows) {
-                "docker.exe"
-            } else {
-                "docker"
-            })
-        })
-        .filter(|p| p.is_file())
-        .filter_map(|p| p.canonicalize().ok())
-        .find(|p| !project.as_ref().is_some_and(|root| p.starts_with(root)))
+    env::current_dir()
+        .ok()
+        .and_then(|cwd| workspace::external_program("docker", &cwd))
         .ok_or(
             "Install and open Docker Desktop, or point OPPI_HINDSIGHT_URL at an existing service."
                 .into(),
@@ -155,7 +144,7 @@ fn executable() -> Result<PathBuf, String> {
 }
 
 const CLI_FAILED: &str = "Could not run Docker. Check Docker Desktop.";
-const TIMEOUT: &str = "Docker did not finish in time. Check Docker Desktop and /memory setup.";
+const TIMEOUT: &str = "Docker did not finish in time. Check Docker Desktop and /memory check.";
 
 // Drain both streams concurrently so verbose Docker output cannot stop the
 // client. Do not retain, print, or parse an unbounded stream of progress text.
@@ -244,7 +233,7 @@ fn output(docker: &Path, host: Option<&str>, args: &[&str]) -> Result<String, St
         let explanation = if text.contains("port is already allocated")
             || text.contains("address already in use")
         {
-            "Port 8888 is in use. Check /memory setup for an existing service."
+            "Port 8888 is in use. Run /memory check for an existing service."
         } else if text.contains("no space") {
             "Docker needs more disk space for the Hindsight image or a copy of the memory volume."
         } else if text.contains("manifest") || text.contains("pull") || text.contains("registry") {

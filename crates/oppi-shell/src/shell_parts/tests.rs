@@ -108,6 +108,52 @@ mod tests {
     }
 
     #[test]
+    fn gemini_uses_an_isolated_key_and_the_right_model_efforts() {
+        for alias in ["gemini", "google", "gemini-api"] {
+            let args = [
+                "--provider",
+                alias,
+                "--model",
+                "gemini-helium",
+                "--api-key-env",
+                "GEMINI_API_KEY",
+            ];
+            let command = parse_args(args.into_iter().map(String::from).collect()).unwrap();
+            let provider = &command.provider;
+            assert_eq!(provider_name(provider), "google");
+            assert!(subscription_config(provider).is_none());
+            assert!(native_model_catalog_for_provider(provider).contains(&"gemini-4-neon"));
+            assert!(allowed_effort_levels_for_provider(provider).contains(&ThinkingLevel::XHigh));
+            assert!(
+                !allowed_effort_levels_for_model(provider, "gemini-4-carbon")
+                    .contains(&ThinkingLevel::Minimal)
+            );
+            let ProviderConfig::OpenAiCompatible(config) = provider else {
+                panic!()
+            };
+            let payload = openai_provider_json(config);
+            assert_eq!(payload["kind"], "google");
+            assert_eq!(payload["apiKeyEnv"], "GEMINI_API_KEY");
+            assert!(payload.get("baseUrl").is_none());
+            assert_eq!(payload["reasoningEffort"], "medium");
+        }
+        for (flag, value) in [
+            ("--base-url", "https://example.invalid"),
+            ("--api-key-env", "OPENAI_API_KEY"),
+        ] {
+            assert!(
+                parse_args(
+                    ["--provider", "google", flag, value]
+                        .into_iter()
+                        .map(String::from)
+                        .collect()
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn parses_real_provider_flags() {
         let parsed = parse_args(vec![
             "--model".into(),
@@ -127,7 +173,7 @@ mod tests {
                 assert_eq!(config.api_key_env.as_deref(), Some("OPPI_TEST_API_KEY"));
                 assert!(!config.stream);
             }
-            ProviderConfig::Mock => panic!("expected real provider"),
+            ProviderConfig::Mock | ProviderConfig::Disconnected => panic!("expected real provider"),
         }
         assert_eq!(parsed.initial_prompt.as_deref(), Some("hello"));
     }
@@ -306,6 +352,7 @@ mod tests {
             model: "gpt-test".to_string(),
             base_url: None,
             api_key_env: Some("OPPI_TEST_API_KEY".to_string()),
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -330,7 +377,8 @@ mod tests {
                 ..PermissionSandboxSettings::default()
             },
             "off",
-        );
+        )
+        .unwrap();
 
         assert_eq!(params["threadId"], json!("thread-1"));
         assert_eq!(params["question"], json!("What context does Guardian get?"));
@@ -350,6 +398,73 @@ mod tests {
         );
         assert_eq!(params["modelProvider"]["model"], json!("gpt-test"));
         assert_eq!(params["maxContinuations"], json!(8));
+    }
+
+    #[test]
+    fn editing_a_hidden_login_code_cannot_reveal_or_submit_a_fragment() {
+        let mut editor = LineEditor::default();
+        for edit in [
+            EditorInput::Backspace,
+            EditorInput::Delete,
+            EditorInput::Text(" ".into()),
+        ] {
+            editor.replace_buffer(format!("example-token#{}", "s".repeat(43)));
+            if edit != EditorInput::Backspace {
+                editor.handle(EditorInput::Left);
+            }
+            editor.handle(edit);
+            assert!(editor.buffer_preview().contains("secret hidden"));
+            assert_eq!(editor.handle(EditorInput::Enter), EditorAction::Credential);
+        }
+        editor.replace_buffer(format!("example-token#{}", "s".repeat(43)));
+        assert_eq!(editor.handle(EditorInput::Escape), EditorAction::Cleared);
+        assert!(editor.buffer_preview().is_empty());
+        editor.handle(EditorInput::Text("hello".into()));
+        assert_eq!(
+            editor.handle(EditorInput::Enter),
+            EditorAction::Submit("hello".into())
+        );
+    }
+
+    #[test]
+    fn login_and_accidental_secrets_never_enter_editor_history_or_queues() {
+        let mut editor = LineEditor::default();
+        editor.replace_buffer("normal question".into());
+        editor.handle(EditorInput::Enter);
+        editor.replace_buffer("/login account openai work".into());
+        assert_eq!(
+            editor.handle(EditorInput::AltEnter),
+            EditorAction::Submit("/login account openai work".into())
+        );
+        for value in [
+            "sk-proj-fixture-key-1234567",
+            "kilo_pat_example_not_live",
+            "kilo_bot_example_not_live",
+            "http://localhost:1455/auth/callback?code=token&state=abc",
+            "https://openrouter.ai/auth?code_challenge=placeholder",
+            "https://platform.claude.com/oauth/authorize?state=fake",
+            "https://platform.claude.com/oauth/code/callback?code=test",
+            "test-code#sssssssssssssssssssssssssssssssssssssssssss",
+            "copied test-code#sssssssssssssssssssssssssssssssssssssssssss by accident",
+            "/login key xai xai-0000000000000000000",
+            "A paste after typing sk-proj-PRIVATE-MISTAKE-123456",
+        ] {
+            for ch in value.chars() {
+                editor.handle(EditorInput::Text(ch.to_string()));
+            }
+            assert!(editor.buffer_preview().contains("secret hidden"));
+            assert_eq!(editor.cursor(), 0);
+            assert_eq!(
+                editor.handle(EditorInput::CtrlEnter),
+                EditorAction::Credential
+            );
+        }
+        editor.handle(EditorInput::Up);
+        assert_eq!(editor.buffer_preview(), "normal question");
+        assert!(!looks_like_login_secret("This is related to oppi#1215."));
+        assert!(!looks_like_login_secret(
+            "Can you explain GH token handling?"
+        ));
     }
 
     #[test]
@@ -809,7 +924,7 @@ mod tests {
         );
 
         let help = slash_command_help_text();
-        assert!(help.contains("/login [subscription|api]"));
+        assert!(help.contains("/login [account|key|saved|api|subscription|manage]"));
         assert!(
             help.contains(
                 "/permissions [status|history|timeout|reviewer-model|clear-session|mode]"
@@ -1422,6 +1537,8 @@ mod tests {
                 ".pypirc",
                 ".mcp.json",
                 ".claude.json",
+                "oppi-accounts.dat",
+                "application_default_credentials.json",
                 "secrets/*.json",
                 ".env.local"
             ])
@@ -1770,6 +1887,8 @@ mod tests {
                 ".pypirc",
                 ".mcp.json",
                 ".claude.json",
+                "oppi-accounts.dat",
+                "application_default_credentials.json",
                 "secrets/*.json"
             ])
         );
@@ -3674,6 +3793,7 @@ export function createHoppiBackend() {
             model: "mock".to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: Some("Base system".to_string()),
             temperature: None,
             reasoning_effort: None,
@@ -3869,6 +3989,7 @@ export function createHoppiBackend() {
             model: "fixture-memory-model".to_string(),
             base_url: Some("http://127.0.0.1:4321".to_string()),
             api_key_env: Some("OPPI_TEST_MEMORY_MODEL_KEY".to_string()),
+            auth_source: Default::default(),
             system_prompt: Some("Base system".to_string()),
             temperature: Some(0.2),
             reasoning_effort: Some("medium".to_string()),
@@ -4786,6 +4907,7 @@ export function createHoppiBackend() {
                 model: GPT_MAIN_DEFAULT_MODEL.to_string(),
                 base_url: None,
                 api_key_env: None,
+                auth_source: Default::default(),
                 system_prompt: None,
                 temperature: None,
                 reasoning_effort: None,
@@ -6268,6 +6390,18 @@ You are a careful repo helper.
             "if ready {\n    a  =  2;\n}"
         );
         assert!(!redact_render_text("Authorization: Bearer abc.xyz").contains("abc.xyz"));
+        assert_eq!(
+            redact_render_text("config=sk-proj-0000000000000000"),
+            "[REDACTED]"
+        );
+        assert_eq!(
+            redact_render_text("eyJheader.eyJbody.signature"),
+            "[REDACTED]"
+        );
+        assert_eq!(
+            redact_render_text("key=AQ.this_is_only_a_fixture"),
+            "[REDACTED]"
+        );
     }
 
     #[test]
@@ -7194,6 +7328,7 @@ You are a careful repo helper.
             model: "gpt-exec".to_string(),
             base_url: None,
             api_key_env: Some("OPPI_OPENAI_API_KEY".to_string()),
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: None,
@@ -7203,11 +7338,15 @@ You are a careful repo helper.
         });
         match provider_for_role_config(&provider, &role_models, Some("reviewer")) {
             ProviderConfig::OpenAiCompatible(config) => assert_eq!(config.model, "gpt-review"),
-            ProviderConfig::Mock => panic!("expected openai-compatible provider"),
+            ProviderConfig::Mock | ProviderConfig::Disconnected => {
+                panic!("expected openai-compatible provider")
+            }
         }
         match provider_for_role_config(&provider, &role_models, Some("executor")) {
             ProviderConfig::OpenAiCompatible(config) => assert_eq!(config.model, "gpt-exec"),
-            ProviderConfig::Mock => panic!("expected openai-compatible provider"),
+            ProviderConfig::Mock | ProviderConfig::Disconnected => {
+                panic!("expected openai-compatible provider")
+            }
         }
         assert_eq!(role_for_command("/review"), "reviewer");
         assert_eq!(role_for_command("/independent"), "orchestrator");
@@ -7222,6 +7361,7 @@ You are a careful repo helper.
             model: "gpt-future".to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("xhigh".to_string()),
@@ -7235,14 +7375,18 @@ You are a careful repo helper.
                 assert_eq!(config.model, "gpt-future");
                 assert_eq!(config.reasoning_effort.as_deref(), Some("xhigh"));
             }
-            ProviderConfig::Mock => panic!("expected openai-compatible provider"),
+            ProviderConfig::Mock | ProviderConfig::Disconnected => {
+                panic!("expected openai-compatible provider")
+            }
         }
         match provider_for_role_config(&provider, &role_models, Some("subagent")) {
             ProviderConfig::OpenAiCompatible(config) => {
                 assert_eq!(config.model, "gpt-future");
                 assert_eq!(config.reasoning_effort.as_deref(), Some("xhigh"));
             }
-            ProviderConfig::Mock => panic!("expected openai-compatible provider"),
+            ProviderConfig::Mock | ProviderConfig::Disconnected => {
+                panic!("expected openai-compatible provider")
+            }
         }
         match provider_for_role_config_with_complexity(
             &provider,
@@ -7254,7 +7398,9 @@ You are a careful repo helper.
                 assert_eq!(config.model, "gpt-future");
                 assert_eq!(config.reasoning_effort.as_deref(), Some("xhigh"));
             }
-            ProviderConfig::Mock => panic!("expected openai-compatible provider"),
+            ProviderConfig::Mock | ProviderConfig::Disconnected => {
+                panic!("expected openai-compatible provider")
+            }
         }
     }
 
@@ -7268,31 +7414,35 @@ You are a careful repo helper.
                 assert_eq!(config.model, CLAUDE_MAIN_DEFAULT_MODEL);
                 assert_eq!(config.reasoning_effort.as_deref(), Some("high"));
             }
-            ProviderConfig::Mock => panic!("expected openai-compatible provider"),
+            ProviderConfig::Mock | ProviderConfig::Disconnected => {
+                panic!("expected openai-compatible provider")
+            }
         }
         match provider_for_role_config(&provider, &role_models, Some("subagent")) {
             ProviderConfig::OpenAiCompatible(config) => {
                 assert_eq!(config.model, CLAUDE_CODING_SUBAGENT_DEFAULT_MODEL);
                 assert_eq!(config.reasoning_effort.as_deref(), Some("high"));
             }
-            ProviderConfig::Mock => panic!("expected openai-compatible provider"),
+            ProviderConfig::Mock | ProviderConfig::Disconnected => {
+                panic!("expected openai-compatible provider")
+            }
         }
     }
 
     #[test]
-    fn authenticated_default_provider_prefers_gpt_subscription_over_claude_bridge() {
-        match default_authenticated_provider_config_from_state(true, true, true)
-            .expect("codex default")
-        {
+    fn default_uses_existing_accounts_and_requires_explicit_bridge_selection() {
+        match default_authenticated_provider_config_from_state(true, true).expect("codex default") {
             ProviderConfig::OpenAiCompatible(config) => {
                 assert_eq!(config.flavor, DirectProviderFlavor::OpenAiCodex);
                 assert_eq!(config.model, OPENAI_CODEX_DEFAULT_MODEL);
                 assert_eq!(config.reasoning_effort.as_deref(), Some("high"));
             }
-            ProviderConfig::Mock => panic!("expected openai-compatible provider"),
+            ProviderConfig::Mock | ProviderConfig::Disconnected => {
+                panic!("expected openai-compatible provider")
+            }
         }
 
-        match default_authenticated_provider_config_from_state(false, true, true)
+        match default_authenticated_provider_config_from_state(false, true)
             .expect("copilot default")
         {
             ProviderConfig::OpenAiCompatible(config) => {
@@ -7300,18 +7450,12 @@ You are a careful repo helper.
                 assert_eq!(config.model, GITHUB_COPILOT_DEFAULT_MODEL);
                 assert_eq!(config.reasoning_effort.as_deref(), Some("high"));
             }
-            ProviderConfig::Mock => panic!("expected openai-compatible provider"),
+            ProviderConfig::Mock | ProviderConfig::Disconnected => {
+                panic!("expected openai-compatible provider")
+            }
         }
 
-        match default_authenticated_provider_config_from_state(false, false, true)
-            .expect("claude-only default")
-        {
-            ProviderConfig::OpenAiCompatible(config) => {
-                assert_eq!(config.model, CLAUDE_MAIN_DEFAULT_MODEL);
-                assert_eq!(config.reasoning_effort.as_deref(), Some("high"));
-            }
-            ProviderConfig::Mock => panic!("expected openai-compatible provider"),
-        }
+        assert!(default_authenticated_provider_config_from_state(false, false).is_none());
     }
 
     #[test]
@@ -7364,6 +7508,15 @@ You are a careful repo helper.
         ignored
             .write_all(b"GET /auth/callback-other?code=wrong&state=test HTTP/1.1\r\n\r\n")
             .unwrap();
+        for request in [
+            "GET /auth/callback?code=stale&state=old HTTP/1.1",
+            "GET /auth/callback?code=wrong&state=test&state=duplicate HTTP/1.1",
+            "GET /auth/callback?code=%中&state=test HTTP/1.1",
+            "GET /auth/callback?error=denied&state=other HTTP/1.1",
+        ] {
+            let mut stray = TcpStream::connect(addr).unwrap();
+            write!(stray, "{request}\r\n\r\n").unwrap();
+        }
         let mut browser = TcpStream::connect(addr).unwrap();
         browser
             .write_all(b"GET /auth/callback?code=ok%2B1&state=test HTTP/1.1\r\n\r\n")
@@ -7433,47 +7586,30 @@ You are a careful repo helper.
             stored[OPENAI_CODEX_PROVIDER_ID]["accountId"],
             json!("acct_test")
         );
-        assert!(!auth_lock_path(&path).exists());
+        assert!(!oppi_core::codex_auth_lock_path(&path).exists());
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn copilot_oauth_persist_uses_pi_auth_store_and_preserves_other_accounts() {
-        let root = env::temp_dir().join(format!("oppi-copilot-auth-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let path = root.join("auth.json");
-        fs::write(&path, r#"{"other":{"type":"api_key","key":"keep"}}"#).unwrap();
-
-        persist_github_copilot_oauth(
-            &path,
-            "github-refresh-token",
-            Some("ghe.example.com"),
-            json!({
-                "token": "tid=1;proxy-ep=proxy.enterprise.githubcopilot.com;exp=4102444800;",
-                "expires_at": 4_102_444_800i64,
-            }),
-        )
+    fn copilot_login_distinguishes_enterprise_hosts_from_profile_names() {
+        let (args, host) = copilot_login_flags(&[
+            "studio",
+            "--enterprise",
+            "https://Studio.ghe.com/",
+            "--force",
+        ])
         .unwrap();
-
-        let stored = read_json_or_empty(&path).unwrap();
-        assert_eq!(stored["other"]["key"], json!("keep"));
-        assert_eq!(stored[GITHUB_COPILOT_PROVIDER_ID]["type"], json!("oauth"));
+        assert_eq!(args, ["studio", "--force"]);
+        assert_eq!(host.as_deref(), Some("studio.ghe.com"));
         assert_eq!(
-            stored[GITHUB_COPILOT_PROVIDER_ID]["refresh"],
-            json!("github-refresh-token")
+            copilot_login_flags(&["--domain=studio.ghe.com"]).unwrap().1,
+            host
         );
-        assert_eq!(
-            stored[GITHUB_COPILOT_PROVIDER_ID]["enterpriseUrl"],
-            json!("ghe.example.com")
+        assert!(copilot_login_flags(&["--enterprise"]).is_err());
+        assert!(
+            copilot_login_flags(&["--domain=one.ghe.com", "--enterprise", "two.ghe.com"]).is_err()
         );
-        assert!(github_copilot_auth_present_at(&path));
-        assert_eq!(
-            normalize_github_enterprise_domain("https://GHE.EXAMPLE.com/org"),
-            Some("ghe.example.com".to_string())
-        );
-        assert!(!auth_lock_path(&path).exists());
-        let _ = fs::remove_dir_all(&root);
+        assert!(copilot_login_flags(&["--enterprise", "github.com/user"]).is_err());
     }
 
     #[test]
@@ -7499,6 +7635,7 @@ You are a careful repo helper.
             model: "gpt-5.4".to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -7521,6 +7658,7 @@ You are a careful repo helper.
             model: "gpt-4.1".to_string(),
             base_url: None,
             api_key_env: Some("OPPI_OPENAI_API_KEY".to_string()),
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: None,
@@ -7544,6 +7682,7 @@ You are a careful repo helper.
             model: "claude-opus-4.7".to_string(),
             base_url: Some("http://127.0.0.1:3456".to_string()),
             api_key_env: Some(MERIDIAN_API_KEY_ENV.to_string()),
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("xhigh".to_string()),
@@ -7567,6 +7706,7 @@ You are a careful repo helper.
             model: "gpt-5.1".to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -7585,6 +7725,7 @@ You are a careful repo helper.
             model: "gpt-5.4".to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -7609,6 +7750,7 @@ You are a careful repo helper.
             model: OPENAI_CODEX_DEFAULT_MODEL.to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -7622,7 +7764,8 @@ You are a careful repo helper.
             Some(OPENAI_CODEX_DEFAULT_MODEL)
         );
         assert!(codex_catalog.contains(&"gpt-6-luna"));
-        assert!(!codex_catalog.iter().any(|id| id.starts_with("gpt-5")));
+        assert!(codex_catalog.contains(&"gpt-5.6-sol"));
+        assert!(!codex_catalog.contains(&"gpt-5.3-codex"));
 
         let copilot = ProviderConfig::OpenAiCompatible(OpenAiCompatibleConfig {
             flavor: DirectProviderFlavor::GitHubCopilot,
@@ -7630,6 +7773,7 @@ You are a careful repo helper.
             model: GITHUB_COPILOT_DEFAULT_MODEL.to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: None,
@@ -7643,6 +7787,12 @@ You are a careful repo helper.
             Some(GITHUB_COPILOT_DEFAULT_MODEL)
         );
         assert!(copilot_catalog.contains(&"gpt-6.3-astra"));
+        assert!(copilot_catalog.contains(&"mai-code-2-flash"));
+        assert!(copilot_catalog.iter().all(|id| {
+            DirectProviderFlavor::GitHubCopilot
+                .catalog_model(id)
+                .is_some()
+        }));
     }
 
     #[test]
@@ -7653,6 +7803,7 @@ You are a careful repo helper.
             model: OPENAI_CODEX_DEFAULT_MODEL.to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -7701,6 +7852,7 @@ You are a careful repo helper.
             model: OPENAI_CODEX_DEFAULT_MODEL.to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -7745,6 +7897,7 @@ You are a careful repo helper.
             model: OPENAI_CODEX_DEFAULT_MODEL.to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -7830,6 +7983,7 @@ You are a careful repo helper.
             model: OPENAI_CODEX_DEFAULT_MODEL.to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -7975,6 +8129,7 @@ You are a careful repo helper.
             model: OPENAI_CODEX_DEFAULT_MODEL.to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -8046,12 +8201,29 @@ You are a careful repo helper.
                 true,
             );
         assert!(
-            available_from_models_json_auth
+            available_from_models_json_auth.is_empty(),
+            "A custom API key cannot authenticate a Codex subscription"
+        );
+        fs::write(
+            &codex_auth_path,
+            r#"{"openai-codex":{"type":"oauth","access":"codex-access","refresh":"codex-refresh","accountId":"acct_123","expires":1}}"#,
+        ).unwrap();
+        let (available_with_codex_auth, _) = main_model_refs_for_provider_at_path_with_auth_paths(
+            None,
+            &[],
+            &provider,
+            &models_path,
+            &codex_auth_path,
+            &copilot_auth_path,
+            true,
+        );
+        assert!(
+            available_with_codex_auth
                 .iter()
                 .any(|model| model.id == OPENAI_CODEX_DEFAULT_MODEL)
         );
         assert!(
-            available_from_models_json_auth
+            available_with_codex_auth
                 .iter()
                 .any(|model| model.id == "gpt-local-coder" && model.display_name == "Local Coder")
         );
@@ -8078,7 +8250,8 @@ You are a careful repo helper.
                 "type": "oauth",
                 "access": "codex-access",
                 "refresh": "codex-refresh",
-                "accountId": "acct_123"
+                "accountId": "acct_123",
+                "expires": 1
               }
             }"#,
         )
@@ -8102,6 +8275,7 @@ You are a careful repo helper.
             model: OPENAI_CODEX_DEFAULT_MODEL.to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -8115,6 +8289,7 @@ You are a careful repo helper.
             model: GITHUB_COPILOT_DEFAULT_MODEL.to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -8204,7 +8379,9 @@ You are a careful repo helper.
                 assert_eq!(config.reasoning_effort, None);
                 assert!(config.stream);
             }
-            ProviderConfig::Mock => panic!("expected OpenAI-compatible custom provider"),
+            ProviderConfig::Mock | ProviderConfig::Disconnected => {
+                panic!("expected OpenAI-compatible custom provider")
+            }
         }
 
         let _ = fs::remove_dir_all(&root);
@@ -8291,6 +8468,7 @@ You are a careful repo helper.
             model: OPENAI_CODEX_DEFAULT_MODEL.to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -8334,6 +8512,7 @@ You are a careful repo helper.
             model: OPENAI_CODEX_DEFAULT_MODEL.to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -8415,6 +8594,7 @@ You are a careful repo helper.
             model: "gpt-main".to_string(),
             base_url: Some("https://user:secret@example.com/v1".to_string()),
             api_key_env: Some("OPPI_OPENAI_API_KEY".to_string()),
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -8424,9 +8604,9 @@ You are a careful repo helper.
         });
         let validation = provider_validation_panel(&provider);
         assert!(validation.contains("liveCalls: none"));
-        assert!(validation.contains("/login subscription claude"));
+        assert!(validation.contains("/login api openai"));
         assert!(!validation.contains("user:secret"));
-        assert!(provider_policy_text().contains("/login as the primary"));
+        assert!(provider_policy_text().contains("/login"));
         assert!(provider_policy_text().contains("must not spawn Meridian"));
         assert!(anthropic_provider_evaluation().contains("managed Meridian bridge"));
 
@@ -8438,15 +8618,18 @@ You are a careful repo helper.
             ..meridian.clone()
         };
         assert!(provider_auth_present(&loopback_meridian));
-        assert!(login_root_picker_panel(&ProviderConfig::Mock).contains("Subscription"));
-        assert!(login_subscription_picker_panel().contains("Codex (ChatGPT)"));
-        assert!(login_subscription_picker_panel().contains("native browser OAuth"));
+        assert!(login_root_picker_panel(&ProviderConfig::Mock).contains("Accounts"));
+        let connections = login_subscription_picker_panel();
+        assert!(connections.contains("Existing ChatGPT / Codex login"));
+        assert!(connections.contains("/login account openai"));
+        assert!(connections.contains("registered client"));
         let codex = OpenAiCompatibleConfig {
             flavor: DirectProviderFlavor::OpenAiCodex,
             provider_id: None,
             model: OPENAI_CODEX_DEFAULT_MODEL.to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -8466,6 +8649,7 @@ You are a careful repo helper.
             model: GITHUB_COPILOT_DEFAULT_MODEL.to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: None,
@@ -8482,12 +8666,23 @@ You are a careful repo helper.
             "github-copilot"
         );
         assert!(login_subscription_picker_panel().contains("GitHub Copilot"));
-        assert!(login_claude_picker_panel().contains("Claude Code login"));
-        assert!(login_claude_picker_panel().contains("Model selection stays in `/model`"));
+        let claude = login_claude_picker_panel();
+        assert!(
+            claude.contains("Use ANTHROPIC_API_KEY")
+                && claude.contains("--no-browser")
+                && claude.contains("API usage can incur charges")
+        );
+        assert!(
+            claude.contains("Claude.ai plan via Claude Code · OPPi tools and permissions")
+                && claude.contains("Sign in or switch accounts")
+                && claude.contains("Open Claude Code separately with its own permissions")
+        );
         assert!(login_meridian_install_approval_panel().contains("Approval required"));
         assert!(login_action_approved(&["--yes"]));
         assert!(!login_action_approved(&[]));
-        assert!(meridian_status_panel().contains("no hidden npx"));
+        let panel = meridian_status_panel();
+        assert!(panel.contains("no hidden npx") && panel.contains("/meridian login"));
+        assert!(!panel.contains("/login subscription claude login"));
     }
 
     #[test]
@@ -8498,6 +8693,44 @@ You are a careful repo helper.
         assert_eq!(
             usage.panel_limits_line(),
             "limits: live refresh failed (unavailable)"
+        );
+    }
+    #[test]
+    fn context_meter_needs_a_known_window() {
+        let mut state = NativeUsageState {
+            latest_context_tokens: Some(500),
+            ..Default::default()
+        };
+        assert_eq!(state.context_footer_label(), "ctx 500");
+        state.latest_context_window = Some(2000);
+        assert_eq!(state.context_footer_label(), "ctx 500 25%");
+    }
+    #[test]
+    fn usage_is_explicit_about_windows_and_separate_billing_balances() {
+        let usage = NativeUsageState {
+            live_limits: Some(NativeLiveUsage {
+                source: "opencode-go".into(),
+                plan_type: None,
+                five_hour: Some(NativeUsageWindow {
+                    label: "5h".into(),
+                    used_percent: Some(21.),
+                    resets_at: None,
+                }),
+                weekly: Some(NativeUsageWindow {
+                    label: "week".into(),
+                    used_percent: Some(46.),
+                    resets_at: None,
+                }),
+                details: vec![("Monthly limit".into(), "60% left".into())],
+                fetched_at_ms: 0,
+            }),
+            ..Default::default()
+        };
+        assert!(usage.panel_limits_line().contains("Monthly limit 60% left"));
+        assert_eq!(usage.session_footer_label(), "usage 5h 79% left");
+        assert_eq!(
+            usage.weekly_footer_label().as_deref(),
+            Some("week 54% left")
         );
     }
 
@@ -8535,6 +8768,7 @@ You are a careful repo helper.
             model: "mock".to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: Some("Base system".to_string()),
             temperature: None,
             reasoning_effort: None,
@@ -8570,6 +8804,7 @@ You are a careful repo helper.
             model: "mock".to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: None,
@@ -8592,6 +8827,7 @@ You are a careful repo helper.
             model: "mock".to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: Some("You are a custom project agent.".to_string()),
             temperature: None,
             reasoning_effort: None,
@@ -8621,6 +8857,7 @@ You are a careful repo helper.
             model: "mock".to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: Some("Base system".to_string()),
             temperature: None,
             reasoning_effort: None,
@@ -8649,6 +8886,7 @@ You are a careful repo helper.
             model: "mock".to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: Some("Base system".to_string()),
             temperature: None,
             reasoning_effort: None,
@@ -8719,5 +8957,231 @@ You are a careful repo helper.
         assert!(panel.contains("q1: Proceed?"));
         assert!(panel.contains("yes: Yes"));
         assert!(panel.contains("/answer"));
+    }
+    #[test]
+    fn cloud_model_choices_require_the_selected_identity() {
+        for (provider, model) in [
+            ("google-vertex", "claude-haiku-5-5"),
+            ("anthropic-foundry", "claude-mythos-5"),
+        ] {
+            for source in [
+                "env",
+                "saved-key",
+                "saved-key:studio",
+                "account:work",
+                "cloud",
+            ] {
+                let mut args = vec![format!("--provider={provider}"), format!("--auth={source}")];
+                let config = parse_args(args.clone()).unwrap().provider;
+                let visible = matches!(source, "account:work" | "cloud");
+                assert_eq!(
+                    native_model_catalog_for_provider(&config).contains(&model),
+                    visible
+                );
+                args.push(format!("--model={model}"));
+                assert_eq!(parse_args(args).is_ok(), visible);
+            }
+        }
+    }
+    #[test]
+    fn restricted_account_advice_distinguishes_plans_and_api_billing() {
+        for (alias, target) in [
+            ("google-ai-ultra", "Antigravity"),
+            ("anthropic-long-lived", "/login subscription claude"),
+            ("cursor", "Grok"),
+            ("devin-cli", "permissions"),
+            ("gitlab-duo-agent", "/login subscription gitlab"),
+            ("fireworks-nexus", "API billing"),
+            ("perplexity", "API billing"),
+            ("zai-coding-plan", "coding plan key"),
+        ] {
+            assert!(subscription_advice(alias).unwrap().contains(target));
+        }
+        assert!(subscription_advice("gitlab-duo").is_none());
+    }
+
+    #[test]
+    fn subscription_effort_labels_match_the_requested_level() {
+        for (alias, model, effort, label) in [
+            ("claude-subscription", "haiku", "high", "High"),
+            ("claude-subscription", "claude-haiku-5-5", "xhigh", "XHigh"),
+            ("claude-subscription", "haiku", "max", "Max"),
+            ("copilot-cli", "claude-sonnet-4.6", "xhigh", "XHigh"),
+        ] {
+            let args = parse_args(vec![
+                format!("--provider={alias}"),
+                format!("--model={model}"),
+                format!("--effort={effort}"),
+            ])
+            .unwrap();
+            let ProviderConfig::OpenAiCompatible(config) = &args.provider else {
+                panic!()
+            };
+            assert_eq!(config.reasoning_effort.as_deref(), Some(effort));
+            assert_eq!(display_effort(config), label);
+            assert_eq!(effort_status_json(&args.provider)["currentLabel"], label);
+        }
+    }
+
+    #[test]
+    fn native_credentials_use_only_explicit_sources_and_never_serialize_keys() {
+        for (alias, id, source) in [
+            ("openai", "openai", "account:work"),
+            ("openrouter", "openrouter", "account:main"),
+            ("gemini", "google", "saved-key"),
+            ("gemini-subscription", "google", "bridge"),
+            ("muse-code", "meta", "bridge"),
+            ("kimi-subscription", "kimi-code-global", "bridge"),
+            ("kimi-cn-subscription", "kimi-coding", "bridge"),
+            ("grok-subscription", "xai", "bridge"),
+            ("copilot-cli", "github-copilot", "bridge"),
+            ("mistral-vibe", "mistral", "bridge"),
+            ("kiro", "kiro", "bridge"),
+            ("kiro-cli", "kiro", "bridge"),
+            ("glab", "gitlab-duo", "bridge"),
+            ("meta-subscription", "meta", "bridge"),
+            ("claude-subscription", "anthropic", "bridge"),
+            ("google", "google", "bridge"),
+            ("claude", "anthropic", "bridge"),
+            ("claude", "anthropic", "saved-key"),
+            ("claude", "anthropic", "saved-key:studio"),
+            ("gemini", "google", "saved-key:studio"),
+            ("meta", "meta", "saved-key:studio"),
+            ("github-copilot", "github-copilot", "key:work"),
+            ("anthropic", "anthropic", "account:team"),
+            ("anthropic", "anthropic", "cloud"),
+            ("opencode", "opencode", "saved-key"),
+            ("kimi", "kimi-coding", "account:office"),
+            ("amazon-bedrock", "amazon-bedrock", "cloud"),
+            ("google-vertex", "google-vertex", "cloud"),
+            ("anthropic-google", "anthropic-google", "account:work"),
+            ("anthropic-google", "anthropic-google", "cloud:work"),
+            ("anthropic-google", "anthropic-google", "token"),
+            ("anthropic-aws", "anthropic-aws", "cloud:studio"),
+            ("anthropic-foundry", "anthropic-foundry", "cloud"),
+            ("copilot", "github-copilot", "account:my-org"),
+            ("github-copilot", "github-copilot", "token"),
+            ("qwen-portal", "qwen-portal", "token"),
+            ("xai-oauth", "xai", "token"),
+        ] {
+            let args = parse_args(vec![
+                format!("--provider={alias}"),
+                "--auth".into(),
+                source.into(),
+            ])
+            .unwrap();
+            let ProviderConfig::OpenAiCompatible(c) = args.provider else {
+                panic!()
+            };
+            assert_eq!(c.flavor.id(), id);
+            let wire = openai_provider_json(&c);
+            assert_eq!(
+                wire["authSource"],
+                json!(AuthSource::parse(source).unwrap())
+            );
+            assert!(wire.get("apiKeyEnv").is_none() && wire.get("baseUrl").is_none());
+        }
+        let alias = parse_args(vec!["--provider=xai-oauth".into()]).unwrap();
+        assert_eq!(
+            alias.provider.auth_source(),
+            &AuthSource::Account("main".into())
+        );
+        assert!(
+            parse_args(vec!["--provider=meta".into(), "--auth=account".into()])
+                .is_err_and(|e| e.contains("Muse Code"))
+        );
+        let legacy = parse_args(vec!["--provider=openai".into()]).unwrap();
+        assert_eq!(provider_name(&legacy.provider), "openai-compatible");
+        for args in [
+            vec!["--auth", "account:work"],
+            vec!["--provider=opencode", "--auth=account"],
+            vec!["--provider=opencode", "--auth=bridge"],
+            vec!["--provider=kimi-subscription", "--effort=high"],
+            vec!["--provider=grok-cli", "--auth=token"],
+            vec!["--provider=claude-subscription", "--auth=env"],
+            vec!["--provider=gemini-subscription", "--fast"],
+            vec![
+                "--provider=claude-subscription",
+                "--model=claude-haiku-4-5",
+                "--effort=high",
+            ],
+            vec![
+                "--provider=claude-subscription",
+                "--model=google/gemini-3.8-flash",
+            ],
+            vec!["--provider=gemini-subscription", "--model=--unsafe"],
+            vec!["--provider=xai-oauth", "--auth=env"],
+            vec!["--provider=xai-oauth", "--auth=saved-key"],
+            vec![
+                "--provider=google",
+                "--auth=saved-key",
+                "--api-key-env",
+                "GEMINI_API_KEY",
+            ],
+            vec!["--provider=openai", "--auth=account:../bad"],
+            vec![
+                "--provider=opencode",
+                "--auth=saved-key",
+                "--base-url",
+                "https://invalid.invalid",
+            ],
+        ] {
+            assert!(
+                parse_args(args.iter().copied().map(str::to_string).collect()).is_err(),
+                "{args:?}"
+            );
+        }
+    }
+    #[test]
+    fn catalog_flags_pin_model_key_and_endpoint() {
+        let flags = ["--provider", "meta", "--api-key-env", "MODEL_API_KEY"];
+        let cmd = parse_args(flags.into_iter().map(String::from).collect()).unwrap();
+        let ProviderConfig::OpenAiCompatible(cfg) = cmd.provider else {
+            panic!()
+        };
+        assert_eq!(openai_provider_json(&cfg)["apiKeyEnv"], "MODEL_API_KEY");
+        for p in PiProvider::all() {
+            let cmd = parse_args(vec![
+                "--provider".into(),
+                p.id().into(),
+                if p.supports_api_key() {
+                    "--auth=env"
+                } else {
+                    "--auth=token"
+                }
+                .into(),
+            ])
+            .unwrap();
+            assert_eq!(cmd.provider.catalog_provider(), Some(p));
+            assert_eq!(
+                current_provider_model(&cmd.provider),
+                Some(p.spec().initial.as_str())
+            );
+            let ProviderConfig::OpenAiCompatible(ref config) = cmd.provider else {
+                panic!()
+            };
+            assert!(p.accepts_key(provider_api_key_env(config)));
+            let wire = openai_provider_json(config);
+            assert_eq!(wire["kind"], p.id());
+            assert!(wire.get("apiKeyEnv").is_none() && wire.get("baseUrl").is_none());
+            assert!(
+                allowed_effort_levels_for_provider(&cmd.provider)
+                    .contains(&recommended_effort_level_for_provider(&cmd.provider))
+            );
+        }
+        for (flag, value) in [
+            ("--model", "iceman-free"),
+            ("--base-url", "https://invalid.invalid"),
+            ("--api-key-env", "OPENAI_API_KEY"),
+        ] {
+            assert!(
+                parse_args(vec![
+                    "--provider=opencode".into(),
+                    flag.into(),
+                    value.into()
+                ])
+                .is_err()
+            );
+        }
     }
 }

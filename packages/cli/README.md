@@ -2,6 +2,10 @@
 
 The `oppi` command starts Pi with the OPPi extensions, settings and plugins. Use Node.js 22.19 or later. Install it with `npm install --global @oppiai/cli` and run `oppi`.
 
+Use Pi’s `/login` and `/model` for its built-in providers. `/login anthropic` shows the installed Pi runtime’s account and API-key options. OpenCode uses separate `opencode` (Zen) and `opencode-go` (Go plan) provider IDs. See the [Pi and Rust provider table](https://github.com/RemindZ/oppi/blob/main/docs/provider-parity.md).
+
+With a matching Rust server, `oppi runtime-worker "Explain the tests" --provider openai --auth account:work` uses the named profile from the Rust app. This sends a prompt. See [worker authentication](https://github.com/RemindZ/oppi/blob/main/docs/providers.md#workers).
+
 ## Rust terminal on Windows x64
 
 With x64 Node.js 20.6 or newer, install [@oppiai/native](https://www.npmjs.com/package/@oppiai/native) separately. It includes the Rust terminal and local server.
@@ -14,7 +18,7 @@ oppi-native
 
 `oppi-rs` is an alias for `oppi-native`. Both clients can stay installed.
 
-[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.1.0/OPPi-1.1.0-win32-x64.zip) for the native interface. The [CLI reference](https://github.com/RemindZ/oppi/blob/v1.1.0/docs/cli-reference.md) explains how to try the matching npm archives in a separate directory.
+[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.2.0/OPPi-1.2.0-win32-x64.zip) for the native interface. The [CLI reference](https://github.com/RemindZ/oppi/blob/v1.2.0/docs/cli-reference.md) explains how to try the matching npm archives in a separate directory.
 
 ## Run locally
 

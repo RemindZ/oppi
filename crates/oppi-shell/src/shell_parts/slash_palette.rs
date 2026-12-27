@@ -321,14 +321,14 @@ const SLASH_COMMAND_SPECS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         command: "/login",
-        usage: "/login [subscription|api]",
-        description: "Sign in or connect an API key",
+        usage: "/login [account|key|saved|api|subscription|manage]",
+        description: "Choose an account or API billing source",
         aliases: &[],
     },
     SlashCommandSpec {
         command: "/logout",
-        usage: "/logout [provider|anthropic]",
-        description: "Clear the session provider",
+        usage: "/logout [provider|subscription|account|key|manage]",
+        description: "Disconnect or remove a saved login",
         aliases: &[],
     },
     SlashCommandSpec {
@@ -339,7 +339,7 @@ const SLASH_COMMAND_SPECS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         command: "/model",
-        usage: "/model [id|role <role> <id|inherit>]",
+        usage: "/model [id|refresh|role <role> <id|inherit>]",
         description: "Choose the main model",
         aliases: &[],
     },
@@ -639,7 +639,7 @@ const SLASH_COMMAND_SPECS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         command: "/meridian",
-        usage: "/meridian [status|install|start|use|stop]",
+        usage: "/meridian [status|login|install|start|use|stop]",
         description: "Manage the Meridian provider",
         aliases: &[],
     },
@@ -1188,9 +1188,9 @@ const SETTINGS_COMMAND_ENTRIES: &[SettingsCommandEntry] = &[
     SettingsCommandEntry {
         section: "pi",
         label: "Login",
-        command: "/login subscription|api",
-        description: "Choose subscription OAuth or env-ref API login.",
-        keywords: "auth codex copilot claude meridian oauth",
+        command: "/login",
+        description: "Connect an account, save a key privately or select an environment key.",
+        keywords: "auth codex copilot claude gemini accounts oauth profiles billing",
     },
     SettingsCommandEntry {
         section: "pi",
@@ -1440,9 +1440,9 @@ const SETTINGS_COMMAND_ENTRIES: &[SettingsCommandEntry] = &[
     SettingsCommandEntry {
         section: "memory",
         label: "Connect Hindsight",
-        command: "/memory setup|connect|disconnect",
-        description: "Check the endpoint and opt in to project recall.",
-        keywords: "hindsight server setup local",
+        command: "/memory setup|check|connect|disconnect",
+        description: "Install or connect a service, choose a model and set automatic saving.",
+        keywords: "hindsight server setup local guided automatic",
     },
     SettingsCommandEntry {
         section: "memory",
@@ -1960,70 +1960,268 @@ pub(super) fn slash_arg_suggestions(command: &str, args: &str) -> Vec<SlashPalet
             arg_item("workspace", "/settings workspace", "Sessions and tree"),
             arg_item("mcp", "/settings mcp", "MCP server and resource commands"),
         ],
-        "/login" => vec![
-            arg_item(
-                "copilot",
-                "/login copilot",
-                "Sign in with a GitHub device code",
-            ),
-            arg_item(
-                "subscription",
-                "/login subscription",
-                "Open subscription choices",
-            ),
-            arg_item("api", "/login api", "Open API/env-ref setup"),
-            arg_item(
-                "api openai env",
-                "/login api openai env ",
-                "Set env-ref credential name",
-            ),
-            arg_item(
-                "subscription claude status",
-                "/login subscription claude status",
-                "Check Meridian bridge",
-            ),
-            arg_item(
-                "subscription claude install",
-                "/login subscription claude install ",
-                "Requires --yes/approval",
-            ),
-            arg_item(
-                "subscription claude start",
-                "/login subscription claude start",
-                "Start explicit Meridian bridge",
-            ),
-            arg_item(
-                "subscription claude use",
-                "/login subscription claude use",
-                "Use Meridian; model stays in /model",
-            ),
-            arg_item(
-                "subscription claude stop",
-                "/login subscription claude stop",
-                "Stop shell-owned Meridian",
-            ),
-            arg_item(
-                "codex/chatgpt",
-                "/login subscription codex",
-                "Start native ChatGPT/Codex OAuth login",
-            ),
-            arg_item(
-                "subscription copilot",
-                "/login subscription copilot",
-                "Start GitHub Copilot device-code OAuth login",
-            ),
-        ],
+        "/login" => {
+            let mut items = vec![
+                arg_item("account", "/login account", "Browser and device sign-in"),
+                arg_item("key", "/login key", "Choose a provider for private entry"),
+                arg_item(
+                    "manage",
+                    "/login manage",
+                    "Renew or remove saved connections",
+                ),
+                arg_item(
+                    "key gemini",
+                    "/login key gemini",
+                    "Save a Google AI Studio key privately",
+                ),
+                arg_item(
+                    "saved gemini",
+                    "/login saved gemini",
+                    "Select your saved Gemini API key",
+                ),
+                arg_item(
+                    "key github-copilot",
+                    "/login key github-copilot",
+                    "Save a fine-grained GitHub token privately",
+                ),
+                arg_item(
+                    "saved github-copilot",
+                    "/login saved github-copilot",
+                    "Select your saved Copilot token",
+                ),
+                arg_item("gemini", "/login gemini", "Use a Google AI Studio API key"),
+                arg_item(
+                    "api gemini",
+                    "/login api gemini",
+                    "Use GEMINI_API_KEY or GOOGLE_API_KEY",
+                ),
+                arg_item(
+                    "copilot",
+                    "/login copilot",
+                    "Choose Copilot CLI, device login, Enterprise or a token",
+                ),
+                arg_item(
+                    "subscription",
+                    "/login subscription",
+                    "Open subscription choices",
+                ),
+                arg_item("api", "/login api", "Open API/env-ref setup"),
+                arg_item(
+                    "api openai env",
+                    "/login api openai env ",
+                    "Set env-ref credential name",
+                ),
+                arg_item(
+                    "claude",
+                    "/login claude",
+                    "Claude.ai plan, Anthropic API or cloud",
+                ),
+                arg_item(
+                    "codex/chatgpt",
+                    "/login subscription codex",
+                    "Use an existing Codex login or a registered app",
+                ),
+                arg_item(
+                    "subscription codex --device",
+                    "/login subscription codex --device",
+                    "Use a device code with OPPI_CODEX_CLIENT_ID",
+                ),
+                arg_item(
+                    "subscription copilot",
+                    "/login subscription copilot",
+                    "Use a saved login or a registered device app",
+                ),
+                arg_item(
+                    "subscription copilot --enterprise",
+                    "/login subscription copilot --enterprise ",
+                    "Enter company.ghe.com · separate work profile",
+                ),
+                arg_item(
+                    "subscription gemini",
+                    "/login subscription gemini",
+                    "Gemini via Antigravity · OPPi tools",
+                ),
+                arg_item(
+                    "subscription google open",
+                    "/login subscription google open",
+                    "Open Antigravity with its own permissions",
+                ),
+                arg_item(
+                    "subscription claude open",
+                    "/login subscription claude open",
+                    "Open Claude Code with its own permissions",
+                ),
+                arg_item(
+                    "subscription opencode-go",
+                    "/login subscription opencode-go",
+                    "Use the Go plan via OPENCODE_API_KEY",
+                ),
+                arg_item("add", "/login add", "Add a named provider profile"),
+                arg_item(
+                    "cloud",
+                    "/login cloud",
+                    "Choose workload or SDK credentials",
+                ),
+                arg_item("local", "/login local", "Choose a local server"),
+                arg_item(
+                    "key anthropic --name",
+                    "/login key anthropic --name ",
+                    "Keep separate Claude API keys · add a public label",
+                ),
+                arg_item(
+                    "key anthropic workspace",
+                    "/login key anthropic workspace",
+                    "Save an organization key and Console workspace",
+                ),
+                arg_item(
+                    "account openrouter --no-browser",
+                    "/login account openrouter --no-browser",
+                    "Authorize a key on another device · OpenRouter credits",
+                ),
+                arg_item(
+                    "account anthropic --browser",
+                    "/login account anthropic --browser ",
+                    "New Console profile via ant · API billing · add name",
+                ),
+                arg_item(
+                    "account anthropic --no-browser",
+                    "/login account anthropic --no-browser ",
+                    "Console code via ant · API billing · add name",
+                ),
+            ];
+            for id in oppi_protocol::KEY_PAGES.keys() {
+                let choice = format!("key {id} browser");
+                items.push(arg_item(
+                    &choice,
+                    &format!("/login {choice}"),
+                    "Open the provider site and enter a key privately",
+                ));
+            }
+            for service in oppi_core::accounts::services::ALL {
+                for action in ["key", "api", "saved"] {
+                    let choice = format!("{action} {}", service.id);
+                    items.push(arg_item(
+                        &choice,
+                        &format!("/login {choice}"),
+                        &format!("Enable {} · separate API billing", service.role()),
+                    ));
+                }
+            }
+            for id in [
+                "anthropic",
+                "anthropic-google",
+                "github-copilot",
+                "xai",
+                "qwen-portal",
+            ] {
+                items.push(arg_item(
+                    &format!("token {id}"),
+                    &format!("/login token {id}"),
+                    "Use a provider access token from the environment",
+                ));
+            }
+            for id in oppi_core::accounts::CLOUD_PROVIDERS {
+                items.push(arg_item(
+                    &format!("cloud {id}"),
+                    &format!("/login cloud {id}"),
+                    if oppi_core::accounts::cloud_fields(id).is_empty() {
+                        "Use a workload identity"
+                    } else {
+                        "Use cloud credentials · optional profile name"
+                    },
+                ));
+            }
+            for id in oppi_core::accounts::BROWSER_ACCOUNTS {
+                items.push(arg_item(
+                    &format!("account {id}"),
+                    &format!("/login account {id}"),
+                    "Browser login · optional profile name",
+                ));
+            }
+            items.push(arg_item(
+                "account kilo --usage",
+                "/login account kilo --usage",
+                "Kilo login with balance access for /usage",
+            ));
+            for id in oppi_core::accounts::DEVICE_ACCOUNTS {
+                let suffix = if oppi_core::accounts::BROWSER_ACCOUNTS.contains(id) {
+                    " --device"
+                } else {
+                    ""
+                };
+                items.push(arg_item(
+                    &format!("account {id}{suffix}"),
+                    &format!("/login account {id}{suffix}"),
+                    "Device code · requires an eligible client",
+                ));
+            }
+            for p in PiProvider::all().filter(|p| p.supports_api_key()) {
+                let id = p.id();
+                let detail = format!("{} · {}", p.spec().name, p.spec().env);
+                if p.is_loopback() {
+                    items.push(arg_item(
+                        &format!("local {id}"),
+                        &format!("/login local {id}"),
+                        "Loopback server · no key",
+                    ));
+                }
+                items.push(arg_item(
+                    &format!("key {id}"),
+                    &format!("/login key {id}"),
+                    "Private key · add --name <label> for a separate key",
+                ));
+                items.push(arg_item(
+                    &format!("saved {id}"),
+                    &format!("/login saved {id}"),
+                    "Select the saved key or append a profile name",
+                ));
+                if id == "openai" {
+                    items.push(arg_item(
+                        "api openai",
+                        "/login api openai",
+                        "Use OPENAI_API_KEY with Responses",
+                    ));
+                    items.push(arg_item(
+                        "api openai-responses",
+                        "/login api openai-responses",
+                        "Use OPENAI_API_KEY with Responses",
+                    ));
+                    continue;
+                }
+                items.push(arg_item(
+                    &format!("api {id}"),
+                    &format!("/login api {id}"),
+                    &detail,
+                ));
+                if id != "anthropic" {
+                    items.push(arg_item(id, &format!("/login {id}"), &detail));
+                }
+            }
+            items
+        }
         "/logout" => vec![
+            arg_item(
+                "manage",
+                "/logout manage",
+                "Review saved accounts and keys before removing one",
+            ),
+            arg_item(
+                "account",
+                "/logout account ",
+                "Forget one provider and profile",
+            ),
+            arg_item(
+                "tool",
+                "/logout tool ",
+                "Disable a search or decision connection and keep its key",
+            ),
+            arg_item("key", "/logout key ", "Forget the saved key for a provider"),
             arg_item(
                 "provider",
                 "/logout provider",
                 "Clear session direct provider",
             ),
-            arg_item(
-                "anthropic",
-                "/logout anthropic",
-                "Stop shell-owned Meridian",
-            ),
+            arg_item("meridian", "/logout meridian", "Stop shell-owned Meridian"),
         ],
         "/provider" => vec![
             arg_item(
@@ -2220,6 +2418,11 @@ pub(super) fn slash_arg_suggestions(command: &str, args: &str) -> Vec<SlashPalet
         "/model" => {
             let mut items = vec![
                 arg_item("<model-id>", "/model ", "Set the session model id"),
+                arg_item(
+                    "refresh",
+                    "/model refresh",
+                    "Check models for this connection without switching",
+                ),
                 arg_item("role <role>", "/model role ", "Set a role-scoped model"),
             ];
             for role in ROLE_NAMES {
@@ -2635,7 +2838,12 @@ pub(super) fn slash_arg_suggestions(command: &str, args: &str) -> Vec<SlashPalet
             arg_item(
                 "setup",
                 "/memory setup",
-                "Check Hindsight service and connection",
+                "Set up Hindsight, model and automatic saving",
+            ),
+            arg_item(
+                "check",
+                "/memory check",
+                "Check Hindsight without changing settings",
             ),
             arg_item(
                 "connect",
@@ -3097,6 +3305,11 @@ pub(super) fn slash_arg_suggestions(command: &str, args: &str) -> Vec<SlashPalet
                 "/meridian install ",
                 "Install managed bridge after explicit approval",
             ),
+            arg_item(
+                "login",
+                "/meridian login",
+                "Sign in with Claude Code without changing the active connection",
+            ),
             arg_item("start", "/meridian start", "Start visible loopback bridge"),
             arg_item("use", "/meridian use", "Use already-running bridge"),
             arg_item("stop", "/meridian stop", "Stop shell-owned bridge"),
@@ -3228,6 +3441,69 @@ pub(super) fn slash_arg_suggestions(command: &str, args: &str) -> Vec<SlashPalet
         )],
         _ => Vec::new(),
     };
+    if matches!(command, "/login" | "/logout") {
+        for name in [
+            "claude",
+            "google",
+            "meta",
+            "kimi",
+            "kimi-cn",
+            "grok",
+            "copilot-cli",
+            "gitlab",
+            "kiro",
+            "vibe",
+        ] {
+            let client = BridgeClient::parse(name).expect("known subscription client");
+            let mut add = |suffix: &str, detail: &str| {
+                let label = format!("subscription {name}{suffix}");
+                items.push(arg_item(&label, &format!("{command} {label}"), detail));
+            };
+            if name == "claude" {
+                for profile in oppi_core::bridge::claude_plan_profiles() {
+                    add(
+                        &format!(" --name {profile}"),
+                        if command == "/logout" {
+                            "Disconnect this Claude.ai profile"
+                        } else {
+                            "Use this Claude.ai profile"
+                        },
+                    );
+                }
+                if command == "/login" {
+                    add(
+                        " --name ",
+                        "Separate Claude.ai login · enter a lowercase profile name",
+                    );
+                }
+            }
+            if command == "/logout" {
+                add("", "Disconnect this session and keep the client signed in");
+            } else {
+                add("", &format!("{} · OPPi tools", client.label()));
+                add(" status", &format!("Check sign-in · {}", client.label()));
+                add(" login", &format!("Sign in or switch · {}", client.label()));
+                match client {
+                    BridgeClient::Claude => add(
+                        " login --sso",
+                        "Sign in through your organization · append --name work for a separate profile",
+                    ),
+                    BridgeClient::Google => add(
+                        " login --no-browser",
+                        "Open the Google URL on another device · enter the code in Antigravity",
+                    ),
+                    BridgeClient::Copilot => {
+                        add(" login --browser", "Open the Copilot CLI browser sign-in");
+                        add(
+                            " login --enterprise ",
+                            "Enter company.ghe.com · switches the active Copilot CLI account",
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
     filter_argument_matches(&mut items, command, args);
     items
 }

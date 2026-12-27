@@ -1,3 +1,4 @@
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { codexModes, modelDisplayName } from "./model-modes";
 import { fastPricing, fastUsage } from "./lib/fast-usage.mjs";
@@ -36,62 +37,6 @@ function modelName(model: any): string {
   return modelDisplayName(model);
 }
 
-function supportsXhigh(model: any): boolean {
-  const id = String(model?.id ?? "").toLowerCase();
-
-  // Keep this intentionally conservative. Pi will still clamp if a provider/model rejects xhigh.
-  return (
-    id.includes("gpt-5.2") ||
-    id.includes("gpt-5.3") ||
-    id.includes("gpt-5.4") ||
-    id.includes("gpt-5.5") ||
-    id.includes("gpt-5.1-codex-max") ||
-    id.includes("opus-4-6") ||
-    id.includes("opus-4.6") ||
-    id.includes("opus-4-7") ||
-    id.includes("opus-4.7")
-  );
-}
-
-function isAnthropicLike(model: any): boolean {
-  const provider = String(model?.provider ?? "").toLowerCase();
-  const id = String(model?.id ?? "").toLowerCase();
-  return provider.includes("anthropic") || provider === "meridian" || id.includes("claude") || id.includes("opus") || id.includes("sonnet");
-}
-
-function levelLabelForModel(model: any, level: ThinkingLevel): string {
-  if (level === "xhigh" && isAnthropicLike(model)) return "Max";
-  return LEVEL_LABELS[level];
-}
-
-function isReasoningCapable(model: any): boolean {
-  if (model?.reasoning) return true;
-
-  const id = String(model?.id ?? "").toLowerCase();
-  const provider = String(model?.provider ?? "").toLowerCase();
-
-  // Some subscription providers, especially GitHub Copilot, expose reasoning-capable
-  // model IDs without setting Pi's `reasoning` metadata. Infer conservatively so the
-  // slider does not collapse to Off and immediately feel self-confirming.
-  return (
-    provider.includes("copilot") && (
-      id.includes("gpt-5") ||
-      id.includes("o3") ||
-      id.includes("o4") ||
-      id.includes("claude") ||
-      id.includes("sonnet") ||
-      id.includes("opus") ||
-      id.includes("gemini")
-    )
-  ) ||
-    id.includes("gpt-5") ||
-    id.includes("o3") ||
-    id.includes("o4") ||
-    isAnthropicLike(model) ||
-    id.includes("gemini-2.5") ||
-    id.includes("gemini-3");
-}
-
 function allowedLevelsForModel(model: any): ThinkingLevel[] {
   const modes = codexModes(model);
   if (modes.fast) {
@@ -99,27 +44,13 @@ function allowedLevelsForModel(model: any): ThinkingLevel[] {
     if (modes.persistent) levels.push("persistent");
     return levels;
   }
-  if (!isReasoningCapable(model)) return ["off"];
-  return supportsXhigh(model) ? ALL_LEVELS : ALL_LEVELS.filter((level) => level !== "xhigh");
+  return model ? getSupportedThinkingLevels(model) : ["off"];
 }
 
 function recommendedLevelForModel(model: any): ThinkingLevel {
-  if (!isReasoningCapable(model)) return "off";
-
-  const provider = String(model.provider ?? "").toLowerCase();
-  const id = String(model.id ?? "").toLowerCase();
-
-  if (provider === "openai" || provider.includes("copilot") || id.includes("gpt-5") || id.includes("o3") || id.includes("o4")) {
-    return supportsXhigh(model) ? "high" : "medium";
-  }
-
-  if (isAnthropicLike(model)) {
-    return supportsXhigh(model) ? "high" : "medium";
-  }
-
-  if (provider.includes("google") || id.includes("gemini")) return "medium";
-
-  return "medium";
+  const levels = allowedLevelsForModel(model);
+  const preferred = levels.includes("xhigh") && !model?.id?.includes("gemini") ? "high" : "medium";
+  return levels.includes(preferred) ? preferred : levels.find(l => l !== "off") ?? "off";
 }
 
 function normalizeLevel(input: string | undefined): ThinkingLevel | undefined {
@@ -131,10 +62,6 @@ function normalizeLevel(input: string | undefined): ThinkingLevel | undefined {
   if (value === "none") return "off";
   if ((ALL_LEVELS as string[]).includes(value)) return value as ThinkingLevel;
   return undefined;
-}
-
-function normalizeCurrentLevel(value: unknown): ThinkingLevel {
-  return (ALL_LEVELS as unknown[]).includes(value) ? (value as ThinkingLevel) : "off";
 }
 
 function fitLine(line: string, width: number): string {
@@ -186,7 +113,7 @@ function progressLabels(theme: any, model: any, allowed: ThinkingLevel[], select
   let output = "";
 
   allowed.forEach((level, index) => {
-    const label = levelLabelForModel(model, level);
+    const label = LEVEL_LABELS[level];
     const labelWidth = visibleWidth(label);
     const centered = positions[index] - Math.floor(labelWidth / 2);
     const clamped = Math.max(0, Math.min(width - labelWidth, centered));
@@ -244,23 +171,22 @@ function renderDockedSlider(theme: any, width: number, model: any, allowed: Thin
 
   const currentLine = [
     theme.fg("muted", "Current effort "),
-    levelColor(theme, current, levelLabelForModel(model, current)),
+    levelColor(theme, current, LEVEL_LABELS[current]),
   ].join("");
 
   const barLine = [
     theme.fg("muted", railPrefix),
     progressRail(theme, allowed, selected, barWidth),
     " ",
-    levelColor(theme, level, levelLabelForModel(model, level)),
+    levelColor(theme, level, LEVEL_LABELS[level]),
     theme.fg("dim", `  ${Math.round(percent * 100)}%`),
     level === recommended ? theme.fg("accent", "  ★") : "",
   ].join("");
 
   const maxLevel = allowed[allowed.length - 1] ?? "off";
-  const maxLabel = levelLabelForModel(model, maxLevel);
-  const support = isReasoningCapable(model)
-    ? `Current model's rail caps at ${maxLabel}. Switch models with /model.`
-    : "Current model is not marked reasoning-capable, so the rail is locked to Off.";
+  const support = maxLevel === "off"
+    ? "This model only supports Off."
+    : `This model supports up to ${LEVEL_LABELS[maxLevel]}. Switch models with /model.`;
 
   const help = `${theme.fg("dim", "◀/▶ or h/l adjust")}  ${theme.fg("accent", "a")} ${theme.fg("dim", "auto")}  ${theme.fg("accent", "enter")} ${theme.fg("dim", "apply")}  ${theme.fg("accent", "esc")} ${theme.fg("dim", "cancel")}`;
 
@@ -277,7 +203,7 @@ function renderDockedSlider(theme: any, width: number, model: any, allowed: Thin
 }
 
 export default function effortExtension(pi: ExtensionAPI) {
-  // Keep the new levels local to this Pi session. Pi's own enum ends at xhigh.
+  // Only Codex modes with custom request overrides need a local selection.
   let fast = false;
   let advanced: "persistent" | "max" | "xhigh" | undefined;
   let lastPlan: { modelId: string; planType?: string } | undefined;
@@ -308,7 +234,7 @@ export default function effortExtension(pi: ExtensionAPI) {
     publish(ctx);
   };
   const currentLevel = (ctx: ExtensionContext) => {
-    const current = normalizeCurrentLevel(pi.getThinkingLevel());
+    const current = pi.getThinkingLevel();
     if (advanced && (current !== "high" || !codexModes(ctx.model).fast)) {
       advanced = undefined;
       publish(ctx);
@@ -328,7 +254,7 @@ export default function effortExtension(pi: ExtensionAPI) {
       }
       prompt = instructions.text;
     }
-    if (level === "persistent" || level === "max" || (level === "xhigh" && codexModes(ctx.model).fast)) {
+    if (level === "persistent" || ((level === "max" || level === "xhigh") && codexModes(ctx.model).fast)) {
       pi.setThinkingLevel("high");
       advanced = level;
     } else {
@@ -337,7 +263,7 @@ export default function effortExtension(pi: ExtensionAPI) {
     }
     publish(ctx);
     const notice = level === "persistent" ? " Long turns can use substantially more quota." : "";
-    ctx.ui.notify(`Effort set to ${levelLabelForModel(ctx.model, level)} for ${modelName(ctx.model)}.${notice}`, "info");
+    ctx.ui.notify(`Effort set to ${LEVEL_LABELS[level]} for ${modelName(ctx.model)}.${notice}`, "info");
   };
 
   pi.on("session_start", (_event, ctx) => reset(ctx));
@@ -421,7 +347,7 @@ export default function effortExtension(pi: ExtensionAPI) {
 
       if (requested) {
         const next = requested === "auto" ? recommendedLevelForModel(model)
-          : requested === "max" && !allowed.includes("max") ? "xhigh" : normalizeLevel(requested);
+          : normalizeLevel(requested);
         if (!next) {
           ctx.ui.notify(`Choose an effort level from ${allowed.join(", ")} or auto.`, "error");
           return;

@@ -10,7 +10,7 @@ import type { Transport } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
   coerceIdleMinutes,
   coerceIdleThreshold,
@@ -95,11 +95,10 @@ type PiSettingsConfig = {
   steeringMode: "all" | "one-at-a-time";
   followUpMode: "all" | "one-at-a-time";
   transport: Transport;
-  defaultThinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  defaultThinkingLevel: ReturnType<ExtensionAPI["getThinkingLevel"]>;
   hideThinkingBlock: boolean;
   collapseChangelog: boolean;
-  enableInstallTelemetry: boolean;
-  quietStartup: boolean;
+  quietStartup: boolean | "header";
   doubleEscapeAction: "fork" | "tree" | "none";
   treeFilterMode: "default" | "no-tools" | "user-only" | "labeled-only" | "all";
   showHardwareCursor: boolean;
@@ -109,7 +108,7 @@ type PiSettingsConfig = {
   showTerminalProgress: boolean;
 };
 
-const THINKING_LEVEL_VALUES: PiSettingsConfig["defaultThinkingLevel"][] = ["off", "minimal", "low", "medium", "high", "xhigh"];
+const THINKING_LEVEL_VALUES: PiSettingsConfig["defaultThinkingLevel"][] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const TRANSPORT_VALUES: Transport[] = ["sse", "websocket", "auto"];
 const DOUBLE_ESCAPE_VALUES: PiSettingsConfig["doubleEscapeAction"][] = ["fork", "tree", "none"];
 const TREE_FILTER_VALUES: PiSettingsConfig["treeFilterMode"][] = ["default", "no-tools", "user-only", "labeled-only", "all"];
@@ -132,7 +131,6 @@ function readPiSettingsConfig(cwd: string): PiSettingsConfig {
     defaultThinkingLevel: settings.getDefaultThinkingLevel() ?? "medium",
     hideThinkingBlock: settings.getHideThinkingBlock(),
     collapseChangelog: settings.getCollapseChangelog(),
-    enableInstallTelemetry: settings.getEnableInstallTelemetry(),
     quietStartup: settings.getQuietStartup(),
     doubleEscapeAction: settings.getDoubleEscapeAction(),
     treeFilterMode: settings.getTreeFilterMode(),
@@ -158,7 +156,6 @@ function writePiSettingsConfig(cwd: string, config: PiSettingsConfig): void {
   settings.setDefaultThinkingLevel(config.defaultThinkingLevel);
   settings.setHideThinkingBlock(config.hideThinkingBlock);
   settings.setCollapseChangelog(config.collapseChangelog);
-  settings.setEnableInstallTelemetry(config.enableInstallTelemetry);
   settings.setQuietStartup(config.quietStartup);
   settings.setDoubleEscapeAction(config.doubleEscapeAction);
   settings.setTreeFilterMode(config.treeFilterMode);
@@ -237,7 +234,7 @@ const HOPPI_LEGACY_PACKAGE_NAME = "hoppi-memory";
 const HOPPI_PACKAGE_SPEC = `${HOPPI_PACKAGE_NAME}@^0.1.0`;
 const DEFAULT_PASSPHRASE_ENV = "OPPI_HOPPI_SYNC_PASSPHRASE";
 const DEFAULT_SYNC_REPO_NAME = "hoppi-memories";
-const SETTINGS_TABS = ["⚙️ General", "🧩 Pi", "🧭 Footer", "🧠 Memory", "🗜️ Compaction", "🔐 Permissions", "🎨 Theme"] as const;
+const SETTINGS_TABS = ["General", "Pi", "Footer", "Memory", "Compaction", "Permissions", "Theme"] as const;
 const BACKGROUND_VALUES: BackgroundSync[] = ["off", "15m", "30m", "60m"];
 const CONFLICT_VALUES: SyncConflictMode[] = ["keep-both", "keep-local", "overwrite-local"];
 const AGENT_MODEL_VALUES: MemoryAgentModel[] = ["auto", "claude", "gpt"];
@@ -2260,7 +2257,7 @@ function bool(value: boolean): "on" | "off" {
   return value ? "on" : "off";
 }
 
-function nextValue<T extends string | number>(values: readonly T[], current: T): T {
+function nextValue<T>(values: readonly T[], current: T): T {
   const index = values.indexOf(current);
   return values[(index + 1) % values.length] ?? values[0]!;
 }
@@ -2268,31 +2265,6 @@ function nextValue<T extends string | number>(values: readonly T[], current: T):
 function parseSettingsList(value: string | undefined): string[] | undefined {
   if (value === undefined) return undefined;
   return [...new Set(value.split(",").map((item) => item.trim()).filter(Boolean))];
-}
-
-const ANSI_PATTERN = /\x1B\[[0-?]*[ -/]*[@-~]/g;
-
-function isZeroWidthCodePoint(code: number): boolean {
-  return (code >= 0x0300 && code <= 0x036f) || (code >= 0xfe00 && code <= 0xfe0f) || code === 0x200d;
-}
-
-function isWideCodePoint(code: number): boolean {
-  return code >= 0x1f000
-    || (code >= 0x2600 && code <= 0x27bf)
-    || (code >= 0x2e80 && code <= 0xa4cf)
-    || (code >= 0xac00 && code <= 0xd7a3)
-    || (code >= 0xf900 && code <= 0xfaff)
-    || (code >= 0xff01 && code <= 0xff60);
-}
-
-function settingsVisibleWidth(value: string): number {
-  let width = 0;
-  for (const char of value.replace(ANSI_PATTERN, "")) {
-    const code = char.codePointAt(0) ?? 0;
-    if (isZeroWidthCodePoint(code)) continue;
-    width += isWideCodePoint(code) ? 2 : 1;
-  }
-  return width;
 }
 
 type SettingRow = {
@@ -2307,6 +2279,7 @@ class OppiSettingsComponent implements Component {
   private tab = 1;
   private selected = 0;
   private cachedWidth?: number;
+  private cachedHeight?: number;
   private cachedLines?: string[];
 
   constructor(
@@ -2350,37 +2323,34 @@ class OppiSettingsComponent implements Component {
     }
   }
 
-  render(width: number): string[] {
-    if (this.cachedWidth === width && this.cachedLines) return this.cachedLines;
-    const panelWidth = Math.max(48, Math.min(width, 96));
-    const inner = panelWidth - 2;
+  render(width: number, height = 24): string[] {
+    if (this.cachedWidth === width && this.cachedHeight === height && this.cachedLines) return this.cachedLines;
+    const inner = Math.max(1, width - 2);
     const t = this.theme;
     const rows = this.rows();
-    const lines: string[] = [];
-
-    lines.push(this.topBorder("OPPi settings", panelWidth));
-    lines.push(this.boxed(this.renderTabs(inner), inner));
-    lines.push(this.boxed(t.fg("dim", "←/→ tabs · ↑/↓ settings · Space/Enter change or run · Esc close"), inner));
+    const capacity = Math.max(1, height - 8);
+    const start = Math.max(0, Math.min(this.selected - Math.floor(capacity / 2), rows.length - capacity));
+    const labelWidth = Math.min(Math.floor(inner / 2), Math.max(0, ...rows.map(row => visibleWidth(row.label))));
+    const lines = [
+      this.topBorder(`OPPi settings  ${this.selected + 1}/${rows.length}`, width),
+      this.boxed(this.renderTabs(inner), inner),
+      this.boxed("", inner),
+    ];
+    rows.slice(start, start + capacity).forEach((row, index) => {
+      const active = start + index === this.selected;
+      const label = truncateToWidth(row.label, labelWidth, "…");
+      const pad = " ".repeat(labelWidth - visibleWidth(label));
+      const key = active ? t.bold(t.fg("accent", "› " + label)) : t.fg("text", "  " + label);
+      const value = t.fg(active ? "success" : "muted", row.value ?? (row.action ? "Open" : ""));
+      lines.push(this.boxed(` ${key}${pad}   ${value}`, inner, active));
+    });
     lines.push(this.boxed("", inner));
-
-    if (rows.length === 0) {
-      lines.push(this.boxed(` ${t.fg("muted", "No settings in this tab yet.")}`, inner));
-    } else {
-      rows.forEach((row, index) => {
-        const active = index === this.selected;
-        const cursor = active ? t.fg("accent", "›") : " ";
-        const label = active ? t.bold(t.fg("accent", row.label)) : t.fg("toolOutput", row.label);
-        const value = row.value ? (active ? t.fg("success", row.value) : t.fg("muted", row.value)) : t.fg("dim", row.action ? "open" : "");
-        const available = Math.max(12, inner - 5 - visibleWidth(row.label));
-        lines.push(this.boxed(` ${cursor} ${label} ${t.fg("dim", "—")} ${truncateToWidth(value, available, "…")}`, inner));
-        lines.push(this.boxed(`     ${t.fg("dim", row.description)}`, inner));
-      });
-    }
-
-    lines.push(this.boxed("", inner));
-    lines.push(this.boxed(this.footerText(), inner));
-    lines.push(this.bottomBorder(panelWidth));
+    const hints = wrapTextWithAnsi(rows[this.selected]?.description ?? "", Math.max(1, inner - 4));
+    for (const hint of hints.slice(0, 2)) lines.push(this.boxed("  " + t.fg("muted", hint), inner));
+    const keys = inner >= 54 ? " ←→ tabs · ↑↓ choose · Space/Enter change · Esc close" : " ←→ tabs · ↑↓ move · Enter · Esc";
+    lines.push(this.boxed(t.fg("accent", keys), inner), this.bottomBorder(width));
     this.cachedWidth = width;
+    this.cachedHeight = height;
     this.cachedLines = lines.map((line) => truncateToWidth(line, width, ""));
     return this.cachedLines;
   }
@@ -2490,21 +2460,15 @@ class OppiSettingsComponent implements Component {
         },
         {
           label: "Quiet startup",
-          value: bool(config.quietStartup),
-          description: "Reduce verbose startup output.",
-          cycle: () => this.updatePiSettings({ ...config, quietStartup: !config.quietStartup }),
+          value: config.quietStartup === "header" ? "header only" : bool(config.quietStartup),
+          description: "Show full startup details, just the header, or hide both.",
+          cycle: () => this.updatePiSettings({ ...config, quietStartup: nextValue([false, "header", true] as const, config.quietStartup) }),
         },
         {
           label: "Collapse changelog",
           value: bool(config.collapseChangelog),
           description: "Show condensed changelog output after updates.",
           cycle: () => this.updatePiSettings({ ...config, collapseChangelog: !config.collapseChangelog }),
-        },
-        {
-          label: "Install telemetry",
-          value: bool(config.enableInstallTelemetry),
-          description: "Send Pi's anonymous install/update telemetry ping.",
-          cycle: () => this.updatePiSettings({ ...config, enableInstallTelemetry: !config.enableInstallTelemetry }),
         },
         {
           label: "Double Escape",
@@ -2608,12 +2572,13 @@ class OppiSettingsComponent implements Component {
         const linked = connected(config);
         const change = (patch: Partial<MemoryConfig>) => this.updateMemory({ ...config, ...patch });
         return [
+          { label: "Guided setup", value: linked ? "Review" : "Start here", description: "Install or connect Hindsight, pick a model and choose automatic or manual saving.", action: "hindsight:setup" },
           { label: "Project memory", value: bool(config.enabled), description: "Turn off to pause both recall and saving.", cycle: () => change({ enabled: !config.enabled }) },
-          { label: "Hindsight setup", value: endpointLabel(), description: "Check the service. No prompt or history is sent.", action: "hindsight:setup" },
+          { label: "Check service", value: endpointLabel(), description: "Check reachability without sending prompts or changing settings.", action: "hindsight:check" },
           { label: linked ? "Disconnect" : "Connect", value: linked ? "Connected" : "Set up", description: linked ? "Leave existing notes in Hindsight." : "Enable recall for this service. Saving starts off.", action: linked ? "hindsight:disconnect" : "hindsight:connect" },
           { label: "Pinned notes", value: bool(config.startupRecall), description: "Include project pins at the start of a session.", cycle: () => change({ startupRecall: !config.startupRecall }) },
           { label: "Related notes", value: bool(config.taskStartRecall), description: "Query Hindsight with new prompts. Matching notes may reach your model.", cycle: () => change({ taskStartRecall: !config.taskStartRecall }) },
-          { label: "Saving", value: linked && config.hindsightCapture ? "Turn notes" : "Manual only", description: "Opt in to save brief notes from new completed turns.", action: linked && config.hindsightCapture ? "hindsight:capture off" : "hindsight:capture on" },
+          { label: "Saving", value: !linked ? "Set up" : config.hindsightCapture ? "Automatic" : "Manual", description: "Save short excerpts of completed turns to the project’s bank.", action: !linked ? "hindsight:setup" : config.hindsightCapture ? "hindsight:capture off" : "hindsight:capture on" },
           { label: "Add note", value: "/memory remember", description: "Save a note to this project. Prefix with #tags to group it.", action: "hindsight:remember" },
           { label: "Search", value: "/memory recall", description: "Find related notes by topic.", action: "hindsight:recall" },
           { label: "Project notes", value: "/memory list", description: "Browse notes, pins and IDs.", action: "hindsight:list" },
@@ -2829,21 +2794,14 @@ class OppiSettingsComponent implements Component {
   private renderTabs(width: number): string {
     const t = this.theme;
     const rendered = SETTINGS_TABS.map((tab, index) => index === this.tab ? t.bg("selectedBg", t.fg("accent", ` ${tab} `)) : t.fg("muted", ` ${tab} `)).join(t.fg("dim", " "));
-    return truncateToWidth(rendered, width, "…");
+    return visibleWidth(rendered) <= width ? rendered : t.fg("accent", ` ‹ ${SETTINGS_TABS[this.tab]} ›`);
   }
 
-  private footerText(): string {
-    const memory = this.getMemoryConfig();
-    const footer = this.getFooterConfig();
-    const compact = this.getCompactConfig();
-    const permissions = this.getPermissionConfig();
-    return this.theme.fg("dim", `Memory ${bool(memory.enabled)} · footer ${footerUsageDisplayLabel(footer.usageDisplay)} / help ${bool(footer.showHelpBar)} · idle compact ${bool(compact.idleCompact.enabled)} @ ${compact.idleCompact.thresholdPercent}% · perm ${permissions.mode} · theme ${normalizeThemeName(this.getThemeName())}`);
-  }
-
-  private boxed(content: string, inner: number): string {
+  private boxed(content: string, inner: number, selected = false): string {
     const fitted = truncateToWidth(content, inner, "…");
-    const pad = Math.max(0, inner - settingsVisibleWidth(fitted));
-    return `${this.theme.fg("border", "│")}${fitted}${" ".repeat(pad)}${this.theme.fg("border", "│")}`;
+    const padded = fitted + " ".repeat(Math.max(0, inner - visibleWidth(fitted)));
+    const edge = this.theme.fg("border", "│");
+    return edge + (selected ? this.theme.bg("selectedBg", padded) : padded) + edge;
   }
 
   private topBorder(title: string, width: number): string {
@@ -2920,14 +2878,14 @@ async function showSettings(pi: ExtensionAPI, ctx: ExtensionCommandContext, args
         done,
       );
       return {
-        render: (width: number) => component.render(width),
+        render: (width: number) => component.render(width, tui.terminal.rows - 2),
         invalidate: () => component.invalidate(),
         handleInput: (data: string) => {
           component.handleInput(data);
           tui.requestRender();
         },
       };
-    });
+    }, { overlay: true, overlayOptions: { width: 96, margin: 1 } });
 
     if (!action || action === "close") return;
     if (hindsight && action.startsWith("hindsight:")) {
@@ -3198,6 +3156,7 @@ export default function memoryExtension(pi: ExtensionAPI) {
     pi.on("session_start", async (_event, ctx) => hindsight.refresh(ctx));
     pi.on("session_shutdown", async () => hindsight.close());
     pi.on("before_agent_start", async (event, ctx) => {
+      if (event.messageType === "custom") return;
       const content = await hindsight.recall(ctx, event.prompt);
       if (content) return { message: {
         customType: MEMORY_CONTEXT_TYPE, content, display: false,
@@ -3207,8 +3166,9 @@ export default function memoryExtension(pi: ExtensionAPI) {
     pi.on("agent_end", async (event, ctx) => {
       const messages = event.messages as AgentMessageLike[];
       const last = messages.at(-1);
-      if (last?.role !== "assistant" || ["error", "aborted"].includes(last.stopReason)) return;
-      await hindsight.capture(ctx, () => buildTurnSummary(messages));
+      const user = messages.findLast(message => message.role === "user");
+      if (!user || last?.role !== "assistant" || ["error", "aborted", "toolUse"].includes(last.stopReason)) return;
+      await hindsight.capture(ctx, () => buildTurnSummary([user, last]));
     });
     pi.registerCommand("memory", {
       description: "Project notes in Hindsight and the interactive Hoppi memory map.",
@@ -3240,6 +3200,7 @@ export default function memoryExtension(pi: ExtensionAPI) {
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
+    if (event.messageType === "custom") return;
     const content = await memoryWorker.buildPromptContext(event.prompt, ctx);
     if (!content) return;
     return {

@@ -1,0 +1,47 @@
+{
+  "google-vertex": {
+    "claude-fable-5-1":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[10,0.25,12.5,50],"requiresAccount":true},
+    "claude-fable-5-2":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[8,0.2,10,40],"requiresAccount":true},
+    "claude-fable-5":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[10,1,12.5,50],"requiresAccount":true},
+    "claude-haiku-4-5@20251001":{"api":"messages","base":"https://aiplatform.googleapis.com","context":200000,"max":64000,"levels":["minimal","low","medium","high","xhigh"],"style":"budget","rate":[1,0.1,1.25,5],"requiresAccount":true},
+    "claude-haiku-5-5":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[0.1,0.01,0.125,0.5],"requiresAccount":true},
+    "claude-opus-4-6":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[5,0.5,6.25,25],"requiresAccount":true},
+    "claude-opus-4-7":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[5,0.5,6.25,25],"requiresAccount":true},
+    "claude-opus-4-8":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[5,0.5,6.25,25],"requiresAccount":true},
+    "claude-opus-5-5":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[4,0.2,5,20],"requiresAccount":true},
+    "claude-opus-5-6":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[4,0.2,5,20],"requiresAccount":true},
+    "claude-opus-5":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[5,0.5,6.25,25],"requiresAccount":true},
+    "claude-sonnet-4-6":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[3,0.3,3.75,15],"requiresAccount":true},
+    "claude-sonnet-5-5":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[2,0.1,2.5,10],"requiresAccount":true},
+    "claude-sonnet-5-6":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[2,0.1,2.5,10],"requiresAccount":true},
+    "claude-sonnet-5":{"api":"messages","base":"https://aiplatform.googleapis.com","context":1000000,"max":128000,"levels":["medium"],"style":"adaptive","rate":[2,0.2,2.5,10],"requiresAccount":true},
+    "codestral-2":{"api":"chat","base":"https://aiplatform.googleapis.com","context":128000,"max":8192,"levels":["off"],"rate":[0.3,0,0,0.9],"requiresAccount":true},
+    "deepseek-ai/deepseek-v4.1-flash-1017-maas":{"api":"chat","base":"https://aiplatform.googleapis.com","context":1000000,"max":384000,"levels":["low","high","max"],"rate":[0.3,0.006,0,1.2],"requiresAccount":true},
+    "deepseek-ai/deepseek-v4.1-flash-maas":{"api":"chat","base":"https://aiplatform.googleapis.com","context":1000000,"max":384000,"levels":["low","high","max"],"rate":[0.3,0.03,0,1.2],"requiresAccount":true},
+    "google/gemma-4-26b-a4b-it-maas":{"api":"chat","base":"https://aiplatform.googleapis.com","context":262144,"max":128000,"levels":["minimal","low","medium","high","xhigh"],"rate":[0.15,0.015,0,0.6],"requiresAccount":true},
+    "meta/llama-4-maverick-17b-128e-instruct-maas":{"api":"chat","base":"https://aiplatform.googleapis.com","context":524288,"max":8192,"levels":["off"],"rate":[0.35,0,0,1.15],"requiresAccount":true},
+    "meta/llama-4-scout-17b-16e-instruct-maas":{"api":"chat","base":"https://aiplatform.googleapis.com","context":1310720,"max":8192,"levels":["off"],"rate":[0.25,0,0,0.7],"requiresAccount":true},
+    "mistral-medium-3":{"api":"chat","base":"https://aiplatform.googleapis.com","context":131072,"max":131072,"levels":["off"],"rate":[0.4,0,0,2],"requiresAccount":true},
+    "mistral-small-2503":{"api":"chat","base":"https://aiplatform.googleapis.com","context":128000,"max":16384,"levels":["off"],"rate":[0.1,0,0,0.3],"requiresAccount":true},
+    "openai/gpt-oss-120b-maas":{"api":"chat","base":"https://aiplatform.googleapis.com","context":131072,"max":131072,"levels":["low","medium","high"],"rate":[0.09,0,0,0.36],"requiresAccount":true},
+    "xai/grok-4.20-non-reasoning":{"api":"chat","base":"https://aiplatform.googleapis.com","context":2000000,"max":30000,"levels":["off"],"rate":[1.25,0.2,0,2.5],"requiresAccount":true},
+    "xai/grok-4.20-reasoning":{"api":"chat","base":"https://aiplatform.googleapis.com","context":2000000,"max":30000,"levels":["minimal","low","medium","high"],"map":{"minimal":"low"},"rate":[1.25,0.2,0,2.5],"requiresAccount":true},
+    "xai/grok-4.3":{"api":"chat","base":"https://aiplatform.googleapis.com","context":200000,"max":30000,"levels":["minimal","low","medium","high","xhigh"],"map":{"minimal":"low","xhigh":"high"},"rate":[1.25,0.2,0,2.5],"requiresAccount":true},
+    "xai/grok-4.6":{"api":"chat","base":"https://aiplatform.googleapis.com","context":524288,"max":500000,"levels":["minimal","low","medium","high","xhigh"],"map":{"minimal":"low"},"rate":[2,0.5,0,6],"requiresAccount":true},
+    "xai/grok-4.7":{"api":"chat","base":"https://aiplatform.googleapis.com","context":524288,"max":500000,"levels":["minimal","low","medium","high","xhigh"],"map":{"minimal":"low"},"rate":[2,0.5,0,6],"requiresAccount":true},
+    "zai-org/glm-5.2-maas":{"api":"chat","base":"https://aiplatform.googleapis.com","context":1000000,"max":64000,"levels":["minimal","low","medium","high","max"],"rate":[1.4,0.14,0,4.4],"requiresAccount":true}
+  },
+  "anthropic": {
+    "claude-mythos-5":{"api":"messages","base":"https://api.anthropic.com","context":1000000,"max":128000,"levels":["low","medium","high","xhigh","max"],"style":"adaptive","rate":[10,1,12.5,50]},
+    "claude-mythos-5-1":{"api":"messages","base":"https://api.anthropic.com","context":1000000,"max":128000,"levels":["low","medium","high","xhigh","max"],"style":"adaptive","rate":[10,0.25,12.5,50]},
+    "claude-mythos-5-2":{"api":"messages","base":"https://api.anthropic.com","context":1000000,"max":128000,"levels":["low","medium","high","xhigh","max"],"style":"adaptive","rate":[8,0.2,10,40]}
+  },
+  "xai": {
+    "grok-4.20-0309-non-reasoning":{"api":"responses","base":"https://api.x.ai/v1","context":1000000,"max":1000000,"levels":["off"],"rate":[1.25,0.2,0,2.5],"requiresAccount":true},
+    "grok-4.20-0309-reasoning":{"api":"responses","base":"https://api.x.ai/v1","context":1000000,"max":1000000,"levels":["off"],"rate":[1.25,0.2,0,2.5],"requiresAccount":true},
+    "grok-4.20-multi-agent-0309":{"api":"responses","base":"https://api.x.ai/v1","context":1000000,"max":1000000,"levels":["minimal","low","medium","high","xhigh"],"map":{"minimal":"low"},"rate":[1.25,0.2,0,2.5],"requiresAccount":true},
+    "grok-build":{"api":"responses","base":"https://api.x.ai/v1","context":512000,"max":512000,"levels":["off"],"rate":[1.25,0.2,0,2.5],"requiresAccount":true},
+    "grok-build-0.1":{"api":"responses","base":"https://api.x.ai/v1","context":256000,"max":256000,"levels":["off"],"rate":[1.25,0.2,0,2.5],"requiresAccount":true},
+    "grok-composer-2.5-fast":{"api":"responses","base":"https://api.x.ai/v1","context":200000,"max":200000,"levels":["minimal","low","medium","high","xhigh"],"rate":[1.25,0.2,0,2.5],"requiresAccount":true}
+  }
+}

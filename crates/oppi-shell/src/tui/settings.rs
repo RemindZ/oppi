@@ -21,9 +21,11 @@ impl NativeTuiState {
             panel,
             items,
             selected,
+            query,
         }) = &mut self.overlay
         {
             *items = settings_panel_items(session, provider, *panel);
+            connections::filter(*panel, query, items);
             *selected = (*selected).min(items.len().saturating_sub(1));
         }
     }
@@ -140,6 +142,35 @@ pub(super) fn settings_input_preview(editor: &LineEditor) -> String {
     format!("{left}▏{right}")
 }
 
+pub(super) fn run_panel_command(
+    session: &mut ShellSession,
+    provider: &mut ProviderConfig,
+    state: &mut NativeTuiState,
+    command: &str,
+) -> Result<(), String> {
+    if panels::open(session, provider, state, command)? {
+        return Ok(());
+    }
+    let before = session.connection_revision;
+    session.handle_command(command, provider, false)?;
+    if command.starts_with("/login ")
+        && (session.signing_in() || before != session.connection_revision)
+        && let Some(index) = state
+            .parents
+            .iter()
+            .rposition(|item| matches!(item, TuiOverlay::Setup(_)))
+    {
+        state.parents.truncate(index + 1);
+        state.overlay = state.parents.pop();
+        if let Some(TuiOverlay::Setup(guide)) = &mut state.overlay {
+            guide.wait_for_connection(before);
+        }
+    } else {
+        state.close_overlays();
+    }
+    Ok(())
+}
+
 pub(super) fn activate_settings_panel_item(
     session: &mut ShellSession,
     provider: &mut ProviderConfig,
@@ -155,17 +186,22 @@ pub(super) fn activate_settings_panel_item(
             state.refresh_panel(session, provider);
         }
         SettingsPanelAction::Command(command) => {
-            if panels::open(session, provider, state, &command)? {
-                return Ok(());
-            }
-            session.handle_command(&command, provider, false)?;
-            state.close_overlays();
+            run_panel_command(session, provider, state, &command)?
         }
         SettingsPanelAction::Confirm(command) => {
             state.open_child(TuiOverlay::ConfirmSetting {
                 label: item.label,
                 detail: item.detail,
-                command,
+                action: ConfirmedSetting::Command(command),
+                selected: 0,
+            });
+        }
+        SettingsPanelAction::RelinkClaude(name) => {
+            let review = oppi_core::accounts::ClaudeRelink::review(&name)?;
+            state.open_child(TuiOverlay::ConfirmSetting {
+                label: item.label,
+                detail: review.detail(),
+                action: ConfirmedSetting::RelinkClaude(review),
                 selected: 0,
             });
         }

@@ -182,6 +182,10 @@ fn progress_distinguishes_download_copy_and_recovery() {
 fn model_suggestions_respect_the_account_and_keep_secrets_out_of_commands() {
     let guide = model::guide("github-copilot", ["claude-haiku-5.5"].into_iter());
     assert!(guide.contains("model copilot claude-haiku-5.5  ← suggested"));
+    assert!(
+        model::guide("google-ai-ultra", std::iter::empty())
+            .contains("model gemini gemini-3.1-flash-lite  ← suggested")
+    );
     assert_eq!(
         model::copilot_pick(&["claude-haiku-5.5", "gpt-6-luna"]),
         Some("gpt-6-luna")

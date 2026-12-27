@@ -77,18 +77,39 @@ try {
         'oppi-server.exe' = "$bin/oppi-server.exe"
         'START-HERE.md' = 'docs/windows-portable.md'
         'memory.md' = 'docs/memory.md'
+        'providers.md' = 'docs/providers.md'
+        'provider-parity.md' = 'docs/provider-parity.md'
+        'privacy.md' = 'docs/privacy.md'
         'LICENSE' = 'LICENSE'
         'THIRD-PARTY-NOTICES.txt' = "$bin/THIRD-PARTY-NOTICES.txt"
     }
-    $files = foreach ($file in $sources.Keys) {
-        $target = Join-Path $app $file
-        Copy-Item -LiteralPath $sources[$file] -Destination $target -Force
-        $target
+    foreach ($image in 'oppi-account-setup','oppi-claude','oppi-accounts','oppi-usage','oppi-subscription','oppi-claude-plan','oppi-copilot') {
+        $sources["images/$image.png"] = "docs/images/$image.png"
     }
+    New-Item -ItemType Directory -Force -Path "$app/images" | Out-Null
+    node scripts/build-provider-guide.mjs "$app/providers.html"
+    if ($LASTEXITCODE -ne 0) { throw 'Offline provider guide generation failed' }
+    foreach ($file in $sources.Keys) {
+        Copy-Item -LiteralPath $sources[$file] -Destination (Join-Path $app $file) -Force
+    }
+    $files = @($sources.Keys) + 'providers.html'
+    $checksums = foreach ($file in $files) {
+        $hash = (Get-FileHash -LiteralPath (Join-Path $app $file) -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$hash  $file"
+    }
+    $checksums | Set-Content -LiteralPath "$app/SHA256SUMS.txt" -Encoding ascii
     if ((& "$app/oppi.exe" --version) -ne "OPPi $version" -or (& "$app/oppi-server.exe" --version) -ne $version) {
         throw 'Portable binary version mismatch'
     }
-    Compress-Archive -LiteralPath $files -DestinationPath $archive -Force
+    # Only include the selected files, even if the build folder contains older output.
+    $zip = [IO.Compression.ZipArchive]::new([IO.File]::Create($archive), [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($file in $files + 'SHA256SUMS.txt') {
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $app $file), $file) | Out-Null
+        }
+    } finally {
+        $zip.Dispose()
+    }
     if ($RequireSignPath) {
         $inspect = Join-Path $out 'verify-signed'
         New-Item -ItemType Directory -Force -Path $inspect | Out-Null

@@ -7,7 +7,7 @@ import { Container, matchesKey, Text, truncateToWidth, visibleWidth, type KeyId 
 import { BACKGROUND_TASKS_SHORTCUT_LABEL } from "./background-tasks";
 import { codexModes, modelDisplayName } from "./model-modes";
 import { fastUsage } from "./lib/fast-usage.mjs";
-import { turnUsage } from "./lib/turn-usage.mjs";
+import { keyPlan, turnUsage } from "./lib/turn-usage.mjs";
 
 const OPENAI_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const USAGE_REFRESH_MS = 60_000;
@@ -44,7 +44,7 @@ type UsageSnapshot = {
   provider: string;
   modelId: string;
   modelName?: string;
-  auth: "subscription" | "api-key" | "unknown";
+  auth: "subscription" | "Claude account" | "api-key" | "unknown";
   planType?: string;
   source: "openai-codex" | "local" | "headers" | "unknown";
   fetchedAt: number;
@@ -387,10 +387,14 @@ function contextWindow(ctx: ExtensionContext): UsageWindow {
   };
 }
 
-function authKindFor(ctx: ExtensionContext, model: ModelLike | undefined): "subscription" | "api-key" | "unknown" {
+function authKindFor(ctx: ExtensionContext, model: ModelLike | undefined): UsageSnapshot["auth"] {
   if (!model) return "unknown";
+  if (keyPlan(model.provider)) return "subscription";
   try {
-    if (ctx.modelRegistry.isUsingOAuth(model as any)) return "subscription";
+    if (ctx.modelRegistry.isUsingOAuth(model as any)) {
+      if (model.provider === "anthropic") return "Claude account";
+      if (model.provider !== "openrouter") return "subscription";
+    }
     if (ctx.modelRegistry.hasConfiguredAuth(model as any)) return "api-key";
   } catch {
     return "unknown";
@@ -770,8 +774,7 @@ function preferRepresentative(ctx: ExtensionContext, candidate: ModelLike, exist
 }
 
 function shouldShowInUsage(model: ModelLike | undefined): boolean {
-  if (!model?.provider || !model.id) return false;
-  return ["openai-codex", "openai", "anthropic", "copilot"].includes(providerFamily(model.provider)) || model.provider === "meridian";
+  return Boolean(model?.provider && model.id);
 }
 
 function connectedUsageModels(ctx: ExtensionContext): ModelLike[] {
@@ -1260,7 +1263,8 @@ export default function usageExtension(pi: ExtensionAPI) {
 
   pi.on("agent_end", async (event, ctx) => {
     if (ctx.hasUI) {
-      const line = turnUsage(event.messages, authKindFor(ctx, ctx.model) === "subscription");
+      const auth = authKindFor(ctx, ctx.model);
+      const line = turnUsage(event.messages, auth === "subscription" || auth === "Claude account");
       if (line) ctx.ui.notify(line, "info");
     }
     installFooter(pi, ctx);

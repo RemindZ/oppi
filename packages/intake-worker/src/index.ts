@@ -192,6 +192,7 @@ function sanitizeText(value: unknown, max: number): string {
     .replace(/(authorization\s*[:=]\s*bearer\s+)[^\s\n]+/gi, "$1<redacted>")
     .replace(/((?:api[_-]?key|token|password|secret|client[_-]?secret)\s*[:=]\s*)[^\s\n]+/gi, "$1<redacted>")
     .replace(/(gh[pousr]_[A-Za-z0-9_]+)/g, "<redacted-github-token>")
+    .replace(/(?:oc_sk_|gsk_|xai-|hf_|nvapi-|LLM_|fw_|fpk_|kilo_(?:pat|bot)_|github_pat_|gh[pousr]_|glpat-|ksk_|cfut_|\bwk-[\w-]+\.ws-|\bws-|\bttp-|\btp-|AKIA|ASIA|AIza|ya29\.|AQ\.)[A-Za-z0-9_-]{12,}/g, "<redacted-provider-key>")
     .replace(/(sk-[A-Za-z0-9_-]{16,})/g, "<redacted-openai-key>")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "<redacted-private-key>")
     .slice(0, max)

@@ -1,6 +1,6 @@
 # @oppiai/native
 
-The `oppi-native` and `oppi-rs` commands launch OPPi’s Rust terminal and local server. **OPPi 1.1.0 supports Windows x64.** The package includes both compiled executables.
+The `oppi-native` and `oppi-rs` commands launch OPPi’s Rust terminal and local server. **OPPi 1.2.0 supports Windows x64.** The package includes both compiled executables.
 
 ## Install on Windows x64
 
@@ -13,13 +13,13 @@ oppi-native --mock "hello"
 oppi-native
 ```
 
-The mock runs a local test without using your model account. The last command opens setup. Choose ChatGPT or GitHub Copilot and run `/model` to select a model. With two accounts saved, start with `oppi-native --provider github-copilot` for Copilot.
+The mock runs a local test without using your model account. The last command opens setup. Use `/model` to select a model. With two accounts saved, start with `oppi-native --provider github-copilot` for Copilot.
 
-![OPPi's Rust terminal showing shortcuts for a sample project](https://raw.githubusercontent.com/RemindZ/oppi/v1.1.0/docs/images/oppi-home.png)
+![OPPi's Rust terminal showing shortcuts for a sample project](https://raw.githubusercontent.com/RemindZ/oppi/v1.2.0/docs/images/oppi-home.png)
 
 Update with `npm install --global @oppiai/native@latest`. The separate [Pi client](https://www.npmjs.com/package/@oppiai/cli) owns the `oppi` command. Both can stay installed.
 
-[Download the portable Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.1.0/OPPi-1.1.0-win32-x64.zip) to run without Node.js. See [screenshots](https://github.com/RemindZ/oppi/tree/v1.1.0#a-session-in-pictures), [checksums](https://github.com/RemindZ/oppi/releases/tag/v1.1.0) and [installation help](https://github.com/RemindZ/oppi/blob/v1.1.0/docs/cli-reference.md#install-the-rust-app-with-npm).
+[Download the portable Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.2.0/OPPi-1.2.0-win32-x64.zip) to run without Node.js. See [screenshots](https://github.com/RemindZ/oppi/tree/v1.2.0#a-session-in-pictures), [checksums](https://github.com/RemindZ/oppi/releases/tag/v1.2.0) and [installation help](https://github.com/RemindZ/oppi/blob/v1.2.0/docs/cli-reference.md#install-the-rust-app-with-npm).
 
 ## Commands
 
@@ -41,7 +41,7 @@ Run `/setup` to review account, model, permissions and appearance. Use `/setting
 
 ## Management bridge commands
 
-OPPi 1.1.0 bundles its management commands and both Rust binaries. These commands work without installing the Pi client.
+OPPi 1.2.0 bundles its management commands and both Rust binaries. These commands work without installing the Pi client.
 
 ```bash
 oppi-native plugin list --json
@@ -83,8 +83,10 @@ Provider auth:
 
 - `/login subscription codex` uses your saved ChatGPT/Codex login or opens a browser when it needs renewing. Use `/login subscription codex --force` to sign in again. Escape cancels a pending sign-in in the terminal.
 - `/login api openai env <ENV>` configures an OpenAI-compatible API provider by env-reference only.
-- Choose **GitHub Copilot** in setup or use `/login github-copilot` and enter the device code on GitHub. Use `/model` to choose a model. If ChatGPT is also signed in, launch with `--provider github-copilot`. The longer form `/login subscription copilot [--force] [--enterprise <domain>]` supports renewing sign-in and GitHub Enterprise hosts.
-- `/login subscription claude` uses the explicit Meridian bridge flow over Claude Code SDK auth; installs/starts are never hidden, and `/login subscription claude login` is the explicit `claude login` step when needed.
+- `/login copilot` offers Copilot CLI, tokens and [personal or enterprise device login](https://github.com/RemindZ/oppi/blob/main/docs/providers.md#github-copilot). Use `/login subscription copilot-cli login --browser` with the standalone client. Direct profiles require `OPPI_GITHUB_CLIENT_ID`. Existing `auth.json` connections remain available with `/login github-copilot`.
+- `/login subscription claude` uses your Claude Code login with OPPi's own interface, project tools and permissions. Install the official client separately. To keep a work login separate, use `/login subscription claude --name work`. For Google, use `/login subscription google` with Antigravity CLI. For GitHub, GitLab Duo or Mistral, use `/login subscription copilot-cli`, `/login subscription gitlab` or `/login subscription vibe`. See [subscription setup](https://github.com/RemindZ/oppi/blob/main/docs/providers.md#subscription-clients) for supported clients and billing. For Claude API billing, use `/login api anthropic` with `ANTHROPIC_API_KEY`.
+- Set `OPENCODE_API_KEY` for `/login opencode` (Zen) or `/login opencode-go` (Go plan). The two endpoints bill differently. For Gemini use `/login api gemini` with `GEMINI_API_KEY`.
+- Open `/login api` to see the other named providers. Use `/provider validate` for a local configuration check, then `/setup` to save a startup choice. See the [provider comparison](https://github.com/RemindZ/oppi/blob/main/docs/providers.md).
 
 Fresh interactive starts play a three-second logo. Begin typing or press Esc to skip it. Try `/startup replay`, `/startup animation off` or `OPPI_NO_ANIMATION=1`.
 

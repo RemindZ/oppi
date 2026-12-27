@@ -1,4 +1,6 @@
 use super::*;
+mod connections;
+use connections::root as login_settings_panel_items;
 mod help;
 mod memory;
 pub(crate) mod panels;
@@ -13,11 +15,64 @@ const SETTINGS_PANEL_ROW_SLOTS: usize = 11;
 const SETTINGS_ROOT_ITEM_SLOTS: usize = 5;
 const TREE_ENTRY_PICKER_WINDOW_LIMIT: usize = 200;
 
+pub(super) fn terminal_input(interval_ms: u64) -> Result<Vec<CrosstermEvent>, String> {
+    input_batch(Duration::from_millis(interval_ms), |wait| {
+        event::poll(wait)?.then(event::read).transpose()
+    })
+    .map_err(|error| format!("read terminal input: {error}"))
+}
+
+fn input_batch(
+    mut wait: Duration,
+    mut next: impl FnMut(Duration) -> io::Result<Option<CrosstermEvent>>,
+) -> io::Result<Vec<CrosstermEvent>> {
+    // ConPTY may deliver a paste as individual presses and releases. Check the
+    // complete text burst before a renderer or a search field sees a prefix.
+    let mut keys = Vec::new();
+    let mut text = String::new();
+    let mut tail = None;
+    for _ in 0..4 * crate::interactive::MAX_PRIVATE_INPUT_BYTES {
+        let Some(input) = next(wait)? else { break };
+        wait = if cfg!(windows) {
+            // A second clipboard write may arrive on a later Windows clock tick.
+            Duration::from_millis(if keys.len() >= 4 { 50 } else { 6 })
+        } else {
+            Duration::ZERO
+        };
+        if let CrosstermEvent::Key(key) = &input {
+            if key.kind == KeyEventKind::Release {
+                continue;
+            }
+            if let KeyCode::Char(ch) = key.code
+                && !ch.is_control()
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            {
+                text.push(ch);
+                keys.push(input);
+                if text.len() >= crate::interactive::MAX_PRIVATE_INPUT_BYTES {
+                    break;
+                }
+                continue;
+            }
+        }
+        tail = Some(input);
+        break;
+    }
+    if looks_like_login_secret(&text) {
+        keys.clear();
+        keys.push(CrosstermEvent::Paste(text));
+    }
+    keys.extend(tail);
+    Ok(keys)
+}
+
 pub(super) fn retained_tui_interactive_loop(
     session: &mut ShellSession,
     provider: &mut ProviderConfig,
 ) -> Result<(), String> {
-    let _guard = TuiTerminalGuard::enter(session.show_hardware_cursor)?;
+    let mut guard = TuiTerminalGuard::enter(session.show_hardware_cursor)?;
     session.terminal_ui_active = true;
     let mode = session.shell_ui_loop_mode();
     session.observe_ui_loop_state("retained-tui", "entered", mode);
@@ -41,11 +96,9 @@ pub(super) fn retained_tui_interactive_loop(
         let mode = session.shell_ui_loop_mode();
         session.observe_ui_loop_state("retained-tui", "rendered", mode);
 
-        if event::poll(Duration::from_millis(40))
-            .map_err(|error| format!("poll terminal input: {error}"))?
-        {
-            match event::read().map_err(|error| format!("read terminal input: {error}"))? {
-                CrosstermEvent::Key(key) if key.kind != KeyEventKind::Release => {
+        for input in terminal_input(40)? {
+            match input {
+                CrosstermEvent::Key(key) => {
                     running = handle_tui_key(session, provider, &mut state, key);
                     if !running {
                         session.sync_ui_docks();
@@ -59,9 +112,14 @@ pub(super) fn retained_tui_interactive_loop(
                         );
                         renderer.set_clear_on_shrink(session.terminal_clear_on_shrink);
                         renderer.render(&frame)?;
+                        break;
                     }
                 }
-                CrosstermEvent::Paste(text) => state.paste(text),
+                CrosstermEvent::Paste(text) => {
+                    if !session.private_paste(&text) {
+                        state.paste(text);
+                    }
+                }
                 CrosstermEvent::Resize(_, _) => renderer.invalidate(),
                 _ => {}
             }
@@ -69,6 +127,14 @@ pub(super) fn retained_tui_interactive_loop(
 
         if !running {
             break;
+        }
+        if let Some(agent) = session.external_agent.take() {
+            drop(guard);
+            if let Err(reason) = session.run_agent(provider, agent) {
+                session.ui.push_transcript(reason);
+            }
+            guard = TuiTerminalGuard::enter(session.show_hardware_cursor)?;
+            renderer.invalidate();
         }
         session.poll_account(provider)?;
         state.poll_setup(session, provider);
@@ -285,7 +351,7 @@ impl NativeTuiState {
                 panel,
                 selected,
                 items,
-                ..
+                query,
             }) => {
                 // A background usage refresh can identify the plan while this picker is open.
                 let fresh;
@@ -305,7 +371,7 @@ impl NativeTuiState {
                     } else {
                         settings_subpanel_title(*panel).to_string()
                     },
-                    query: String::new(),
+                    query: query.clone(),
                     selected: *selected,
                     items: items
                         .iter()
@@ -602,6 +668,7 @@ enum TuiOverlay {
     SettingsPanel {
         panel: SettingsSubpanel,
         selected: usize,
+        query: String,
         items: Vec<SettingsPanelItem>,
     },
     SettingInput {
@@ -613,7 +680,7 @@ enum TuiOverlay {
     ConfirmSetting {
         label: String,
         detail: String,
-        command: String,
+        action: ConfirmedSetting,
         selected: usize,
     },
     Sessions {
@@ -757,8 +824,19 @@ enum SettingsSubpanel {
     Provider,
     Login,
     LoginSubscription,
+    LoginPlan(BridgeClient),
+    LoginKey,
+    LoginLocal,
+    LoginManage,
     LoginApi,
     LoginClaude,
+    LoginClaudeCloud,
+    LoginClaudeExternal,
+    LoginGemini,
+    LoginCopilot,
+    LoginOpenCode,
+    LoginAdd,
+    LoginCloud,
     Memory,
     MemoryRecall,
     MemoryModels,
@@ -818,10 +896,17 @@ struct SettingsPanelItem {
     action: SettingsPanelAction,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+enum ConfirmedSetting {
+    Command(String),
+    RelinkClaude(oppi_core::accounts::ClaudeRelink),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SettingsPanelAction {
     Command(String),
     Update(String),
+    RelinkClaude(String),
     Confirm(String),
     EditValue {
         prefix: String,
@@ -1042,7 +1127,7 @@ fn try_handle_tui_key(
     if (key.code == KeyCode::Esc || is_ctrl_c_key(key)) && session.cancel_sign_in() {
         return Ok(true);
     }
-    if state.setup_waiting() {
+    if session.private_key_event(provider, key)? || state.setup_waiting() {
         return Ok(true);
     }
     if state.handle_chrome_key(key) {
@@ -1113,6 +1198,7 @@ fn handle_tui_question_key(
     key: event::KeyEvent,
 ) -> Result<bool, String> {
     if session.pending_question.is_none()
+        || state.editor.has_credential()
         || state.editor.buffer_preview().trim_start().starts_with('/')
     {
         return Ok(false);
@@ -1398,13 +1484,48 @@ fn handle_tui_overlay_key(
             panel,
             selected,
             items,
+            query,
         }) => match input {
+            EditorInput::Text(text)
+                if connections::searchable(*panel) && (text != " " || !query.is_empty()) =>
+            {
+                query.push_str(&text);
+                if looks_like_login_secret(query) {
+                    query.clear();
+                    *items = settings_panel_items(session, provider, *panel);
+                    *selected = 0;
+                    return Err(CREDENTIAL_NOTICE.into());
+                }
+                *items = settings_panel_items(session, provider, *panel);
+                connections::filter(*panel, query, items);
+                *selected = 0;
+            }
+            EditorInput::Backspace | EditorInput::Delete if !query.is_empty() => {
+                query.pop();
+                *items = settings_panel_items(session, provider, *panel);
+                connections::filter(*panel, query, items);
+                *selected = 0;
+            }
             EditorInput::Up => *selected = selected.saturating_sub(1),
             EditorInput::Down => *selected = (*selected + 1).min(items.len().saturating_sub(1)),
             EditorInput::PageUp => *selected = selected.saturating_sub(6),
             EditorInput::PageDown => *selected = (*selected + 6).min(items.len().saturating_sub(1)),
             EditorInput::Home => *selected = 0,
             EditorInput::End => *selected = items.len().saturating_sub(1),
+            EditorInput::Tab if connections::searchable(*panel) => {
+                if let Some(item) = items.get(*selected).and_then(connections::name_key) {
+                    activate_settings_panel_item(session, provider, state, item)?;
+                }
+            }
+            EditorInput::Right if *panel == SettingsSubpanel::LoginKey => {
+                if let Some(item) = items
+                    .get(*selected)
+                    .filter(|i| oppi_protocol::KEY_PAGES.contains_key(i.value.as_str()))
+                {
+                    let command = format!("/login key {} browser", item.value);
+                    run_panel_command(session, provider, state, &command)?;
+                }
+            }
             _ if input == EditorInput::Enter
                 || matches!(&input, EditorInput::Text(text) if text == " ")
                 || (input == EditorInput::Right
@@ -1436,7 +1557,27 @@ fn handle_tui_overlay_key(
         },
         Some(TuiOverlay::SettingInput { prefix, editor, .. }) => match input {
             EditorInput::Enter => {
+                if editor.has_credential() {
+                    editor.replace_buffer(String::new());
+                    return Err(CREDENTIAL_NOTICE.into());
+                }
                 let value = editor.buffer_preview().trim();
+                if prefix.starts_with("/login ") {
+                    if prefix.starts_with("/login subscription ")
+                        && prefix.ends_with(" --name ")
+                        && !AuthSource::valid_plan_profile(value)
+                    {
+                        return Err("Choose a lowercase profile name like work. Use 1–24 letters, numbers, underscores or hyphens. The name default is reserved.".into());
+                    }
+                    if prefix.ends_with(" --enterprise ") {
+                        oppi_core::accounts::enterprise_domain(value)?;
+                    } else if !AuthSource::valid_profile(value) {
+                        return Err("Use 1–24 letters, numbers, underscores or hyphens for the profile name.".into());
+                    }
+                    let command = format!("{prefix}{value}");
+                    run_panel_command(session, provider, state, &command)?;
+                    return Ok(true);
+                }
                 if prefix.ends_with("passphrase-env ") && parse_sync_passphrase_env(value).is_err()
                 {
                     return Err("Enter a variable name such as OPPI_HOPPI_SYNC_PASSPHRASE.".into());
@@ -1463,12 +1604,19 @@ fn handle_tui_overlay_key(
             _ => {}
         },
         Some(TuiOverlay::ConfirmSetting {
-            command, selected, ..
+            action, selected, ..
         }) => match input {
             EditorInput::Down | EditorInput::Right | EditorInput::End => *selected = 1,
             EditorInput::Up | EditorInput::Left | EditorInput::Home => *selected = 0,
             EditorInput::Enter if *selected == 1 => {
-                session.handle_command(command, provider, false)?;
+                match action {
+                    ConfirmedSetting::Command(command) => {
+                        session.handle_command(command, provider, false)?;
+                    }
+                    ConfirmedSetting::RelinkClaude(review) => {
+                        session.relink_claude(provider, review.clone())?;
+                    }
+                }
                 state.close_overlays();
             }
             EditorInput::Enter | EditorInput::Escape | EditorInput::CtrlC => {
@@ -1930,6 +2078,10 @@ fn handle_tui_overlay_key(
                     scoped_items,
                 );
             }
+            EditorInput::BackTab if model_refresh_config(provider).is_some() => {
+                state.close_overlays();
+                session.refresh_models(provider, false)?;
+            }
             EditorInput::Enter => {
                 let chosen = selected_model_item(items, query, *selected).cloned();
                 if let Some(chosen) = chosen {
@@ -2091,6 +2243,10 @@ fn handle_tui_editor_action(
 ) -> Result<bool, String> {
     match action {
         EditorAction::None => Ok(true),
+        EditorAction::Credential => {
+            session.print_text(CREDENTIAL_NOTICE, false)?;
+            Ok(true)
+        }
         EditorAction::Cleared => {
             session.print_text("editor cleared", false)?;
             Ok(true)
@@ -2202,6 +2358,10 @@ fn handle_tui_editor_action(
             }
             if matches!(prompt, "/effort" | "/thinking" | "/think") {
                 session.require_catalog_ready()?;
+                if allowed_effort_levels_for_provider(provider).is_empty() {
+                    session.print_text(&format_effort_status(provider), false)?;
+                    return Ok(true);
+                }
                 open_effort_overlay(provider, state);
                 return Ok(true);
             }
@@ -2226,13 +2386,54 @@ fn handle_tui_editor_action(
                     open_settings_subpanel(session, provider, state, SettingsSubpanel::Login);
                     return Ok(true);
                 }
-                "/login subscription" | "/login subscriptions" => {
+                "/login subscription" | "/login subscriptions" | "/login account" => {
                     open_settings_subpanel(
                         session,
                         provider,
                         state,
                         SettingsSubpanel::LoginSubscription,
                     );
+                    return Ok(true);
+                }
+                "/login key" => {
+                    open_settings_subpanel(session, provider, state, SettingsSubpanel::LoginKey);
+                    return Ok(true);
+                }
+                "/login local" => {
+                    open_settings_subpanel(session, provider, state, SettingsSubpanel::LoginLocal);
+                    return Ok(true);
+                }
+                "/login manage" | "/logout manage" => {
+                    open_settings_subpanel(session, provider, state, SettingsSubpanel::LoginManage);
+                    return Ok(true);
+                }
+                "/login api" => {
+                    open_settings_subpanel(session, provider, state, SettingsSubpanel::LoginApi);
+                    return Ok(true);
+                }
+                "/login copilot" => {
+                    open_settings_subpanel(
+                        session,
+                        provider,
+                        state,
+                        SettingsSubpanel::LoginCopilot,
+                    );
+                    return Ok(true);
+                }
+                "/login claude"
+                | "/login anthropic"
+                | "/login account claude"
+                | "/login account anthropic" => {
+                    open_settings_subpanel(session, provider, state, SettingsSubpanel::LoginClaude);
+                    return Ok(true);
+                }
+                "/login cloud" | "/login add" => {
+                    let panel = if prompt == "/login cloud" {
+                        SettingsSubpanel::LoginCloud
+                    } else {
+                        SettingsSubpanel::LoginAdd
+                    };
+                    open_settings_subpanel(session, provider, state, panel);
                     return Ok(true);
                 }
                 "/memory" | "/mem" | "/memory settings" | "/mem settings" => {
@@ -2383,7 +2584,11 @@ fn activate_settings_item(
         SettingsRootAction::OpenMainModel => open_models_overlay(session, provider, state)?,
         SettingsRootAction::OpenEffort => {
             session.require_catalog_ready()?;
-            open_effort_overlay(provider, state);
+            if allowed_effort_levels_for_provider(provider).is_empty() {
+                session.print_text(&format_effort_status(provider), false)?;
+            } else {
+                open_effort_overlay(provider, state);
+            }
         }
         SettingsRootAction::OpenSessions => open_sessions_overlay(session, state)?,
         SettingsRootAction::Update(command) => {
@@ -2427,7 +2632,11 @@ fn open_settings_subpanel(
     let items = settings_panel_items(session, provider, panel);
     let selected = if matches!(
         panel,
-        SettingsSubpanel::Theme | SettingsSubpanel::Speed | SettingsSubpanel::Permissions
+        SettingsSubpanel::Theme
+            | SettingsSubpanel::Speed
+            | SettingsSubpanel::Permissions
+            | SettingsSubpanel::LoginClaude
+            | SettingsSubpanel::Memory
     ) {
         items
             .iter()
@@ -2437,6 +2646,7 @@ fn open_settings_subpanel(
         0
     };
     state.open_child(TuiOverlay::SettingsPanel {
+        query: String::new(),
         panel,
         selected,
         items,
@@ -2467,9 +2677,20 @@ fn settings_panel_items(
         SettingsSubpanel::Permissions => permission_settings_panel_items(session),
         SettingsSubpanel::Provider => provider_settings_panel_items(provider),
         SettingsSubpanel::Login => login_settings_panel_items(provider),
-        SettingsSubpanel::LoginSubscription => login_subscription_settings_panel_items(),
+        SettingsSubpanel::LoginSubscription => connections::accounts(provider),
+        SettingsSubpanel::LoginPlan(client) => connections::subscription(provider, client),
+        SettingsSubpanel::LoginKey => connections::keys(),
+        SettingsSubpanel::LoginLocal => connections::local(provider),
+        SettingsSubpanel::LoginManage => connections::manage(),
         SettingsSubpanel::LoginApi => login_api_settings_panel_items(provider),
-        SettingsSubpanel::LoginClaude => login_claude_settings_panel_items(),
+        SettingsSubpanel::LoginClaude => connections::claude(provider),
+        SettingsSubpanel::LoginClaudeCloud => connections::claude_cloud(),
+        SettingsSubpanel::LoginClaudeExternal => login_claude_external_items(),
+        SettingsSubpanel::LoginGemini => connections::gemini(provider),
+        SettingsSubpanel::LoginCopilot => connections::copilot(provider),
+        SettingsSubpanel::LoginOpenCode => connections::opencode(),
+        SettingsSubpanel::LoginCloud => connections::cloud(),
+        SettingsSubpanel::LoginAdd => connections::named_accounts(),
         SettingsSubpanel::Memory => {
             memory_settings_panel_items_for_settings(&session.memory_settings)
         }
@@ -2821,6 +3042,14 @@ fn settings_panel_item_value_for_render(
     row: usize,
     selected: usize,
 ) -> String {
+    if item.current
+        && matches!(
+            panel,
+            SettingsSubpanel::Login | SettingsSubpanel::LoginClaude | SettingsSubpanel::LoginLocal
+        )
+    {
+        return format!("{} · active", item.value);
+    }
     if matches!(panel, SettingsSubpanel::Permissions)
         && item.current
         && matches!(item.action, SettingsPanelAction::Update(_))
@@ -2853,12 +3082,19 @@ fn settings_panel_item_detail_for_render(
             item.detail
         );
     }
+    if panel != SettingsSubpanel::LoginKey
+        && matches!(&item.action, SettingsPanelAction::Command(cmd) if cmd.starts_with("/login key "))
+    {
+        return format!("Tab to name this key. {}", item.detail);
+    }
     item.detail.clone()
 }
 
 fn settings_panel_footer_hint(panel: SettingsSubpanel, range: &str, count: usize) -> String {
     if matches!(panel, SettingsSubpanel::Theme) {
         format!("{range} of {count} · Up/Down/1-9 preview live · Enter/Space apply · Esc restore")
+    } else if connections::searchable(panel) {
+        format!("{range} of {count} · Type to search · Enter choose · Esc back")
     } else {
         format!("{range} of {count} · Enter/Space to change · Esc back")
     }
@@ -3142,7 +3378,7 @@ fn format_review_timeout_label(timeout_ms: u64) -> String {
 fn provider_settings_panel_items(provider: &ProviderConfig) -> Vec<SettingsPanelItem> {
     let openai_env = match provider {
         ProviderConfig::OpenAiCompatible(config) => config.api_key_env.as_deref(),
-        ProviderConfig::Mock => None,
+        ProviderConfig::Mock | ProviderConfig::Disconnected => None,
     };
     let mut items = vec![
         settings_command_item(
@@ -3174,6 +3410,7 @@ fn provider_settings_panel_items(provider: &ProviderConfig) -> Vec<SettingsPanel
             "/provider anthropic",
         ),
     ];
+    items.push(gemini_api_item(provider));
     for env_name in ["OPPI_OPENAI_API_KEY", "OPENAI_API_KEY"] {
         items.push(settings_command_item(
             "Use OpenAI env",
@@ -3211,144 +3448,118 @@ fn provider_settings_panel_items(provider: &ProviderConfig) -> Vec<SettingsPanel
     items
 }
 
-fn login_settings_panel_items(provider: &ProviderConfig) -> Vec<SettingsPanelItem> {
-    vec![
-        settings_panel_link_item(
-            "Subscription auth",
-            "providers",
-            "Connect ChatGPT, GitHub Copilot or Claude via Meridian",
-            SettingsSubpanel::LoginSubscription,
-            true,
-        ),
-        settings_panel_link_item(
-            "API auth",
-            "env-ref",
-            "OpenAI-compatible setup with environment references only",
-            SettingsSubpanel::LoginApi,
-            false,
-        ),
-        settings_command_item(
-            "Status",
-            provider.label(),
-            "Show the current login/provider status",
-            false,
-            "/provider status",
-        ),
-        settings_command_item(
-            "Logout provider",
-            "session",
-            "Clear native direct-provider settings for this session",
-            false,
-            "/logout provider",
-        ),
-    ]
-}
-
-fn login_subscription_settings_panel_items() -> Vec<SettingsPanelItem> {
-    vec![
-        settings_command_item(
-            "Codex (ChatGPT)",
-            "native OAuth",
-            "Connect your ChatGPT account or renew an expired sign-in",
-            false,
-            "/login subscription codex",
-        ),
-        settings_panel_link_item(
-            "Claude (Anthropic)",
-            "Meridian",
-            "Explicit managed loopback bridge; no hidden install/start",
-            SettingsSubpanel::LoginClaude,
-            true,
-        ),
-        settings_command_item(
-            "GitHub Copilot",
-            "device OAuth",
-            "Connect your account with a GitHub device code",
-            false,
-            "/login subscription copilot",
-        ),
-    ]
+fn gemini_api_item(provider: &ProviderConfig) -> SettingsPanelItem {
+    settings_command_item(
+        "Google Gemini",
+        gemini_api_key_env(),
+        "Use an API key from Google AI Studio. Billed separately from Google AI plans. Change models with /model.",
+        matches!(provider,ProviderConfig::OpenAiCompatible(c) if c.flavor==DirectProviderFlavor::Google && c.auth_source.is_environment()),
+        "/login api gemini",
+    )
 }
 
 fn login_api_settings_panel_items(provider: &ProviderConfig) -> Vec<SettingsPanelItem> {
     let openai_env = match provider {
         ProviderConfig::OpenAiCompatible(config) => config.api_key_env.as_deref(),
-        ProviderConfig::Mock => None,
+        ProviderConfig::Mock | ProviderConfig::Disconnected => None,
     };
-    vec![
-        settings_command_item(
-            "OpenAI guidance",
-            "env-ref",
-            "Show safe API-key environment-variable setup",
-            false,
-            "/login api openai",
-        ),
-        settings_command_item(
-            "Use OPPI_OPENAI_API_KEY",
-            "env-ref",
-            "Configure without storing a raw secret",
-            openai_env == Some("OPPI_OPENAI_API_KEY"),
-            "/login api openai env OPPI_OPENAI_API_KEY",
-        ),
-        settings_command_item(
-            "Use OPENAI_API_KEY",
-            "env-ref",
-            "Configure without storing a raw secret",
-            openai_env == Some("OPENAI_API_KEY"),
-            "/login api openai env OPENAI_API_KEY",
-        ),
-        settings_edit_item(
-            "Custom API env",
-            "edit",
-            "Insert /login api openai env <ENV> into the editor",
-            "/login api openai env ",
-        ),
-    ]
+    let mut items = vec![gemini_api_item(provider)];
+    for key in ["OPPI_OPENAI_API_KEY", "OPENAI_API_KEY"] {
+        items.push(settings_command_item(
+            "OpenAI-compatible",
+            key,
+            "Chat Completions · Use /login openai for setup instructions.",
+            openai_env == Some(key),
+            format!("/login api openai env {key}"),
+        ));
+    }
+    let mut providers: Vec<_> = PiProvider::all().filter(|p| p.supports_api_key()).collect();
+    providers.sort_by_key(|p| {
+        (
+            !matches!(
+                p.id(),
+                "opencode" | "opencode-go" | "anthropic" | "openrouter"
+            ),
+            p.id(),
+        )
+    });
+    for p in providers {
+        let spec = p.spec();
+        let hint = match p.id() {
+            "opencode" => "Uses your OpenCode Console balance.",
+            "opencode-go" => "Uses the Go plan. Check overage settings in OpenCode Console.",
+            "anthropic" => "Billed separately from Claude.ai.",
+            "zai" | "zai-coding-cn" => "Use a GLM Coding Plan key.",
+            _ => "Uses your provider account.",
+        };
+        items.push(settings_command_item(
+            if p.id()=="openai" { "OpenAI Responses" } else { &spec.name },
+            oppi_core::accounts::key_env(p),
+            format!("{hint} Choose a model with /model."),
+            provider.catalog_provider() == Some(p) && matches!(provider,ProviderConfig::OpenAiCompatible(c) if c.auth_source.is_environment()),
+            format!("/login api {}",if p.id()=="openai"{"openai-responses"}else{p.id()}),
+        ));
+    }
+    items.extend(connections::tools(false));
+    for item in &mut items {
+        if env::var(&item.value).is_ok_and(|v| !v.trim().is_empty()) {
+            item.detail = format!("{} is set. {}", item.value, item.detail);
+            item.label = format!("✓ {}", item.label);
+        }
+    }
+    items.sort_by_key(|item| (!item.current, !item.label.starts_with('✓')));
+    items.push(settings_edit_item(
+        "Custom OpenAI key",
+        "env-ref",
+        "Enter the name of the environment variable that holds your key.",
+        "/login api openai env ",
+    ));
+    items
 }
 
-fn login_claude_settings_panel_items() -> Vec<SettingsPanelItem> {
+fn login_claude_external_items() -> Vec<SettingsPanelItem> {
     vec![
         settings_command_item(
-            "Status",
-            "Meridian",
-            "Check explicit managed bridge status",
-            true,
-            "/login subscription claude status",
-        ),
-        settings_command_item(
-            "Claude Code login",
-            "explicit",
-            "Run/guide `claude login`; OPPi never extracts Claude tokens",
+            "Open Claude Code",
+            "External CLI",
+            "Leave OPPi temporarily to use Claude Code with its own tools, permissions and history.",
             false,
-            "/login subscription claude login",
+            "/login subscription claude open",
         ),
         settings_command_item(
-            "Use bridge",
+            "Bridge status",
+            "Meridian",
+            "Check the optional loopback bridge",
+            true,
+            "/meridian status",
+        ),
+        settings_command_item(
+            "Use Meridian",
             "loopback",
             "Configure explicit bridge if already running",
             false,
-            "/login subscription claude use",
+            "/meridian use",
         ),
         settings_command_item(
-            "Start bridge",
+            "Start Meridian",
             "start",
             "Try visible user-selected Meridian startup candidates",
             false,
-            "/login subscription claude start",
+            "/meridian start",
         ),
         settings_command_item(
-            "Install bridge",
+            "Install Meridian",
             "approval",
             "Ask before installing managed Meridian dependency",
             false,
-            "/login subscription claude install",
+            "/meridian install",
         ),
         settings_command_item(
-            "Stop bridge",
+            "Stop Meridian",
             "stop",
             "Stop only the bridge started by this shell session",
             false,
-            "/login subscription claude stop",
+            "/meridian stop",
         ),
     ]
 }
@@ -3522,10 +3733,21 @@ fn settings_subpanel_title(panel: SettingsSubpanel) -> &'static str {
         SettingsSubpanel::Theme => "theme",
         SettingsSubpanel::Permissions => "permissions",
         SettingsSubpanel::Provider => "provider",
-        SettingsSubpanel::Login => "login",
-        SettingsSubpanel::LoginSubscription => "login › subscription",
-        SettingsSubpanel::LoginApi => "login › api",
-        SettingsSubpanel::LoginClaude => "login › claude",
+        SettingsSubpanel::Login => "login · type to find",
+        SettingsSubpanel::LoginSubscription => "login › accounts · type to find",
+        SettingsSubpanel::LoginPlan(_) => "login › subscription · OPPi tools",
+        SettingsSubpanel::LoginApi => "login › environment · type to find",
+        SettingsSubpanel::LoginKey => "login › save a key · type to find",
+        SettingsSubpanel::LoginLocal => "login › local servers · type to find",
+        SettingsSubpanel::LoginManage => "login › manage connections",
+        SettingsSubpanel::LoginClaude => "login › Claude · plan or API",
+        SettingsSubpanel::LoginClaudeCloud => "Claude › cloud · type to find",
+        SettingsSubpanel::LoginClaudeExternal => "login › Claude · external options",
+        SettingsSubpanel::LoginGemini => "login › Gemini · plan or API",
+        SettingsSubpanel::LoginCopilot => "login › GitHub Copilot",
+        SettingsSubpanel::LoginOpenCode => "login › OpenCode",
+        SettingsSubpanel::LoginAdd => "login › add profile · type to find",
+        SettingsSubpanel::LoginCloud => "login › cloud · type to find",
         SettingsSubpanel::Speed => "speed",
         SettingsSubpanel::Memory => "memory",
         SettingsSubpanel::MemoryRecall if workspace::hindsight::selected() => {
@@ -3539,7 +3761,7 @@ fn settings_subpanel_title(panel: SettingsSubpanel) -> &'static str {
         SettingsSubpanel::MemoryManual => "sync › Manual sync",
         SettingsSubpanel::MemoryLibrary => "Hoppi › Notes & map",
         SettingsSubpanel::MemoryStorage if workspace::hindsight::selected() => {
-            "memory › Hindsight setup"
+            "memory › Service & updates"
         }
         SettingsSubpanel::MemoryStorage => "memory › Storage & tools",
         SettingsSubpanel::MemoryMaintenance => "memory › Maintenance",
@@ -4544,10 +4766,13 @@ fn model_picker_items_from_refs(
                 };
             ModelPickerItem {
                 label,
-                detail: format!(
-                    "Set {} for OPPi executor turns",
-                    display_model_id(&model.id)
-                ),
+                detail: match model.context_window.filter(|n| *n > 0) {
+                    Some(n) => format!("{} · {n} tokens of context", model.id),
+                    None => format!(
+                        "Set {} for OPPi executor turns",
+                        display_model_id(&model.id)
+                    ),
+                },
                 current: session_model == Some(model.id.as_str()),
                 action: ModelPickerAction::SelectSession(model.id.clone()),
             }
@@ -4720,7 +4945,7 @@ fn settings_root_items(session: &ShellSession, provider: &ProviderConfig) -> Vec
             SettingsRootAction::OpenPanel(SettingsSubpanel::Login)
                 if provider_setup_advice(provider).is_none() =>
             {
-                row.value = pretty_provider(display_provider_id(provider)).into();
+                row.value = provider.connection_label();
                 row.detail = "Review sign-in and switch accounts or providers.";
             }
             _ => {}
@@ -4789,7 +5014,7 @@ fn settings_root_items_for_values(
             section: "General",
             label: "Sign in",
             value: "Account or API key".to_string(),
-            detail: "Sign in with a subscription or choose an API key variable.",
+            detail: "Connect a profile, manage saved keys or pick an environment variable.",
             action: SettingsRootAction::OpenPanel(SettingsSubpanel::Login),
         },
         SettingsRootItem {
@@ -5249,13 +5474,24 @@ fn render_native_tui_frame(
             ),
         );
     }
-    let editor_lines = render_tui_editor(
-        &state.editor,
-        width,
-        session.editor_padding_x,
-        session.is_turn_running(),
-        tokens,
-    );
+    let editor_lines = if let Some(prompt) = session.private_prompt() {
+        let mut rows = vec![tui_rule(width, tokens)];
+        for line in prompt.lines() {
+            for text in ratatui_ui::wrap_plain(line, width.max(1)) {
+                rows.push(tui_pad_line(&paint(tokens, tokens.warning, text), width));
+            }
+        }
+        rows.push(tui_rule(width, tokens));
+        rows
+    } else {
+        render_tui_editor(
+            &state.editor,
+            width,
+            session.editor_padding_x,
+            session.is_turn_running(),
+            tokens,
+        )
+    };
     let slash_palette_lines = state
         .current_slash_palette(session, provider)
         .map(|palette| {
@@ -5705,6 +5941,7 @@ fn render_overlay_lines(
             tokens,
             *scope,
             !scoped_items.is_empty(),
+            model_refresh_config(provider).is_some(),
         ),
         TuiOverlay::SandboxDirectories {
             selected,
@@ -6250,6 +6487,7 @@ fn render_models_overlay(
     tokens: ThemeTokens,
     scope: ModelPickerScope,
     has_scoped_models: bool,
+    can_refresh: bool,
 ) -> Vec<String> {
     let filtered = filtered_model_items(items, query);
     let count = filtered.len();
@@ -6263,7 +6501,15 @@ fn render_models_overlay(
     let end = (start + max_rows).min(count);
     let mut lines = vec![tui_rule(width, tokens)];
     lines.push(tui_pad_line(
-        &paint(tokens, tokens.accent, "Main model"),
+        &if can_refresh {
+            format!(
+                "{}  {}",
+                paint(tokens, tokens.accent, "Main model"),
+                paint(tokens, tokens.dim, "Shift+Tab refreshes this list")
+            )
+        } else {
+            paint(tokens, tokens.accent, "Main model")
+        },
         width,
     ));
     if has_scoped_models {
@@ -6858,7 +7104,8 @@ mod tests {
                 items
                     .iter()
                     .skip(1)
-                    .all(|item| matches!(item.action, SettingsPanelAction::OpenPanel(_)))
+                    .all(|item| matches!(item.action, SettingsPanelAction::OpenPanel(_))
+                        || matches!(&item.action, SettingsPanelAction::Command(cmd) if cmd == "/memory setup"))
             );
         }
     }
@@ -6870,6 +7117,11 @@ mod tests {
         }
         let s = MemorySettings::default();
         let indices = memory_settings_panel_items_for_settings(&s);
+        assert!(
+            matches!(indices.iter().find(|row| row.current).map(|row| &row.action),
+                Some(SettingsPanelAction::Command(cmd)) if cmd == "/memory setup"
+            )
+        );
         let mut options = Vec::new();
         for row in &indices {
             if let SettingsPanelAction::OpenPanel(panel) = row.action {
@@ -6879,7 +7131,7 @@ mod tests {
         let buttons = format!("{options:?}");
         for cmd in [
             "/memory connect",
-            "/memory setup",
+            "/memory check",
             "/memory capture on",
             "/memory model",
             "/memory extraction facts --yes",
@@ -6907,6 +7159,7 @@ mod tests {
         assert_eq!(state.settings_overlay_selected(), Some(2));
 
         state.overlay = Some(TuiOverlay::SettingsPanel {
+            query: String::new(),
             panel: SettingsSubpanel::Theme,
             selected: 3,
             items: Vec::new(),
@@ -7081,6 +7334,7 @@ mod tests {
             model: "gpt-5.4".to_string(),
             base_url: None,
             api_key_env: None,
+            auth_source: Default::default(),
             system_prompt: None,
             temperature: None,
             reasoning_effort: Some("medium".to_string()),
@@ -7114,6 +7368,44 @@ mod tests {
         for line in lines {
             assert!(tui_visible_width(&line) <= 82, "too wide: {line}");
         }
+    }
+
+    #[test]
+    fn windows_key_bursts_hide_credentials_before_the_first_frame() {
+        let enter = CrosstermEvent::Key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let press = |ch| event::KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+        let batch = |text: &str| {
+            let mut events = text
+                .chars()
+                .flat_map(|ch| {
+                    let key = press(ch);
+                    let mut release = key;
+                    release.kind = KeyEventKind::Release;
+                    [CrosstermEvent::Key(key), CrosstermEvent::Key(release)]
+                })
+                .chain([enter.clone(), CrosstermEvent::Key(press('x'))]);
+            let mut index = 0;
+            let items = input_batch(Duration::ZERO, |wait| {
+                index += 1;
+                if cfg!(windows) && index == 65 && wait < Duration::from_millis(32) {
+                    return Ok(None);
+                }
+                Ok(events.next())
+            })
+            .unwrap();
+            assert_eq!(events.next(), Some(CrosstermEvent::Key(press('x'))));
+            items
+        };
+        let code = format!("fixture-{}#{}", "a".repeat(128), "s".repeat(43));
+        assert_eq!(batch(&code), [CrosstermEvent::Paste(code), enter.clone()]);
+        assert_eq!(
+            batch("go"),
+            [
+                CrosstermEvent::Key(press('g')),
+                CrosstermEvent::Key(press('o')),
+                enter
+            ]
+        );
     }
 
     #[test]
@@ -7630,6 +7922,7 @@ mod tests {
             theme_tokens("plain"),
             ModelPickerScope::All,
             false,
+            false,
         );
         assert!(lines.iter().any(|line| line.contains("Main model")));
         assert!(lines.iter().any(|line| line.contains("gpt-review")));
@@ -7650,7 +7943,7 @@ mod tests {
             id: "gpt-local-coder".to_string(),
             provider: "openai-codex".to_string(),
             display_name: "Local Coder".to_string(),
-            context_window: None,
+            context_window: Some(32768),
             role: None,
         }];
 
@@ -7659,6 +7952,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].label, "Local Coder");
         assert!(items[0].current);
+        assert!(items[0].detail.contains("32768 tokens"));
         assert!(matches!(
             &items[0].action,
             ModelPickerAction::SelectSession(model) if model == "gpt-local-coder"
@@ -7734,8 +8028,14 @@ mod tests {
             theme_tokens("plain"),
             ModelPickerScope::Scoped,
             !all_items.is_empty() && !scoped_items.is_empty(),
+            true,
         );
 
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("Shift+Tab refreshes"))
+        );
         assert!(lines.iter().any(|line| line.contains("Scope:")));
         assert!(lines.iter().any(|line| line.contains("all")));
         assert!(lines.iter().any(|line| line.contains("scoped")));
@@ -7776,6 +8076,7 @@ mod tests {
             .expect("light theme row");
         let state = NativeTuiState {
             overlay: Some(TuiOverlay::SettingsPanel {
+                query: String::new(),
                 panel: SettingsSubpanel::Theme,
                 selected: light_index,
                 items: theme_items.clone(),
@@ -7790,6 +8091,7 @@ mod tests {
             .expect("preview picker row");
         let state = NativeTuiState {
             overlay: Some(TuiOverlay::SettingsPanel {
+                query: String::new(),
                 panel: SettingsSubpanel::Theme,
                 selected: preview_index,
                 items: theme_items,
@@ -8345,6 +8647,178 @@ mod tests {
             item.action,
             SettingsPanelAction::OpenPanel(SettingsSubpanel::LoginSubscription)
         )));
+        for id in oppi_core::accounts::BROWSER_ACCOUNTS
+            .iter()
+            .chain(oppi_core::accounts::DEVICE_ACCOUNTS)
+            .chain(["anthropic"].iter())
+        {
+            let named = connections::named_accounts();
+            assert_eq!(
+                named.iter().filter(|row| row.value == *id).count(),
+                1,
+                "{id}"
+            );
+            assert!(named.iter().any(|row|matches!(&row.action,SettingsPanelAction::EditValue{prefix,..} if prefix==&format!("/login account {id} "))));
+        }
+        let keys = connections::keys();
+        for row in &keys {
+            let named = connections::name_key(row).unwrap();
+            assert!(
+                matches!(named.action,SettingsPanelAction::EditValue {prefix,..} if prefix==format!("/login key {} --name ",row.value))
+            );
+        }
+        for (panel, rows) in [
+            (
+                SettingsSubpanel::LoginCopilot,
+                connections::copilot(&ProviderConfig::Mock),
+            ),
+            (
+                SettingsSubpanel::LoginGemini,
+                connections::gemini(&ProviderConfig::Mock),
+            ),
+            (SettingsSubpanel::LoginOpenCode, connections::opencode()),
+            (
+                SettingsSubpanel::LoginClaudeCloud,
+                connections::claude_cloud(),
+            ),
+        ] {
+            assert!(connections::searchable(panel));
+            let row = rows
+                .iter()
+                .find(|it| connections::name_key(it).is_some())
+                .unwrap();
+            assert!(
+                settings_panel_item_detail_for_render(panel, row, 0, 0).contains("Tab to name")
+            );
+        }
+        assert_eq!(
+            oppi_protocol::KEY_PAGES["fireworks-nexus"],
+            "https://nexus.fireworks.ai/settings/api-keys"
+        );
+        assert_ne!(
+            oppi_protocol::KEY_PAGES["fireworks-nexus"],
+            oppi_protocol::KEY_PAGES["firepass"]
+        );
+        for (id, page) in oppi_protocol::KEY_PAGES.iter() {
+            let host = page
+                .strip_prefix("https://")
+                .unwrap()
+                .split('/')
+                .next()
+                .unwrap();
+            assert!(host.contains('.') && !host.contains('@'));
+            assert!(
+                keys.iter()
+                    .any(|row| row.value == *id && row.detail.contains(host)),
+                "{id}"
+            );
+        }
+        let mut matches = vec![
+            settings_command_item(
+                "Cloud credentials",
+                "Workload or SDK",
+                "",
+                false,
+                "/login cloud",
+            ),
+            settings_command_item(
+                "Claude.ai plan",
+                "@work",
+                "",
+                true,
+                "/login subscription claude --name work",
+            ),
+        ];
+        connections::filter(SettingsSubpanel::Login, "Work", &mut matches);
+        assert_eq!(matches[0].value, "@work");
+        assert_eq!(
+            settings_panel_item_value_for_render(SettingsSubpanel::Login, &matches[0], 0, 0),
+            "@work · active"
+        );
+
+        let claude = connections::claude(&ProviderConfig::Mock);
+        assert!(claude.iter().any(|row|matches!(&row.action,SettingsPanelAction::EditValue{prefix,..} if prefix=="/login account anthropic --browser ")));
+        assert!(claude.iter().any(|row|matches!(&row.action,SettingsPanelAction::EditValue{prefix,..} if prefix=="/login subscription claude --name ")));
+        for (rows, command) in [
+            (&claude, "/login subscription claude login --sso"),
+            (
+                &connections::gemini(&ProviderConfig::Mock),
+                "/login subscription google login --no-browser",
+            ),
+            (
+                &connections::copilot(&ProviderConfig::Mock),
+                "/login subscription copilot-cli login --browser",
+            ),
+        ] {
+            assert!(rows.iter().any(
+                |row| matches!(&row.action,SettingsPanelAction::Command(cmd) if cmd==command)
+            ));
+        }
+        let copilot = connections::copilot(&ProviderConfig::Mock);
+        for prefix0 in [
+            "/login subscription copilot-cli login --enterprise ",
+            "/login account github-copilot --enterprise ",
+        ] {
+            assert!(copilot.iter().any(|row|matches!(&row.action,SettingsPanelAction::EditValue{prefix,..} if prefix==prefix0)));
+        }
+        let plan_actions = claude
+            .iter()
+            .take(3)
+            .filter_map(|row| match &row.action {
+                SettingsPanelAction::Command(cmd)
+                    if cmd.starts_with("/login subscription") || cmd.starts_with("/meridian") =>
+                {
+                    Some(cmd.as_str())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            plan_actions,
+            [
+                "/login subscription claude",
+                "/login subscription claude login",
+                "/login subscription claude status"
+            ]
+        );
+        for (client, id) in [
+            (BridgeClient::Claude, "claude"),
+            (BridgeClient::Google, "google"),
+            (BridgeClient::Muse, "meta"),
+            (BridgeClient::Kimi, "kimi"),
+            (BridgeClient::KimiChina, "kimi-cn"),
+            (BridgeClient::Grok, "grok"),
+            (BridgeClient::Vibe, "vibe"),
+            (BridgeClient::Kiro, "kiro"),
+            (BridgeClient::GitLab, "gitlab"),
+            (BridgeClient::Copilot, "copilot-cli"),
+        ] {
+            let items = connections::subscription(&ProviderConfig::Mock, client);
+            let args = format!("subscription {id}");
+            let choices = slash_arg_suggestions("/login", &args);
+            assert_eq!(choices[0].insert, format!("/login {args}"));
+            for item in items {
+                assert!(matches!(item.action, SettingsPanelAction::Command(ref cmd)
+                    if choices.iter().any(|entry| &entry.insert == cmd)));
+            }
+            assert_eq!(
+                slash_arg_suggestions("/logout", &args)[0].insert,
+                format!("/logout {args}")
+            );
+        }
+        assert!(claude.iter().any(|row| matches!(
+            row.action,
+            SettingsPanelAction::OpenPanel(SettingsSubpanel::LoginClaudeCloud)
+        )));
+        let mut matching = claude.clone();
+        connections::filter(SettingsSubpanel::LoginClaude, "key private", &mut matching);
+        assert!(matching.iter().any(|row| row.label == "Enter a key"));
+        assert!(!matching.iter().any(|row| row.label == "Environment key"));
+        let mut cloud = connections::claude_cloud();
+        connections::filter(SettingsSubpanel::LoginClaudeCloud, "google", &mut cloud);
+        assert!(cloud.iter().any(|row|matches!(&row.action,SettingsPanelAction::Command(cmd) if cmd=="/login account anthropic-google")));
+        assert!(cloud.iter().any(|row|matches!(&row.action,SettingsPanelAction::EditValue{prefix,..} if prefix=="/login cloud anthropic-google ")));
+        assert!(cloud.iter().all(|row| row.label.contains("Google")));
         let login_api_items = login_api_settings_panel_items(&ProviderConfig::Mock);
         assert!(login_api_items.iter().any(|item| matches!(
             item.action,
@@ -8358,6 +8832,7 @@ mod tests {
                 !command.contains("sk-") && !command.contains("Bearer ")
             }
             SettingsPanelAction::EditValue { .. }
+            | SettingsPanelAction::RelinkClaude(_)
             | SettingsPanelAction::OpenPanel(_)
             | SettingsPanelAction::OpenSandboxDirectoryPicker { .. }
             | SettingsPanelAction::OpenSandboxRootRemovePicker(_)
@@ -8612,6 +9087,7 @@ mod tests {
 
         let state = NativeTuiState {
             overlay: Some(TuiOverlay::SettingsPanel {
+                query: String::new(),
                 panel: SettingsSubpanel::Theme,
                 selected: plugin_index,
                 items: theme_items,
@@ -8644,6 +9120,7 @@ mod tests {
         );
         let state = NativeTuiState {
             overlay: Some(TuiOverlay::SettingsPanel {
+                query: String::new(),
                 panel: SettingsSubpanel::Theme,
                 selected: 0,
                 items: vec![SettingsPanelItem {
@@ -9054,6 +9531,7 @@ mod tests {
     fn settings_history_tracks_the_real_parent_and_preserves_filters() {
         let mut state = NativeTuiState::default();
         let memory = TuiOverlay::SettingsPanel {
+            query: String::new(),
             panel: SettingsSubpanel::Memory,
             selected: 3,
             items: memory_settings_panel_items_for_settings(&MemorySettings::default()),
@@ -9068,6 +9546,7 @@ mod tests {
         state.open_child(root.clone());
         state.open_child(memory.clone());
         state.open_child(TuiOverlay::SettingsPanel {
+            query: String::new(),
             panel: SettingsSubpanel::MemorySync,
             selected: 1,
             items: memory::group(SettingsSubpanel::MemorySync, &MemorySettings::default()),

@@ -142,7 +142,7 @@ async function installMeridianPackage(): Promise<MeridianInstallResult> {
 async function installMeridianFromUi(ctx: any): Promise<void> {
   ctx.ui.notify(`Installing ${MERIDIAN_PACKAGE_SPEC} into ${formatPath(managedPackagesDir())}…`, "info");
   const result = await installMeridianPackage();
-  if (!result.ok) {
+  if (result.ok === false) {
     const tail = result.output.trim() ? `\n${result.output.trim().slice(-1_200)}` : "";
     ctx.ui.notify(`Meridian install failed: ${result.error}${tail}`, "warning");
     return;
@@ -379,14 +379,14 @@ export default function meridianExtension(pi: ExtensionAPI) {
   registerMeridianProvider(pi);
 
   pi.registerCommand("meridian", {
-    description: "Manage OPPi's optional Meridian Claude subscription bridge: /meridian install|start|stop|status.",
+    description: "Manage the optional local Meridian bridge with /meridian install|start|stop|status.",
     handler: async (args, ctx) => {
       const action = args.trim().split(/\s+/)[0] || "status";
       try {
         if (action === "install") {
           const accepted = await ctx.ui.confirm(
             "Install Meridian Claude bridge?",
-            `Install ${MERIDIAN_PACKAGE_SPEC} into ${formatPath(managedPackagesDir())}? This enables the managed Claude subscription bridge without spawning npx automatically.`,
+            `Install ${MERIDIAN_PACKAGE_SPEC} into ${formatPath(managedPackagesDir())}? This enables the managed local bridge without spawning npx automatically.`,
           );
           if (!accepted) {
             ctx.ui.notify("Okay — Meridian was not installed. You can run /meridian install later.", "info");

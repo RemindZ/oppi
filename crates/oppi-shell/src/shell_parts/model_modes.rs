@@ -194,15 +194,59 @@ pub(super) fn pretty_provider(name: &str) -> &str {
         "openai-codex" | "openai" => "OpenAI",
         "openai-compatible" => "API",
         "github-copilot" => "GitHub Copilot",
+        "gitlab-duo" => "GitLab Duo",
+        "google" => "Google",
         "mock" | "local-test" => "Local",
         "meridian" => "Meridian",
-        other => other,
+        other => PiProvider::find(other).map_or(other, |p| p.spec().name.as_str()),
     }
 }
 
 pub(super) fn pretty_model(id: &str) -> String {
     if id == MOCK_MODEL_ID {
         return "Test".into();
+    }
+    let id = match id.split_once('/') {
+        Some(("openai" | "anthropic" | "google", model)) => model,
+        _ => id,
+    };
+    let id = match oppi_core::accounts::gitlab_model_id(id) {
+        "gpt-5.1-2025-11-13" => "gpt-5.1",
+        "gpt-5.2-2025-12-11" => "gpt-5.2",
+        "gpt-5-mini-2025-08-07" => return "GPT 5 Mini".into(),
+        id if id.starts_with("claude-") => id
+            .rsplit_once('-')
+            .filter(|(_, stamp)| stamp.len() == 8 && stamp.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(id, |(model, _)| model),
+        id => id,
+    };
+    match id {
+        "auto" => return "Auto".into(),
+        "sonnet" => return "Sonnet".into(),
+        "opus" => return "Opus".into(),
+        "haiku" => return "Haiku".into(),
+        "fable" => return "Fable".into(),
+        "mistral-large-4-0" => return "Mistral Large 4.0".into(),
+        "muse-spark-1.3" => return "Spark 1.3".into(),
+        "muse-wonder-1.0" => return "Wonder 1.0".into(),
+        "muse-ember-1.1" => return "Ember 1.1".into(),
+        "kimi-for-coding" => return "Coding".into(),
+        "k3" => return "K3".into(),
+        "k3.1-pro" => return "K3.1 Pro".into(),
+        "k3.2-flash" => return "K3.2 Flash".into(),
+        id if id.starts_with("grok-") && id[5..].starts_with(|c: char| c.is_ascii_digit()) => {
+            return format!("Grok {}", id[5..].replace('-', " "));
+        }
+        "gemini-helium" => return "Gemini Helium".into(),
+        id if id.starts_with("gemini-") && id.len() > 13 && id.ends_with("-flash") => {
+            return format!("Gemini {} Flash", &id[7..id.len() - 6]);
+        }
+        "gemini-4-argon" => return "Gemini Argon".into(),
+        "gemini-4-neon" => return "Gemini Neon".into(),
+        "gemini-4-hydrogen" => return "Gemini Hydrogen".into(),
+        "gemini-4-carbon" => return "Gemini Carbon".into(),
+        "gemini-3.5-flash-lite" => return "Gemini 3.5 Flash-Lite".into(),
+        _ => {}
     }
     if let Some(model) = id.strip_prefix("gpt-") {
         if let Some((version, name)) = model.split_once('-')
@@ -235,7 +279,29 @@ pub(super) fn pretty_model(id: &str) -> String {
     id.to_string()
 }
 
+pub(super) fn bridge_name(client: BridgeClient) -> &'static str {
+    match client {
+        BridgeClient::Claude => "Claude.ai",
+        BridgeClient::Google => "Antigravity",
+        BridgeClient::Muse => "Muse Code",
+        BridgeClient::Kimi => "Kimi Global",
+        BridgeClient::KimiChina => "Kimi China",
+        BridgeClient::Grok => "Grok Build",
+        BridgeClient::Copilot => "Copilot CLI",
+        BridgeClient::Vibe => "Vibe",
+        BridgeClient::Kiro => "Kiro",
+        BridgeClient::GitLab => "GitLab Duo",
+    }
+}
+
 pub(super) fn pretty_model_name(provider: &str, id: &str) -> String {
+    let id = if provider == "Antigravity" {
+        id.rsplit_once('-')
+            .filter(|(_, level)| matches!(*level, "low" | "medium" | "high" | "xhigh"))
+            .map_or(id, |(model, _)| model)
+    } else {
+        id
+    };
     format!("{} - {}", pretty_provider(provider), pretty_model(id))
 }
 
@@ -247,12 +313,22 @@ pub(super) fn pretty_effort_name(provider: &ProviderConfig) -> String {
 }
 
 pub(super) fn display_effort(config: &OpenAiCompatibleConfig) -> String {
+    if config
+        .bridge()
+        .is_some_and(|c| c != BridgeClient::GitLab && c.efforts(&config.model).is_empty())
+    {
+        return "Client default".into();
+    }
     let level = config
         .reasoning_effort
         .as_deref()
         .and_then(normalize_thinking_level)
         .unwrap_or(ThinkingLevel::Off);
-    if level == ThinkingLevel::XHigh && config.model.to_ascii_lowercase().contains("claude") {
+    if level == ThinkingLevel::XHigh
+        && config.bridge().is_none()
+        && !matches!(config.flavor, DirectProviderFlavor::Catalog(_))
+        && config.model.to_ascii_lowercase().contains("claude")
+    {
         "Max".to_string()
     } else {
         level.label().to_string()
@@ -298,12 +374,12 @@ impl ShellSession {
             _ => None,
         });
         if let Some(config) = current {
-            let name = match config.flavor {
-                DirectProviderFlavor::OpenAiCodex => "openai-codex",
-                DirectProviderFlavor::GitHubCopilot => "github-copilot",
-                DirectProviderFlavor::OpenAiCompatible => {
+            let name = match (config.bridge(), config.flavor) {
+                (Some(client), _) => bridge_name(client),
+                (_, DirectProviderFlavor::OpenAiCompatible) => {
                     config.provider_id.as_deref().unwrap_or("openai-compatible")
                 }
+                (_, flavor) => flavor.id(),
             };
             ActiveModel {
                 provider: name.to_string(),
@@ -347,7 +423,39 @@ mod tests {
         );
         assert_eq!(pretty_model("gpt-6.2-sol"), "Sol 6.2");
         assert_eq!(pretty_model("gpt-6-luna"), "Luna 6");
+        assert_eq!(
+            pretty_model_name("gitlab-duo", "duo-chat-gpt-5-2"),
+            "GitLab Duo - GPT 5.2"
+        );
+        assert_eq!(pretty_model("duo-chat-gpt-5-2-codex"), "Codex 5.2");
+        assert_eq!(pretty_model("duo-chat-sonnet-4-5"), "Sonnet 4.5");
+        assert_eq!(pretty_model("claude-opus-4-5-20251101"), "Opus 4.5");
+        let args = parse_args(vec![
+            "--provider=glab".into(),
+            "--model=duo-chat-gpt-5-2".into(),
+            "--effort=high".into(),
+        ])
+        .unwrap();
+        let ProviderConfig::OpenAiCompatible(c) = args.provider else {
+            panic!()
+        };
+        assert_eq!(display_effort(&c), "High");
+        assert_eq!(c.model, "duo-chat-gpt-5-2");
+        assert_eq!(
+            pretty_model_name(bridge_name(BridgeClient::Vibe), "mistral-large-4-0"),
+            "Vibe - Mistral Large 4.0"
+        );
+        assert_eq!(
+            pretty_model_name(bridge_name(BridgeClient::Claude), "sonnet"),
+            "Claude.ai - Sonnet"
+        );
+        assert_eq!(
+            pretty_model_name(bridge_name(BridgeClient::Google), "gemini-4-neon-high"),
+            "Antigravity - Gemini Neon"
+        );
         assert_eq!(pretty_model("claude-opus-4-7"), "Opus 4.7");
+        assert_eq!(pretty_model("anthropic/claude-haiku-4.5"), "Haiku 4.5");
+        assert_eq!(pretty_model("openai/gpt-6-luna"), "Luna 6");
         assert_eq!(pretty_model("my-local/model_4"), "my-local/model_4");
     }
 }

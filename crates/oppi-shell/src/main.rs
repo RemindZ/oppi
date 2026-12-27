@@ -13,6 +13,9 @@ use oppi_protocol::{
     ThreadItemLabelsResult, ThreadItemsResult, ThreadStatus, TodoClientAction,
     TodoClientActionResult, TodoListResult, TodoState, ToolCall, ToolResultStatus,
 };
+#[path = "shell_parts/external_agent.rs"]
+mod external_agent;
+use external_agent::ExternalAgent;
 #[path = "shell_parts/auth_settings.rs"]
 mod auth_settings;
 #[path = "shell_parts/commands.rs"]
@@ -50,8 +53,9 @@ use fast_usage::FastRates;
 #[cfg(test)]
 use interactive::RawInputParser;
 use interactive::{
-    EditorAction, EditorInput, LineEditor, interactive_loop, maybe_offer_hoppi_install_on_startup,
-    maybe_run_hoppi_exit_sync, maybe_run_hoppi_lifecycle_sync, maybe_run_hoppi_startup_sync,
+    CREDENTIAL_NOTICE, EditorAction, EditorInput, LineEditor, interactive_loop,
+    looks_like_login_secret, maybe_offer_hoppi_install_on_startup, maybe_run_hoppi_exit_sync,
+    maybe_run_hoppi_lifecycle_sync, maybe_run_hoppi_startup_sync,
 };
 use model_modes::*;
 use models_and_memory::*;
@@ -91,9 +95,7 @@ const CLAUDE_CODING_SUBAGENT_DEFAULT_MODEL: &str = "claude-sonnet-4-6";
 const MERIDIAN_DEFAULT_MODEL: &str = CLAUDE_MAIN_DEFAULT_MODEL;
 const MERIDIAN_API_KEY_ENV: &str = "OPPI_MERIDIAN_API_KEY";
 const OPENAI_CODEX_PROVIDER_ID: &str = "openai-codex";
-const OPENAI_CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const OPENAI_CODEX_AUTHORIZE_URL: &str = "https://auth.openai.com/oauth/authorize";
-const OPENAI_CODEX_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 const OPENAI_CODEX_REDIRECT_URI: &str = "http://localhost:1455/auth/callback";
 const OPENAI_CODEX_SCOPE: &str = "openid profile email offline_access";
 const OPENAI_CODEX_DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api";
@@ -126,6 +128,8 @@ const DEFAULT_TURN_PROTECTED_PATTERNS: &[&str] = &[
     ".pypirc",
     ".mcp.json",
     ".claude.json",
+    "oppi-accounts.dat",
+    "application_default_credentials.json",
 ];
 const OPENAI_DIRECT_DEFAULT_MODEL: &str = GPT_MAIN_DEFAULT_MODEL;
 const OPENAI_CODEX_DEFAULT_MODEL: &str = OPENAI_CODEX_MODEL_CATALOG[0];
@@ -148,9 +152,8 @@ const OPPI_FEATURE_ROUTING_VARIANT_A_APPEND: &str = include_str!(
 const OPPI_FEATURE_ROUTING_VARIANT_B_APPEND: &str = include_str!(
     "../../../systemprompts/experiments/promptname_b/oppi-feature-routing-system-append.md"
 );
-const GITHUB_COPILOT_CLIENT_ID: &str = "Iv1.b507a08c87ecfe98";
-const GITHUB_COPILOT_DEFAULT_DOMAIN: &str = "github.com";
 const GITHUB_COPILOT_DEFAULT_MODEL: &str = GITHUB_COPILOT_MODEL_CATALOG[0];
+const DISCONNECTED: &str = "Disconnected. Use /login to connect before sending a message.";
 const MOCK_PROVIDER_DISPLAY_LABEL: &str = "local test provider";
 const MOCK_MODEL_ID: &str = "local-test";
 const MOCK_MODEL_DISPLAY_LABEL: &str = "local-test";
@@ -165,8 +168,10 @@ const OPENAI_DIRECT_MODEL_CATALOG: &[&str] = &[
     "gpt-5.3-codex",
     "gpt-5.3-codex-spark",
 ];
+use oppi_core::bridge::{Client as BridgeClient, LoginMethod as BridgeLoginMethod};
 use oppi_core::{
-    GITHUB_COPILOT_MODEL_CATALOG, github_copilot_auth_path as github_copilot_auth_store_path,
+    GEMINI_BASE_URL, GEMINI_KEY_NAMES, GEMINI_MODEL_CATALOG, GITHUB_COPILOT_MODEL_CATALOG,
+    gemini_api_key_env, github_copilot_auth_path as github_copilot_auth_store_path,
     github_copilot_auth_present_at,
 };
 use oppi_protocol::OPENAI_CODEX_MODEL_CATALOG;
@@ -227,16 +232,12 @@ enum NewThreadMode {
 
 #[derive(Debug, Clone, PartialEq)]
 enum ProviderConfig {
+    Disconnected,
     Mock,
     OpenAiCompatible(OpenAiCompatibleConfig),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DirectProviderFlavor {
-    OpenAiCompatible,
-    OpenAiCodex,
-    GitHubCopilot,
-}
+use oppi_protocol::{AuthSource, DirectModelProviderKind as DirectProviderFlavor, PiProvider};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ThinkingLevel {
@@ -319,6 +320,7 @@ struct OpenAiCompatibleConfig {
     model: String,
     base_url: Option<String>,
     api_key_env: Option<String>,
+    auth_source: AuthSource,
     system_prompt: Option<String>,
     temperature: Option<f32>,
     reasoning_effort: Option<String>,
@@ -327,14 +329,73 @@ struct OpenAiCompatibleConfig {
     stream: bool,
 }
 
+impl OpenAiCompatibleConfig {
+    fn bridge(&self) -> Option<BridgeClient> {
+        if self.auth_source.is_bridge() {
+            BridgeClient::for_id(self.flavor.id())
+        } else {
+            None
+        }
+    }
+}
+
 impl ProviderConfig {
-    fn label(&self) -> &'static str {
+    fn bridge(&self) -> Option<BridgeClient> {
         match self {
+            Self::OpenAiCompatible(config) => config.bridge(),
+            _ => None,
+        }
+    }
+
+    fn auth_source(&self) -> &AuthSource {
+        match self {
+            Self::OpenAiCompatible(c) => &c.auth_source,
+            Self::Mock | Self::Disconnected => &AuthSource::Environment,
+        }
+    }
+
+    fn connection_label(&self) -> String {
+        if let Some(client) = self.bridge() {
+            return format!("{} · OPPi tools", client.account_label(self.auth_source()));
+        }
+        let name = pretty_provider(display_provider_id(self));
+        match self {
+            Self::Mock | Self::Disconnected => name.to_string(),
+            Self::OpenAiCompatible(c) if c.auth_source.is_environment() => match c.flavor {
+                DirectProviderFlavor::OpenAiCodex | DirectProviderFlavor::GitHubCopilot => {
+                    format!("{name} · existing login")
+                }
+                DirectProviderFlavor::OpenAiCompatible => name.to_string(),
+                _ => format!("{name} · {}", provider_api_key_env(c)),
+            },
+            _ => format!("{name} · {}", self.auth_source().display_label()),
+        }
+    }
+
+    fn catalog_provider(&self) -> Option<PiProvider> {
+        match self {
+            Self::OpenAiCompatible(config) => match config.flavor {
+                DirectProviderFlavor::Catalog(p) => Some(p),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        if let Some(client) = self.bridge() {
+            return client.label();
+        }
+        match self {
+            Self::Disconnected => "Disconnected",
             Self::Mock => MOCK_PROVIDER_DISPLAY_LABEL,
             Self::OpenAiCompatible(config) => match config.flavor {
                 DirectProviderFlavor::OpenAiCompatible => "OpenAI-compatible direct provider",
                 DirectProviderFlavor::OpenAiCodex => "ChatGPT/Codex subscription provider",
                 DirectProviderFlavor::GitHubCopilot => "GitHub Copilot subscription provider",
+                DirectProviderFlavor::Google => "Google Gemini API",
+                DirectProviderFlavor::Kiro => "Kiro CLI",
+                DirectProviderFlavor::Catalog(p) => &p.spec().name,
             },
         }
     }
@@ -364,6 +425,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
         other => other,
     };
     if let Some(result) = workspace::hindsight_service::standalone(management) {
+        return result;
+    }
+    if let Some(result) = external_agent::standalone(management) {
         return result;
     }
     let command = parse_args(args)?;

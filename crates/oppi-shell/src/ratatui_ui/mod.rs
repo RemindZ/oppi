@@ -248,9 +248,9 @@ impl RatatuiThemeTokens {
             orange: rgb(0xff, 0x9e, 0x64),
             purple: rgb(0xbb, 0x9a, 0xf7),
             bg_selected: rgb(0x15, 0x32, 0x3a),
-            bg_user_msg: rgb(0x17, 0x24, 0x2c),
+            bg_user_msg: rgb(0x2a, 0x20, 0x41),
             bg_custom_msg: rgb(0x18, 0x28, 0x32),
-            bg_tool_pending: rgb(0x13, 0x24, 0x2b),
+            bg_tool_pending: rgb(0x1b, 0x22, 0x36),
             bg_tool_success: rgb(0x17, 0x2a, 0x22),
             bg_tool_error: rgb(0x32, 0x1b, 0x24),
             bg_perm_review: rgb(0x10, 0x2b, 0x35),
@@ -277,9 +277,9 @@ impl RatatuiThemeTokens {
             orange: rgb(0xd0, 0x6a, 0x00),
             purple: rgb(0x7b, 0x3d, 0xb8),
             bg_selected: rgb(0xd7, 0xf4, 0xf8),
-            bg_user_msg: rgb(0xf1, 0xf7, 0xf6),
+            bg_user_msg: rgb(0xef, 0xe7, 0xff),
             bg_custom_msg: rgb(0xe7, 0xf1, 0xef),
-            bg_tool_pending: rgb(0xe7, 0xf1, 0xef),
+            bg_tool_pending: rgb(0xe9, 0xed, 0xfb),
             bg_tool_success: rgb(0xed, 0xf8, 0xef),
             bg_tool_error: rgb(0xff, 0xf0, 0xf0),
             bg_perm_review: rgb(0xe0, 0xf8, 0xfc),
@@ -339,6 +339,9 @@ fn ratatui_theme_tokens_for_shell(
     theme_name: &str,
     loaded_theme: Option<&LoadedShellTheme>,
 ) -> RatatuiThemeTokens {
+    if theme_name == "plain" {
+        return RatatuiThemeTokens::plain();
+    }
     if let Some(loaded) = loaded_theme {
         return RatatuiThemeTokens::from_pi_theme_values(
             &loaded.colors,
@@ -470,6 +473,7 @@ pub(super) struct RatatuiViewModel {
     pub slash_items: Vec<SlashPaletteItem>,
     pub slash_max_visible: usize,
     pub slash_selected: usize,
+    pub can_refresh_models: bool,
     pub overlay_title: String,
     pub overlay_items: Vec<RatatuiOverlayItem>,
     pub settings_selected: usize,
@@ -592,12 +596,12 @@ pub(super) enum RatatuiRowKind {
 impl RatatuiRowKind {
     fn style(self, tokens: RatatuiThemeTokens) -> Style {
         let fg = match self {
-            Self::User => tokens.fg,
-            Self::Assistant => tokens.accent_soft,
+            Self::User => tokens.purple,
+            Self::Assistant => tokens.accent,
             Self::Info => tokens.fg_dim,
             Self::ToolRead => tokens.blue,
             Self::ToolWrite => tokens.green,
-            Self::ToolRun => tokens.orange,
+            Self::ToolRun => tokens.yellow,
             Self::Diff => tokens.fg_muted,
             Self::Artifact => tokens.blue,
             Self::Denied | Self::Error => tokens.red,
@@ -613,9 +617,11 @@ impl RatatuiRowKind {
         }
         match self {
             Self::User => style.bg(tokens.bg_user_msg),
-            Self::ToolRead | Self::ToolRun => style.bg(tokens.bg_tool_pending),
+            Self::Assistant | Self::Agent => style.bg(intro::tint(tokens.bg, tokens.accent, 0.075)),
+            Self::ToolRead | Self::ToolRun | Self::Artifact | Self::Diff => {
+                style.bg(tokens.bg_tool_pending)
+            }
             Self::ToolWrite => style.bg(tokens.bg_tool_success),
-            Self::Diff => style,
             Self::Denied => style.bg(tokens.bg_perm_denied),
             Self::Error => style.bg(tokens.bg_tool_error),
             _ => style,
@@ -692,6 +698,12 @@ fn ratatui_view_model_for_editor(
         "waiting"
     } else if session.is_turn_running() {
         "running"
+    } else if session.signing_in() {
+        "signing in"
+    } else if session.needs_login {
+        "connect"
+    } else if session.loading_catalog() {
+        "loading"
     } else {
         "ready"
     };
@@ -701,8 +713,32 @@ fn ratatui_view_model_for_editor(
         slash_palette_for_buffer_with_session(editor_buffer, slash_selected, session, provider);
     let slash_selected = palette.as_ref().map_or(0, |palette| palette.selected);
     let slash = palette.map(|palette| palette.items).unwrap_or_default();
-    let footer_left =
+    let mut footer_left =
         format_ratatui_footer_left(session, provider_id, status, model, todos, queued);
+    if session.footer_settings.show_model {
+        let source = session
+            .active_turn_model_provider
+            .as_ref()
+            .map(|c| &c.auth_source)
+            .unwrap_or_else(|| provider.auth_source());
+        match source {
+            AuthSource::Account(name) | AuthSource::BridgeProfile(name) => {
+                footer_left.push_str(&format!(" · account @{name}"))
+            }
+            AuthSource::Bridge => footer_left.push_str(" · account Subscription"),
+            AuthSource::Token => footer_left.push_str(" · account Token"),
+            AuthSource::Cloud => footer_left.push_str(" · account Cloud"),
+            AuthSource::CloudProfile(name) => {
+                footer_left.push_str(&format!(" · account Cloud @{name}"))
+            }
+            AuthSource::Local => footer_left.push_str(" · account Local"),
+            AuthSource::SavedKey => footer_left.push_str(" · account API key"),
+            AuthSource::KeyProfile(name) => {
+                footer_left.push_str(&format!(" · account Key @{name}"))
+            }
+            AuthSource::Environment => {}
+        }
+    }
 
     RatatuiViewModel {
         provider: provider_id.to_string(),
@@ -750,6 +786,7 @@ fn ratatui_view_model_for_editor(
         slash_items: slash,
         slash_max_visible,
         slash_selected,
+        can_refresh_models: model_refresh_config(provider).is_some(),
         overlay_title: "settings".to_string(),
         overlay_items: Vec::new(),
         settings_selected: 0,
@@ -1164,7 +1201,7 @@ pub(super) fn ratatui_interactive_loop(
     session: &mut ShellSession,
     provider: &mut ProviderConfig,
 ) -> Result<(), String> {
-    let guard = RatatuiTerminalGuard::enter(session.show_hardware_cursor)?;
+    let mut guard = RatatuiTerminalGuard::enter(session.show_hardware_cursor)?;
     session.terminal_ui_active = true;
     let stdout = io::stdout();
     let backend = CrosstermBackend::<Stdout>::new(stdout);
@@ -1194,7 +1231,9 @@ pub(super) fn ratatui_interactive_loop(
         state.spinner_index = state.spinner_index.wrapping_add(1);
         session.sync_ui_docks();
         state.poll_panel(session, provider);
-        let editor_buffer = state.editor.buffer_preview().to_string();
+        let editor_buffer = session
+            .private_prompt()
+            .unwrap_or_else(|| state.editor.buffer_preview().to_string());
         let mode = if state.has_overlay() && state.panel().is_none() {
             RatatuiFrameMode::Settings
         } else {
@@ -1216,6 +1255,7 @@ pub(super) fn ratatui_interactive_loop(
             height + scroll_offset,
         );
         if !session.quiet_startup
+            && !session.signing_in()
             && !state.has_overlay()
             && view.plan.is_none()
             && view.transcript.is_empty()
@@ -1232,7 +1272,7 @@ pub(super) fn ratatui_interactive_loop(
             view.dock_label = hint.into();
         }
         view.spinner_index = state.spinner_index;
-        view.editor_cursor = Some(state.editor.cursor());
+        view.editor_cursor = (!session.signing_in()).then(|| state.editor.cursor());
         view.scroll_offset = scroll_offset;
         if scroll_offset > 0 {
             view.dock_label = "PgDn to return to the latest messages".to_string();
@@ -1244,7 +1284,10 @@ pub(super) fn ratatui_interactive_loop(
                 session.theme_preview_cache.get(&preview_theme),
             );
         }
-        if !state.footer_hotkeys_visible {
+        if session.signing_in() {
+            view.dock_label = "Private entry · Kept out of chat and history".into();
+            view.footer_hotkeys.clear();
+        } else if !state.footer_hotkeys_visible {
             view.footer_hotkeys.clear();
         } else if let Some(keys) = state
             .panel()
@@ -1269,6 +1312,7 @@ pub(super) fn ratatui_interactive_loop(
         // Use the ordinary poll loop so sign-in, resizes and input keep working.
         let requested = std::mem::take(&mut session.intro_requested);
         let allowed = !session.has_pending_pause()
+            && !session.signing_in()
             && !session.is_turn_running()
             && !view.theme.plain
             && view.plan.is_none()
@@ -1310,20 +1354,9 @@ pub(super) fn ratatui_interactive_loop(
         } else {
             200
         };
-        // Drain a bounded burst of input before the next redraw, including Windows key releases.
-        for index in 0..128 {
-            let wait = if index == 0 {
-                Duration::from_millis(interval)
-            } else {
-                Duration::ZERO
-            };
-            if !event::poll(wait)
-                .map_err(|error| format!("poll ratatui terminal input: {error}"))?
-            {
-                break;
-            }
-            match event::read().map_err(|error| format!("read ratatui terminal input: {error}"))? {
-                CrosstermEvent::Key(key) if key.kind != KeyEventKind::Release => {
+        for input in tui::terminal_input(interval)? {
+            match input {
+                CrosstermEvent::Key(key) => {
                     if intro.key(key.code, key.modifiers) {
                         break;
                     }
@@ -1353,7 +1386,9 @@ pub(super) fn ratatui_interactive_loop(
                 }
                 CrosstermEvent::Paste(text) => {
                     intro.stop();
-                    state.paste(text);
+                    if !session.private_paste(&text) {
+                        state.paste(text);
+                    }
                 }
                 CrosstermEvent::Resize(width, height) if width > 0 && height > 0 => {
                     let next = Rect::new(0, 0, width, height);
@@ -1371,6 +1406,17 @@ pub(super) fn ratatui_interactive_loop(
             break;
         }
 
+        if let Some(agent) = session.external_agent.take() {
+            drop(guard);
+            if let Err(reason) = session.run_agent(provider, agent) {
+                session.ui.push_transcript(reason);
+            }
+            guard = RatatuiTerminalGuard::enter(session.show_hardware_cursor)?;
+            let (width, height) = crossterm::terminal::size().map_err(|e| e.to_string())?;
+            area = Rect::new(0, 0, width, height);
+            terminal.resize(area).map_err(|e| e.to_string())?;
+            clear_ratatui_terminal(&mut terminal)?;
+        }
         session.poll_account(provider)?;
         state.poll_setup(session, provider);
         if let Some(outcome) = session.poll_turn_events_silent()? {
@@ -1480,7 +1526,12 @@ fn render_ratatui_frame(
         view.editor_is_placeholder,
         view.editor_cursor,
     );
-    let extra_rows = editor.len().saturating_sub(1).min(5) as u16;
+    let limit = if view.status == "signing in" {
+        area.height as usize
+    } else {
+        5
+    };
+    let extra_rows = editor.len().saturating_sub(1).min(limit) as u16;
     let available = area
         .height
         .saturating_sub(header_h + footer_h + dock_h + EDITOR_HEIGHT + 2);
@@ -1765,12 +1816,16 @@ fn render_transcript(frame: &mut ratatui::Frame<'_>, area: Rect, view: &RatatuiV
         .rev()
         .enumerate()
         .flat_map(|(index, row)| {
+            let bubble = row.kind == RatatuiRowKind::User && area.width >= 22 && height >= 5;
+            let lines = if bubble {
+                user_bubble(&row.body, area.width as usize, view.theme)
+            } else {
+                row_lines(row, area.width, index == 0 && view.streaming, view.theme)
+            };
             let gap = matches!(row.kind, RatatuiRowKind::Assistant | RatatuiRowKind::User)
-                && height >= 11;
-            row_lines(row, area.width, index == 0 && view.streaming, view.theme)
-                .into_iter()
-                .rev()
-                .chain(gap.then(Line::default))
+                && height >= 11
+                && index + 1 < view.transcript.len();
+            lines.into_iter().rev().chain(gap.then(Line::default))
         })
         .take(height + view.scroll_offset)
         .collect::<Vec<_>>();
@@ -1949,7 +2004,8 @@ fn render_editor(
     cursor: (usize, usize),
 ) {
     let t = view.theme;
-    let border = if view.plan.is_some() {
+    let private = view.status == "signing in";
+    let border = if private || view.plan.is_some() {
         t.purple
     } else if running || !view.editor_is_placeholder {
         t.accent
@@ -1957,6 +2013,7 @@ fn render_editor(
         t.accent_dim
     };
     let label = match (running, view.plan.is_some(), area.width) {
+        _ if private => " Connect · private ",
         (true, true, _) => " Planning · read only · Esc stops ",
         (true, _, 0..=50) => " Working · Esc stops ",
         (true, _, 51..=74) => " turn running · Enter queues · Ctrl+Enter steers ",
@@ -2098,10 +2155,17 @@ fn footer_status_spans(view: &RatatuiViewModel, width: u16) -> Vec<Span<'static>
     let tokens = view.theme;
     let max_width = usize::from(width);
     let status = view.status.as_str();
+    if status == "signing in" {
+        return vec![
+            Span::styled("• signing in  ", Style::new().fg(tokens.purple).bold()),
+            Span::styled("Esc cancel", Style::new().fg(tokens.accent)),
+        ];
+    }
     let status_dot = if status == "running" { "●" } else { "•" };
     let status_color = match status {
         "running" => tokens.yellow,
-        "waiting" => tokens.orange,
+        "waiting" | "connect" => tokens.orange,
+        "signing in" | "loading" => tokens.accent,
         _ => tokens.green,
     };
     let (todos, queued) = footer_counts(&view.footer_left);
@@ -2117,8 +2181,9 @@ fn footer_status_spans(view: &RatatuiViewModel, width: u16) -> Vec<Span<'static>
         .or_else(|| (!configured).then(|| view.permission.clone()));
     let memory = footer_named_part(&view.footer_left, "memory");
     let workspace = footer_named_part(&view.footer_left, "workspace");
+    let account = footer_named_part(&view.footer_left, "account");
     let split = workspace_header(view, width);
-    let hint = vec![
+    let mut hint = vec![
         Span::styled("Alt+K", Style::new().fg(tokens.accent)),
         Span::styled(
             if view.footer_hotkeys.is_empty() {
@@ -2134,13 +2199,20 @@ fn footer_status_spans(view: &RatatuiViewModel, width: u16) -> Vec<Span<'static>
         Span::styled(format!(" {status}"), Style::new().fg(status_color)),
     ];
     let max_width = if split {
-        let available = max_width.saturating_sub(spans_cell_width(&hint) + 2);
+        let named_width = account
+            .as_deref()
+            .filter(|s| s.contains('@'))
+            .map_or(0, |s| terminal_cell_width(s) + 3);
         let mut detail = mode_spans(view);
         if !detail.is_empty() {
             detail.insert(0, footer_separator(tokens));
         }
-        let room =
-            available.saturating_sub(spans_cell_width(&spans) + spans_cell_width(&detail) + 3);
+        let fixed = spans_cell_width(&spans) + spans_cell_width(&detail) + 3 + named_width;
+        if named_width > 0 && max_width < fixed + 12 + spans_cell_width(&hint) + 2 {
+            hint.clear();
+        }
+        let available = max_width.saturating_sub(spans_cell_width(&hint) + 2);
+        let room = available.saturating_sub(fixed);
         spans.push(footer_separator(tokens));
         spans.push(Span::styled(
             truncate_plain(model.as_deref().unwrap_or_default(), room.min(42)),
@@ -2154,37 +2226,52 @@ fn footer_status_spans(view: &RatatuiViewModel, width: u16) -> Vec<Span<'static>
         max_width
     };
 
-    if width >= 56
-        && let Some(usage) = usage.as_ref().filter(|s| s.as_str() != "session 0")
-    {
+    if let Some(name) = account {
         try_push_footer_group(
             &mut spans,
             vec![
                 footer_separator(tokens),
-                Span::styled("usage ", Style::new().fg(tokens.fg_dim)),
-                Span::styled(usage.clone(), Style::new().fg(tokens.fg_muted)),
-                Span::raw(" "),
-                footer_bar_span(footer_used_percent(&usage), tokens.green),
+                Span::styled(name, Style::new().fg(tokens.accent).bold()),
             ],
             max_width,
         );
     }
-    if (width >= 128
-        || usage
-            .as_deref()
-            .is_none_or(|value| value.starts_with("session ")))
-        && let Some(weekly) = weekly
+    let metric = |spans: &mut Vec<Span<'static>>, label: &'static str, text: &str, color: Color| {
+        let group = vec![
+            footer_separator(tokens),
+            Span::styled(label, Style::new().fg(tokens.fg_dim)),
+            Span::styled(text.to_owned(), Style::new().fg(tokens.fg_muted)),
+        ];
+        if try_push_footer_group(spans, group, max_width)
+            && let Some(percent) = footer_used_percent(text)
+        {
+            try_push_footer_group(
+                spans,
+                vec![Span::raw(" "), footer_bar_span(percent, color)],
+                max_width,
+            );
+        }
+    };
+    let session_tokens = usage.as_deref().and_then(|v| v.strip_prefix("session "));
+    if width >= 56
+        && session_tokens.is_none()
+        && let Some(window) = usage.as_deref()
     {
-        try_push_footer_group(
+        metric(&mut spans, "usage ", window, tokens.green);
+    }
+    if (width >= 128 || usage.is_none() || session_tokens.is_some())
+        && let Some(week) = weekly
+    {
+        metric(&mut spans, "week ", &week, tokens.blue);
+    }
+    if width >= 56
+        && let Some(count) = session_tokens.filter(|v| *v != "0")
+    {
+        metric(
             &mut spans,
-            vec![
-                footer_separator(tokens),
-                Span::styled("week ", Style::new().fg(tokens.fg_dim)),
-                Span::styled(weekly.clone(), Style::new().fg(tokens.fg_muted)),
-                Span::raw(" "),
-                footer_bar_span(footer_used_percent(&weekly), tokens.blue),
-            ],
-            max_width,
+            "session ",
+            &format!("{count} tokens"),
+            tokens.green,
         );
     }
     // On compact layouts the header is responsible for both modes.
@@ -2230,30 +2317,9 @@ fn footer_status_spans(view: &RatatuiViewModel, width: u16) -> Vec<Span<'static>
         );
     }
     if width >= 70
-        && let Some(context) = context.as_ref().filter(|s| s.as_str() != "pending")
-        && !try_push_footer_group(
-            &mut spans,
-            vec![
-                footer_separator(tokens),
-                Span::styled("ctx ", Style::new().fg(tokens.fg_dim)),
-                Span::styled(context.clone(), Style::new().fg(tokens.fg_muted)),
-                Span::raw(" "),
-                footer_bar_span(footer_used_percent(&context), tokens.purple),
-            ],
-            max_width,
-        )
+        && let Some(value) = context.as_deref().filter(|v| *v != "pending")
     {
-        try_push_footer_group(
-            &mut spans,
-            vec![
-                footer_separator(tokens),
-                Span::styled("ctx ", Style::new().fg(tokens.fg_dim)),
-                Span::styled(context.clone(), Style::new().fg(tokens.fg_muted)),
-                Span::raw(" "),
-                footer_bar_span(None, tokens.purple),
-            ],
-            max_width,
-        );
+        metric(&mut spans, "ctx ", value, tokens.purple);
     }
     if (split || width >= 108)
         && let Some(memory) = memory.as_ref()
@@ -2343,11 +2409,8 @@ fn footer_used_percent(text: &str) -> Option<u8> {
     }
 }
 
-fn footer_bar_span(percent: Option<u8>, color: Color) -> Span<'static> {
-    let filled = percent
-        .map(|percent| ((percent as usize * FOOTER_BAR_WIDTH) + 50) / 100)
-        .unwrap_or(0)
-        .min(FOOTER_BAR_WIDTH);
+fn footer_bar_span(percent: u8, color: Color) -> Span<'static> {
+    let filled = ((percent as usize * FOOTER_BAR_WIDTH) + 50) / 100;
     let empty = FOOTER_BAR_WIDTH.saturating_sub(filled);
     Span::styled(
         format!(
@@ -3320,15 +3383,73 @@ fn overlay_clears_and_adapts(area: Rect) -> bool {
     area.width >= 40 && area.height >= 16
 }
 
+// Keep the prompt aligned with the reply text on a wide terminal. Size the
+// frame from the wrapped text, so a short question stays a small bubble.
+fn user_bubble(text: &str, width: usize, t: RatatuiThemeTokens) -> Vec<Line<'static>> {
+    let inset = (width / 10).min(TRANSCRIPT_PREFIX_WIDTH - 3);
+    let room = width - inset - 2;
+    let chunks = markdown::lines(RatatuiRowKind::User, text, room - 6, t);
+    let size = (chunks
+        .iter()
+        .map(|s| spans_cell_width(s))
+        .max()
+        .unwrap_or(0)
+        + 6)
+    .max(22)
+    .min(room);
+    let body = RatatuiRowKind::User.body_style(t);
+    let edge = |top: bool| {
+        let mut spans = vec![Span::raw(" ".repeat(inset))];
+        let start = if top { "╭─ You " } else { "╰" };
+        let left = terminal_cell_width(start);
+        spans.push(Span::styled(start, Style::new().fg(t.purple).bold()));
+        // Use the same colour ramp as the launch animation, in short runs.
+        let mut x = left;
+        while x < size - 1 {
+            let count = (size / 16).max(1).min(size - 1 - x);
+            let fg = intro::tint(t.purple, t.accent, x as f32 / size as f32);
+            spans.push(Span::styled("─".repeat(count), Style::new().fg(fg)));
+            x += count;
+        }
+        spans.push(Span::styled(
+            if top { "╮" } else { "╯" },
+            Style::new().fg(t.accent),
+        ));
+        Line::from(spans)
+    };
+    let mut lines = Vec::with_capacity(chunks.len() + 2);
+    lines.push(edge(true));
+    for chunk in chunks {
+        let pad = (size - 4).saturating_sub(spans_cell_width(&chunk));
+        let mut spans = vec![
+            Span::raw(" ".repeat(inset)),
+            Span::styled("│", Style::new().fg(t.purple)),
+            Span::styled("  ", body),
+        ];
+        spans.extend(chunk);
+        spans.push(Span::styled(" ".repeat(pad), body));
+        spans.push(Span::styled("│", Style::new().fg(t.accent)));
+        lines.push(Line::from(spans));
+    }
+    lines.push(edge(false));
+    lines
+}
+
 fn row_lines(
     row: &RatatuiTranscriptRow,
     width: u16,
     streaming: bool,
     tokens: RatatuiThemeTokens,
 ) -> Vec<Line<'static>> {
-    let body_width = width
-        .saturating_sub(TRANSCRIPT_PREFIX_WIDTH as u16 + u16::from(streaming))
-        .max(1) as usize;
+    let width = width as usize;
+    let prefix = (if width < 42 {
+        8
+    } else {
+        TRANSCRIPT_PREFIX_WIDTH
+    })
+    .min(width.saturating_sub(4));
+    let body_width = width.saturating_sub(prefix + usize::from(streaming)).max(1);
+    let base = row.kind.body_style(tokens);
     let chunks = markdown::lines(row.kind, &row.body, body_width, tokens);
     let last_index = chunks.len().saturating_sub(1);
     chunks
@@ -3336,33 +3457,48 @@ fn row_lines(
         .enumerate()
         .map(|(index, chunk)| {
             let mut spans = Vec::new();
-            if index == 0 {
-                spans.push(Span::styled(
-                    format!("{:<TRANSCRIPT_GUTTER_WIDTH$}", row.kind.gutter()),
-                    row.kind.style(tokens).bold(),
-                ));
-                spans.push(Span::raw(" "));
-                spans.push(Span::styled(
-                    format!(
-                        "{:<TRANSCRIPT_LABEL_WIDTH$}",
-                        truncate_plain(&row.label, TRANSCRIPT_LABEL_WIDTH)
-                    ),
-                    match row.kind {
-                        RatatuiRowKind::User => Style::new().fg(tokens.fg).bold(),
-                        RatatuiRowKind::Assistant => Style::new().fg(tokens.accent).bold(),
-                        RatatuiRowKind::Info => Style::new().fg(tokens.fg_muted),
-                        _ => row.kind.style(tokens).bold(),
-                    },
-                ));
-                spans.push(Span::raw(" "));
-            } else {
-                spans.push(Span::raw(" ".repeat(TRANSCRIPT_PREFIX_WIDTH)));
+            if prefix > 0 {
+                let role = row.kind.style(tokens);
+                let label = match (row.kind, row.label.as_str()) {
+                    (RatatuiRowKind::Assistant, "oppi") => "OPPi",
+                    (RatatuiRowKind::User, _) => "You",
+                    _ => &row.label,
+                };
+                if index == 0 && prefix >= 5 {
+                    let cells = prefix - TRANSCRIPT_GUTTER_WIDTH - 2;
+                    let name = truncate_plain(label, cells);
+                    spans.push(Span::styled(
+                        format!("{:<TRANSCRIPT_GUTTER_WIDTH$}", row.kind.gutter()),
+                        role.bold(),
+                    ));
+                    spans.push(Span::raw(" "));
+                    spans.push(Span::styled(
+                        format!("{name}{}", " ".repeat(cells - terminal_cell_width(&name))),
+                        if row.kind == RatatuiRowKind::Info {
+                            Style::new().fg(tokens.fg_muted)
+                        } else {
+                            role.bold()
+                        },
+                    ));
+                    spans.push(Span::raw(" "));
+                } else {
+                    let rail = if row.kind == RatatuiRowKind::Assistant {
+                        "▏"
+                    } else {
+                        "│"
+                    };
+                    spans.push(Span::styled(format!("{rail:<prefix$}"), role));
+                }
             }
             spans.extend(chunk);
-            if streaming && index == last_index && matches!(row.kind, RatatuiRowKind::Assistant) {
+            if streaming && index == last_index && row.kind == RatatuiRowKind::Assistant {
                 spans.push(Span::styled("▍", Style::new().fg(tokens.accent)));
             }
-            Line::from(spans)
+            if base.bg.is_some() {
+                let pad = width.saturating_sub(spans_cell_width(&spans));
+                spans.push(Span::raw(" ".repeat(pad)));
+            }
+            Line::from(spans).style(base)
         })
         .collect()
 }
@@ -3446,7 +3582,7 @@ fn buffer_to_string(buffer: &ratatui::buffer::Buffer, width: u16, height: u16) -
     lines.join("\n")
 }
 
-fn wrap_plain(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_plain(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut lines = Vec::new();
     for raw in text.split('\n') {
@@ -3739,6 +3875,7 @@ mod tests {
             }],
             slash_max_visible: 7,
             slash_selected: 0,
+            can_refresh_models: true,
             overlay_title: "settings".to_string(),
             overlay_items: default_settings_overlay_items(),
             settings_selected: 1,
@@ -4450,10 +4587,29 @@ mod tests {
     }
 
     #[test]
+    fn profile_stays_visible_when_the_model_and_modes_share_the_status_bar() {
+        let mut view = sample_view();
+        view.project = Some("example".into());
+        for width in [58, 78, 83, 117, 160] {
+            for name in ["work", "a-very-long-profile-name"] {
+                view.footer_left = format!(
+                    "ready · footer configured · model Claude.ai - Sonnet · account @{name}"
+                );
+                let line: String = footer_status_spans(&view, width)
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect();
+                assert!(line.contains(&format!("@{name}")), "{line}");
+                assert!(terminal_cell_width(&line) <= width as usize, "{line}");
+            }
+        }
+    }
+
+    #[test]
     fn weekly_only_usage_remains_visible_on_a_laptop() {
         let mut view = sample_view();
         view.footer_left =
-            "ready · footer configured · model Astra 6.3 · usage session 0 · week 9% left".into();
+            "ready · footer configured · model Astra 6.3 · usage session 814 · week 9% left".into();
         for width in [96, 112, 132, 180] {
             let line: String = footer_status_spans(&view, width)
                 .iter()
@@ -4597,6 +4753,101 @@ mod tests {
             render_ratatui_preview(&sample_view(), 100, 18, RatatuiFrameMode::Idle).unwrap();
 
         assert!(rendered.contains("/thinking effort"));
+    }
+
+    #[test]
+    fn transcript_bubble_and_role_bands_survive_wrapping_and_plain_mode() {
+        for t in [
+            RatatuiThemeTokens::dark(),
+            RatatuiThemeTokens::light(),
+            RatatuiThemeTokens::plain(),
+        ] {
+            let mut view = sample_view();
+            view.theme = t;
+            view.streaming = true;
+            view.transcript = [
+                (
+                    RatatuiRowKind::User,
+                    "user",
+                    "Check 界 and **stars**\n\nnext 👩‍💻",
+                ),
+                (RatatuiRowKind::ToolRead, "read", "src/main.rs"),
+                (RatatuiRowKind::ToolWrite, "write", "src/lib.rs"),
+                (RatatuiRowKind::Denied, "denied", "blocked"),
+                (
+                    RatatuiRowKind::Assistant,
+                    "oppi",
+                    "Done **now**.\n\nNext step",
+                ),
+            ]
+            .into_iter()
+            .map(|(kind, name, text)| RatatuiTranscriptRow {
+                kind,
+                label: name.into(),
+                body: text.into(),
+            })
+            .collect();
+            for w in [28, 48, 96] {
+                let mut terminal = Terminal::new(TestBackend::new(w, 22)).unwrap();
+                terminal
+                    .draw(|f| {
+                        render_transcript(f, f.area(), &view);
+                    })
+                    .unwrap();
+                let buf = terminal.backend().buffer();
+                let text = buffer_to_string(buf, w, 22);
+                let find = |s: &str| {
+                    text.lines()
+                        .position(|l| l.contains(s))
+                        .unwrap_or_else(|| panic!("{s} in {text}")) as u16
+                };
+                let top = find("╭─ You ");
+                let left = (0..w).find(|x| buf[(*x, top)].symbol() == "╭").unwrap();
+                let right = (0..w).find(|x| buf[(*x, top)].symbol() == "╮").unwrap();
+                assert!(left > 0 && right < w - 1);
+                for y in top + 1..find("╰") {
+                    assert_eq!(buf[(left, y)].symbol(), "│");
+                    assert_eq!(buf[(right, y)].symbol(), "│");
+                    assert_eq!(buf[(right - 1, y)].bg, t.bg_user_msg);
+                    assert_eq!(buf[(left - 1, y)].bg, Color::Reset);
+                    assert_eq!(buf[(right, y)].bg, Color::Reset);
+                }
+                assert!(
+                    text.contains("**stars**")
+                        && text.contains("Done now.")
+                        && text.contains("Next step▍"),
+                    "{text}"
+                );
+                let ai = buf[(0, find("Done now."))].bg;
+                for (needle, background) in [
+                    ("src/main.rs", t.bg_tool_pending),
+                    ("src/lib.rs", t.bg_tool_success),
+                    ("blocked", t.bg_perm_denied),
+                    ("Next step", ai),
+                ] {
+                    let y = find(needle);
+                    for x in [0, 5, w - 1] {
+                        assert_eq!(buf[(x, y)].bg, background, "{x},{y}: {text}");
+                    }
+                }
+                assert_eq!(buf[(w - 1, find("Next step") - 1)].bg, ai);
+                if t.plain {
+                    assert_eq!(ai, Color::Reset);
+                } else {
+                    assert!(
+                        ![
+                            Color::Reset,
+                            t.bg,
+                            t.bg_user_msg,
+                            t.bg_tool_pending,
+                            t.bg_tool_success
+                        ]
+                        .contains(&ai)
+                    );
+                    assert_ne!(buf[(left, top)].fg, buf[(right, top)].fg);
+                }
+            }
+        }
     }
 
     #[test]
@@ -5242,8 +5493,8 @@ mod tests {
             .into_iter()
             .map(|span| span.content.to_string())
             .collect::<String>();
-        assert!(footer_text.contains("usage session 4k"));
-        assert!(footer_text.contains("▯▯▯▯▯"));
+        assert!(footer_text.contains("session 4k tokens"));
+        assert!(!footer_text.contains(FOOTER_EMPTY_BAR));
         assert!(footer_text.contains("ctx 2k"));
         assert!(!footer_text.contains("sess "));
         assert!(!footer_text.contains("wk "));
@@ -5378,6 +5629,74 @@ mod tests {
             general_rendered
                 .contains("←/→ sections  ↑/↓ settings  Type to search  Enter/Space open")
         );
+    }
+
+    #[test]
+    fn account_picker_keeps_billing_and_selection_visible_at_both_widths() {
+        let mut view = sample_view();
+        view.overlay_title = "login › accounts · type to find".into();
+        view.settings_selected = 0;
+        view.overlay_items = (1..=33)
+            .map(|n| RatatuiOverlayItem {
+                label: format!("Provider {n}"),
+                value: "Subscription".into(),
+                detail: format!("Plan {n} uses credits."),
+            })
+            .collect();
+        let wide = render_ratatui_preview(&view, 112, 38, RatatuiFrameMode::Settings).unwrap();
+        assert!(wide.contains("Provider 16") && wide.contains("Plan 1 uses credits."));
+        assert!(
+            wide.lines()
+                .any(|line| line.matches("Provider 1").count() == 2)
+        );
+        view.settings_selected = 32;
+        for (width, height) in [(56, 20), (82, 25), (112, 38)] {
+            let frame =
+                render_ratatui_preview(&view, width, height, RatatuiFrameMode::Settings).unwrap();
+            assert!(frame.contains("Provider 33") && frame.contains("Plan 33 uses credits."));
+        }
+    }
+
+    #[test]
+    fn account_filter_shows_the_query_without_hiding_provider_id_matches() {
+        let mut view = sample_view();
+        view.overlay_title = "login › Claude · API billing".into();
+        view.settings_filter = "api anthropic".into();
+        view.overlay_items = vec![RatatuiOverlayItem {
+            label: "Enter a key".into(),
+            value: "Private entry".into(),
+            detail: "Use the selected Console account".into(),
+        }];
+        for width in [72, 104] {
+            let frame =
+                render_ratatui_preview(&view, width, 25, RatatuiFrameMode::Settings).unwrap();
+            assert!(frame.contains("api anthropic▏") && frame.contains("Private entry"));
+            assert!(frame.contains("Enter choose") && !frame.contains("Enter/Space"));
+        }
+        view.settings_filter.clear();
+        let plain = render_ratatui_preview(&view, 82, 25, RatatuiFrameMode::Settings).unwrap();
+        assert!(plain.contains("Type to search") && !plain.contains("Enter/Space"));
+        view.overlay_title = "Claude › cloud · type to find".into();
+        view.settings_selected = 0;
+        view.settings_filter = "google".into();
+        view.overlay_items = ["Google ADC", "Browser", "Access token", "ADC profile"]
+            .map(|method| RatatuiOverlayItem {
+                label: "Claude on Google Cloud".into(),
+                value: method.into(),
+                detail: "Select a Google Cloud project.".into(),
+            })
+            .into();
+        for (width, height) in [(58, 22), (82, 25), (112, 35)] {
+            let frame =
+                render_ratatui_preview(&view, width, height, RatatuiFrameMode::Settings).unwrap();
+            assert!(
+                frame.contains("google▏") && frame.contains("1/4"),
+                "{width}"
+            );
+            for row in &view.overlay_items {
+                assert!(frame.contains(&row.value), "{} at {width}", row.value);
+            }
+        }
     }
 
     #[test]

@@ -189,6 +189,7 @@ fn shell_ui_loop_log_label(value: &str) -> String {
     let value = value.trim();
     let lower = value.to_ascii_lowercase();
     if value.starts_with("sk-")
+        || oppi_core::contains_provider_credential(value)
         || lower.contains("secret")
         || lower.contains("api_key")
         || lower.contains("apikey")
@@ -285,10 +286,13 @@ pub(super) struct NativeTokenUsage {
 pub(super) struct NativeUsageState {
     pub(super) session: NativeTokenUsage,
     pub(super) turns: BTreeMap<String, turn_usage::TurnUsage>,
+    pub(super) by_model: BTreeMap<(String, String, String), turn_usage::TurnUsage>,
+    pub(super) account_details: Vec<(String, String)>,
     pub(super) latest_context_tokens: Option<i64>,
     pub(super) latest_context_window: Option<u64>,
     pub(super) live_limits: Option<NativeLiveUsage>,
     pub(super) live_error: Option<String>,
+    pub(super) api_limits: Option<String>,
     pub(super) last_refresh: Option<Instant>,
 }
 
@@ -298,6 +302,7 @@ pub(super) struct NativeLiveUsage {
     pub(super) plan_type: Option<String>,
     pub(super) five_hour: Option<NativeUsageWindow>,
     pub(super) weekly: Option<NativeUsageWindow>,
+    pub(super) details: Vec<(String, String)>,
     pub(super) fetched_at_ms: u64,
 }
 
@@ -306,14 +311,6 @@ pub(super) struct NativeUsageWindow {
     pub(super) label: String,
     pub(super) used_percent: Option<f64>,
     pub(super) resets_at: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct CodexUsageAuth {
-    pub(super) access_token: String,
-    pub(super) refresh_token: String,
-    pub(super) expires: i64,
-    pub(super) account_id: String,
 }
 
 #[derive(Debug, Clone)]
@@ -528,6 +525,45 @@ impl NativeUsageState {
         if diagnostic.metadata.get("component").map(String::as_str) != Some("provider") {
             return;
         }
+        {
+            let fields = [
+                ("requestsRemaining", "requests"),
+                ("tokensRemaining", "tokens"),
+                ("inputTokensRemaining", "input"),
+                ("outputTokensRemaining", "output"),
+            ]
+            .into_iter()
+            .filter_map(|(key, label)| {
+                diagnostic_u64(diagnostic, key).map(|n| format!("{n} {label}"))
+            })
+            .collect::<Vec<_>>();
+            self.api_limits = if let Some(percent) =
+                diagnostic_u64(diagnostic, "planRemaining").filter(|n| *n <= 100)
+            {
+                Some(format!("Plan · {percent}% left at last response"))
+            } else {
+                (!fields.is_empty()).then(|| {
+                    format!(
+                        "API rate limit · {} left at last response",
+                        fields.join(" · ")
+                    )
+                })
+            };
+        }
+        let meta = &diagnostic.metadata;
+        if let (Some(provider), Some(model)) = (meta.get("provider"), meta.get("model")) {
+            let source = meta.get("authSource").cloned().unwrap_or_else(|| {
+                match provider.as_str() {
+                    "github-copilot" | "openai-codex" => "existing login",
+                    _ => "env",
+                }
+                .to_string()
+            });
+            self.by_model
+                .entry((provider.clone(), source, model.clone()))
+                .or_default()
+                .observe(diagnostic);
+        }
         self.turns
             .entry(turn_id.to_owned())
             .or_default()
@@ -576,9 +612,14 @@ impl NativeUsageState {
     }
 
     pub(super) fn context_footer_label(&self) -> String {
-        self.latest_context_tokens
-            .map(|tokens| format!("ctx {}", format_compact_tokens(tokens)))
-            .unwrap_or_else(|| "ctx pending".to_string())
+        let Some(count) = self.latest_context_tokens else {
+            return "ctx pending".to_owned();
+        };
+        let mut label = format!("ctx {}", format_compact_tokens(count));
+        if let Some(window) = self.latest_context_window.filter(|n| *n > 0) {
+            label.push_str(&format!(" {:.0}%", 100.0 * count as f64 / window as f64));
+        }
+        label
     }
 
     pub(super) fn panel_limits_line(&self) -> String {
@@ -589,6 +630,12 @@ impl NativeUsageState {
             }
             if let Some(window) = &limits.weekly {
                 parts.push(window.panel_label());
+            }
+            if let Some(api) = self.api_limits.as_ref().filter(|s| s.starts_with("Plan ·")) {
+                parts.push(api.clone());
+            }
+            for (label, value) in &limits.details {
+                parts.push(format!("{label} {value}"));
             }
             let details = if parts.is_empty() {
                 "no provider windows returned".to_string()
@@ -671,6 +718,7 @@ pub(super) fn redact_render_text(text: &str) -> String {
                 let lower = token.to_ascii_lowercase();
                 if bearer
                     || token.starts_with("sk-")
+                    || oppi_core::contains_provider_credential(token)
                     || lower == "bearer"
                     || lower.contains("api_key=")
                     || lower.contains("apikey=")
@@ -1473,20 +1521,58 @@ pub(super) struct HoppiRememberCommandResult {
     pub(super) record: Option<MemoryRecord>,
 }
 
+#[path = "native_login.rs"]
+mod native_login;
+use native_login::KeyEntry;
+
+pub(super) fn subscription_advice(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "google-ai-ultra" | "ultra" => {
+            "Google AI Ultra direct login requires an eligible app. Use /login subscription google for Antigravity's separate allowance."
+        }
+        "anthropic-long-lived" => {
+            "Use /login subscription claude. Claude Code manages your plan login and renewal."
+        }
+        "zai-coding-plan" => {
+            "Use /login key zai with your Z.ai coding plan key. OPPi cannot use ZCode sign-in."
+        }
+        "devin" | "devin-cli" | "devin-windsurf" => {
+            "Devin can execute tools outside OPPi permissions. Choose another connection in /login."
+        }
+        "gitlab-duo-agent" => {
+            "Use /login subscription gitlab for GitLab Duo models with OPPi tools."
+        }
+        "cursor" => {
+            "Cursor logins do not carry over. Eligible Grok accounts can use /login subscription grok."
+        }
+        "perplexity" => {
+            "Perplexity API usage is billed separately from Pro and Max. Choose /login key perplexity for API billing."
+        }
+        "fireworks-nexus" => {
+            "Nexus CLI login is separate. Use /login key fireworks-nexus for Fireworks API billing."
+        }
+        _ => return None,
+    })
+}
+
 enum SignInEvent {
+    Bridge(BridgeClient, AuthSource, Option<String>, bool),
+    Callback(String, Option<String>),
+    Account(oppi_core::accounts::Grant),
     Prompt(String),
     Codex(Value),
-    Copilot {
-        access: String,
-        domain: Option<String>,
-        token: Value,
-    },
 }
 
 struct BrowserSignIn {
+    notice: String,
     // Drop both ends on cancellation. Only the UI thread can commit a received credential.
-    _active: mpsc::Sender<()>,
+    active: mpsc::Sender<String>,
     events: mpsc::Receiver<Result<SignInEvent, String>>,
+}
+
+struct CatalogFetch {
+    rx: mpsc::Receiver<Result<AccountCatalog, String>>,
+    refresh: bool,
 }
 
 pub(super) struct ShellSession {
@@ -1538,6 +1624,7 @@ pub(super) struct ShellSession {
     pub(super) image_settings: ImageSettings,
     pub(super) memory_settings: MemorySettings,
     pub(super) hindsight_job: Option<workspace::hindsight_service::Job>,
+    pub(super) external_agent: Option<ExternalAgent>,
     pub(super) memory_failure: Option<Instant>,
     pub(super) hoppi_dashboard_process: Option<HoppiDashboardProcess>,
     pub(super) next_hoppi_background_sync_at: Option<Instant>,
@@ -1563,7 +1650,7 @@ pub(super) struct ShellSession {
     pub(super) model_explicit: bool,
     pub(super) effort_explicit: bool,
     pub(super) account_models: Vec<ModelRef>,
-    catalog_fetch: Option<mpsc::Receiver<Result<AccountCatalog, String>>>,
+    catalog_fetch: Option<CatalogFetch>,
     pub(super) known_model_ids: BTreeSet<String>,
     pub(super) scoped_model_ids: Vec<String>,
     pub(super) role_models: BTreeMap<String, String>,
@@ -1574,6 +1661,9 @@ pub(super) struct ShellSession {
     pub(super) folded_threads: BTreeSet<String>,
     pub(super) pending_login_picker: Option<LoginPicker>,
     sign_in: Option<BrowserSignIn>,
+    pub(super) connection_revision: u64,
+    pub(super) needs_login: bool,
+    private_input: Option<native_login::PrivateInput>,
     pub(super) meridian_child: Option<Child>,
     pub(super) ui: RetainedTui,
     pub(super) terminal_ui_active: bool,
@@ -1655,6 +1745,8 @@ pub(super) fn format_steering_run_message(prompts: &[String]) -> String {
 impl ShellSession {
     pub(super) fn signing_in(&self) -> bool {
         self.sign_in.is_some()
+            || self.private_input.is_some()
+            || matches!(self.external_agent, Some(ExternalAgent::BridgeLogin(..)))
     }
 
     pub(super) fn loading_catalog(&self) -> bool {
@@ -1672,15 +1764,24 @@ impl ShellSession {
         }
     }
 
+    fn change_connection(&mut self, provider: &ProviderConfig) {
+        self.connection_revision = self.connection_revision.wrapping_add(1);
+        self.needs_login = provider_setup_advice(provider).is_some();
+        self.clear_provider_limits();
+        self.catalog_fetch = None;
+        self.account_models.clear();
+        self.model_registry_cache = None;
+        self.usage_state.latest_context_tokens = None;
+        self.usage_state.latest_context_window = None;
+    }
+
     pub(super) fn prepare_provider(
         &mut self,
         provider: &mut ProviderConfig,
         terminal: bool,
     ) -> Result<(), String> {
         // A newly selected account must not inherit another plan's rates.
-        self.clear_provider_limits();
-        self.catalog_fetch = None;
-        self.account_models.clear();
+        self.change_connection(provider);
         if let ProviderConfig::OpenAiCompatible(config) = provider {
             config.modes.catalog.clear();
             config
@@ -1688,87 +1789,203 @@ impl ShellSession {
                 .fast
                 .get_or_insert_with(|| load_fast_setting(&self.role_profile_path));
         }
-        self.model_registry_cache = None;
-        if let Some(config) = subscription_config(provider)
-            && provider_auth_present(config)
+        let subscription = subscription_config(provider);
+        let use_local_models = match subscription {
+            Some(_) => !automatic_account_checks(),
+            None => provider_name(provider) == "google" || provider.catalog_provider().is_some(),
+        };
+        if use_local_models {
+            self.apply_account_catalog(provider, None, terminal);
+        } else if let Some(config) = subscription
+            && !self.needs_login
         {
             if terminal {
-                let (tx, rx) = mpsc::channel();
-                let config = config.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(fetch_account_catalog(&config));
-                });
-                self.catalog_fetch = Some(rx);
+                self.start_catalog_fetch(config, false);
                 // An explicit model still needs the account's effort and speed limits.
                 return Ok(());
             } else {
                 let result = fetch_account_catalog(config);
-                self.apply_account_catalog(provider, result, false);
+                self.apply_account_catalog(provider, Some(result), false);
             }
         }
         self.register_provider_model(provider)
     }
 
-    fn apply_account_catalog(
+    fn start_catalog_fetch(&mut self, config: &OpenAiCompatibleConfig, refresh: bool) {
+        let (tx, rx) = mpsc::channel();
+        let config = config.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(fetch_account_catalog(&config));
+        });
+        self.catalog_fetch = Some(CatalogFetch { rx, refresh });
+    }
+
+    pub(super) fn refresh_models(
+        &mut self,
+        provider: &mut ProviderConfig,
+        json_output: bool,
+    ) -> Result<(), String> {
+        self.require_catalog_ready()?;
+        let Some(config) = model_refresh_config(provider) else {
+            return self.print_text(
+                "This connection has no online model list. Use /models to see local choices.",
+                json_output,
+            );
+        };
+        if self.needs_login {
+            return self.print_text("Connect with /login before refreshing models.", json_output);
+        }
+        if self.terminal_ui_active && !json_output {
+            self.start_catalog_fetch(config, true);
+            return Ok(());
+        }
+        let result = fetch_account_catalog(config);
+        self.finish_model_refresh(provider, result, json_output)
+    }
+
+    fn finish_model_refresh(
         &mut self,
         provider: &mut ProviderConfig,
         result: Result<AccountCatalog, String>,
+        json_output: bool,
+    ) -> Result<(), String> {
+        let name = provider.connection_label();
+        let ProviderConfig::OpenAiCompatible(config) = provider else {
+            return Ok(());
+        };
+        let report = match result {
+            Ok(catalog) if !catalog.models.is_empty() => {
+                let count = catalog.models.len();
+                let listed = catalog.models.iter().any(|entry| entry.id == config.model);
+                self.account_models = catalog.models;
+                self.model_registry_cache = None;
+                config.modes.catalog = catalog.capabilities;
+                let before = current_effort_level_for_provider(provider);
+                if provider.bridge().is_some() {
+                    reconcile_model_modes(provider);
+                }
+                let note = if current_effort_level_for_provider(provider) != before {
+                    "Updated effort to match the available levels."
+                } else if listed {
+                    "Current model unchanged."
+                } else {
+                    "The current model is no longer listed. Kept it selected."
+                };
+                let noun = if count == 1 { "model" } else { "models" };
+                format!("Refreshed {count} {noun} for {name}. {note} Use /model to choose.")
+            }
+            Ok(_) => "No compatible models returned. Kept the previous list.".into(),
+            Err(error) => {
+                format!("Could not refresh models for {name}. {error} Kept the previous list.")
+            }
+        };
+        self.print_text(&report, json_output)
+    }
+
+    fn apply_account_catalog(
+        &mut self,
+        provider: &mut ProviderConfig,
+        fetched: Option<Result<AccountCatalog, String>>,
         terminal: bool,
     ) {
         self.model_registry_cache = None;
         let account = provider_name(provider).to_string();
+        let saved = if self.model_explicit {
+            current_provider_model(provider).map(str::to_owned)
+        } else {
+            load_account_model_setting(&self.role_profile_path, &account, provider.auth_source())
+        };
+        let (mut catalog, error) = match fetched {
+            Some(Ok(catalog)) => (catalog, None),
+            local => {
+                let mut models =
+                    native_model_refs_for_provider_at_path(provider, &models_json_path());
+                // A discovered model can be valid even when it isn't in the bundled list.
+                if let Some(id) = saved.as_deref()
+                    && let Some(p) = provider.catalog_provider()
+                    && p.spec().discovery
+                    && let Some(spec) = p
+                        .model(id)
+                        .filter(|m| m.available_to(provider.auth_source()))
+                    && !models.iter().any(|entry| entry.id == id)
+                {
+                    let mut entry = model_ref_for_provider(provider, id, None);
+                    entry.context_window = (spec.context > 0).then_some(spec.context);
+                    models.push(entry);
+                }
+                (
+                    AccountCatalog {
+                        models,
+                        capabilities: BTreeMap::new(),
+                    },
+                    local.and_then(Result::err),
+                )
+            }
+        };
         let ProviderConfig::OpenAiCompatible(config) = provider else {
             return;
         };
-        match result {
-            Ok(catalog) => {
-                self.account_models = catalog.models;
-                config.modes.catalog = catalog.capabilities;
-                if !self.model_explicit {
-                    config.model = load_account_model_setting(&self.role_profile_path, &account)
-                        .filter(|id| self.account_models.iter().any(|entry| &entry.id == id))
-                        .unwrap_or_else(|| self.account_models[0].id.clone());
-                }
-                if !self.effort_explicit {
-                    set_provider_effort_level(
-                        provider,
-                        recommended_effort_level_for_provider(provider),
-                    );
-                    apply_saved_reasoning_effort(provider, &self.role_profile_path, false);
-                } else {
-                    let level =
-                        compatible_effort(provider, current_effort_level_for_provider(provider));
-                    set_provider_effort_level(provider, level);
-                }
+        let id = saved.as_ref().unwrap_or(&config.model);
+        if let Some(client) = config.bridge()
+            && client.validate_model(id).is_ok()
+            && !catalog.models.iter().any(|entry| &entry.id == id)
+        {
+            catalog.models.push(ModelRef {
+                id: id.clone(),
+                display_name: id.clone(),
+                provider: client.id().into(),
+                context_window: None,
+                role: None,
+            });
+        }
+        let Some(first) = catalog.models.first() else {
+            return;
+        };
+        if !self.model_explicit {
+            config.model = saved
+                .or_else(|| config.bridge().map(|_| config.model.clone()))
+                .filter(|id| catalog.models.iter().any(|entry| &entry.id == id))
+                .unwrap_or_else(|| first.id.clone());
+        }
+        self.account_models = catalog.models;
+        config.modes.catalog = catalog.capabilities;
+        if let Some(error) = error.filter(|_| !self.model_explicit) {
+            let message = format!(
+                "Could not load {} models ({error}). Using {}. Choose another with /model.",
+                pretty_provider(&account),
+                config.model
+            );
+            if terminal {
+                self.ui.push_transcript(message);
+            } else {
+                eprintln!("{message}");
             }
-            Err(error) if !self.model_explicit => {
-                let message = format!(
-                    "Could not load {} models ({error}). Using {}. Choose another with /model.",
-                    pretty_provider(&account),
-                    config.model
-                );
-                if terminal {
-                    self.ui.push_transcript(message);
-                } else {
-                    eprintln!("{message}");
-                }
-            }
-            Err(_) => {}
+        }
+        if !self.effort_explicit {
+            set_provider_effort_level(provider, recommended_effort_level_for_provider(provider));
+            apply_saved_reasoning_effort(provider, &self.role_profile_path, false);
+        } else {
+            let level = compatible_effort(provider, current_effort_level_for_provider(provider));
+            set_provider_effort_level(provider, level);
         }
     }
 
     fn poll_account_catalog(&mut self, provider: &mut ProviderConfig) -> Result<(), String> {
-        let Some(rx) = &self.catalog_fetch else {
+        let Some(fetch) = &self.catalog_fetch else {
             return Ok(());
         };
-        let result = match rx.try_recv() {
+        let refresh = fetch.refresh;
+        let result = match fetch.rx.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
             Err(mpsc::TryRecvError::Disconnected) => Err("request stopped".into()),
         };
         self.catalog_fetch = None;
+        if refresh {
+            return self.finish_model_refresh(provider, result, false);
+        }
         if subscription_config(provider).is_some() {
-            self.apply_account_catalog(provider, result, true);
+            self.apply_account_catalog(provider, Some(result), true);
             self.register_provider_model(provider)?;
         }
         Ok(())
@@ -1779,11 +1996,30 @@ impl ShellSession {
         self.usage_state.last_refresh = None;
         self.usage_state.live_limits = None;
         self.usage_state.live_error = None;
+        self.usage_state.api_limits = None;
+        self.usage_state.account_details.clear();
+    }
+
+    pub(super) fn usage_pending(&self) -> bool {
+        self.usage_fetch.is_some()
     }
 
     pub(super) fn refresh_native_usage(&mut self, provider: &ProviderConfig, force: bool) {
-        let Some(config) = codex_usage_provider_config(provider) else {
+        if !force && !automatic_account_checks() {
             return;
+        }
+        // Only query additional account endpoints when the user explicitly opens /usage.
+        let config = match provider {
+            ProviderConfig::OpenAiCompatible(c)
+                if force
+                    && oppi_core::accounts::allowance::supported(c.flavor.id(), &c.auth_source) =>
+            {
+                c
+            }
+            _ => match codex_usage_provider_config(provider) {
+                Some(config) => config,
+                None => return,
+            },
         };
         if !force
             && self
@@ -1794,19 +2030,19 @@ impl ShellSession {
             return;
         }
         self.usage_state.last_refresh = Some(Instant::now());
-        if self.terminal_ui_active && !force {
-            if self.usage_fetch.is_none() && provider_auth_present(config) {
+        if self.terminal_ui_active {
+            if self.usage_fetch.is_none() && (force || provider_auth_present(config)) {
                 let config = config.clone();
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = tx.send(fetch_openai_codex_live_usage(&config, false));
+                    let _ = tx.send(fetch_live_usage(&config, force));
                 });
                 self.usage_fetch = Some(rx);
             }
             return;
         }
         self.usage_fetch = None;
-        self.apply_native_usage(fetch_openai_codex_live_usage(config, true));
+        self.apply_native_usage(fetch_live_usage(config, true));
     }
 
     fn poll_native_usage(&mut self) {
@@ -1827,6 +2063,7 @@ impl ShellSession {
                 self.usage_state.live_error = None;
             }
             Err(error) => {
+                self.usage_state.live_limits = None;
                 self.usage_state.live_error = Some(compact_usage_error(&error));
             }
         }
@@ -1990,6 +2227,7 @@ impl ShellSession {
             image_settings,
             memory_settings,
             hindsight_job: None,
+            external_agent: None,
             memory_failure: None,
             hoppi_dashboard_process: None,
             next_hoppi_background_sync_at,
@@ -2026,6 +2264,9 @@ impl ShellSession {
             folded_threads: BTreeSet::new(),
             pending_login_picker: None,
             sign_in: None,
+            connection_revision: 0,
+            needs_login: false,
+            private_input: None,
             meridian_child: None,
             ui: RetainedTui::new(2_000),
             terminal_ui_active: false,
@@ -2172,7 +2413,7 @@ impl ShellSession {
         intent: workspace::Start,
     ) -> Result<String, String> {
         self.require_catalog_ready()?;
-        if self.sign_in.is_some() {
+        if self.signing_in() {
             return Err("Finish signing in or press Esc to cancel.".into());
         }
         if self.is_turn_running() || self.has_pending_pause() {
@@ -2212,6 +2453,7 @@ impl ShellSession {
         });
         let mut active_turn_model_provider = None;
         match &effective_provider {
+            ProviderConfig::Disconnected => return Err(DISCONNECTED.into()),
             ProviderConfig::Mock => {
                 params["modelSteps"] = mock_model_steps_for_prompt(prompt, &self.cwd);
                 if let Some(tool_definitions) = mock_tool_definitions_for_prompt(prompt) {
@@ -2746,7 +2988,7 @@ impl ShellSession {
                     self.pending_login_picker = Some(LoginPicker::Api);
                     self.print_text(&login_api_picker_panel(), json_output)?;
                 }
-                _ => self.print_text(&format!("unknown login choice `{input}`\n{}", login_root_picker_panel(provider)), json_output)?,
+                _ => self.print_text(&format!("unknown login choice\n{}", login_root_picker_panel(provider)), json_output)?,
             },
             LoginPicker::Subscription => match choice.as_str() {
                 "1" | "codex" | "chatgpt" | "chat-gpt" => {
@@ -2761,21 +3003,44 @@ impl ShellSession {
                     self.pending_login_picker = None;
                     self.configure_github_copilot_login(provider, &[], json_output)?;
                 }
-                _ => self.print_text(&format!("unknown subscription choice `{input}`\n{}", login_subscription_picker_panel()), json_output)?,
+                "4" | "gemini" | "google" | "antigravity" => self.connect_subscription(provider, BridgeClient::Google, &[], json_output)?,
+                "5" | "opencode-go" => self.configure_api_login(provider, "opencode-go", None, json_output)?,
+                "6" | "meta" | "muse" | "muse-code" => self.connect_subscription(provider, BridgeClient::Muse, &[], json_output)?,
+                "7" | "kimi" => self.connect_subscription(provider, BridgeClient::Kimi, &[], json_output)?,
+                "8" | "kimi-cn" => self.connect_subscription(provider, BridgeClient::KimiChina, &[], json_output)?,
+                "9" | "grok" => self.connect_subscription(provider, BridgeClient::Grok, &[], json_output)?,
+                "10" | "copilot-cli" => self.connect_subscription(provider,BridgeClient::Copilot,&[],json_output)?,
+                "11" | "vibe" | "mistral-vibe" => self.connect_subscription(provider,BridgeClient::Vibe,&[],json_output)?,
+                "12" | "kiro" | "kiro-cli" => self.connect_subscription(provider,BridgeClient::Kiro,&[],json_output)?,
+                "13" | "gitlab" | "glab" => self.connect_subscription(provider,BridgeClient::GitLab,&[],json_output)?,
+                name if catalog_login(name).is_some_and(|p|oppi_core::accounts::supports_account(p.id()))=>self.login_account(provider,name,&[],json_output)?,
+                _ => self.print_text(&format!("unknown subscription choice\n{}", login_subscription_picker_panel()), json_output)?,
             },
             LoginPicker::Api => match choice.as_str() {
-                "1" | "openai" | "openai-compatible" | "env" => {
+                "1" | "openai-compatible" | "env" => {
                     self.pending_login_picker = None;
                     self.print_text(login_openai_instructions(), json_output)?;
                 }
-                _ => self.print_text(&format!("unknown API choice `{input}`\n{}", login_api_picker_panel()), json_output)?,
+                "2" | "google" | "gemini" => {
+                    self.pending_login_picker = None;
+                    self.configure_api_login(provider, "gemini", None, json_output)?;
+                }
+                other => {
+                    let id = match other { "3" => "anthropic", "4" => "opencode", "5" => "opencode-go", id => id };
+                    if catalog_login(id).is_some() {
+                        self.configure_api_login(provider,id,None,json_output)?;
+                    } else {
+                        self.print_text(&login_api_picker_panel(), json_output)?;
+                    }
+                }
             },
             LoginPicker::Claude => match choice.as_str() {
-                "1" | "status" => self.print_text(&meridian_status_panel(), json_output)?,
-                "2" | "login" | "auth" => {
-                    self.pending_login_picker = None;
-                    self.run_claude_code_login(json_output)?;
-                }
+                "1" | "connect" => self.connect_subscription(provider,BridgeClient::Claude,&[],json_output)?,
+                "2" | "login" | "auth" => self.connect_subscription(provider,BridgeClient::Claude,&["login"],json_output)?,
+                "open" | "status" => self.connect_subscription(provider,BridgeClient::Claude,&[choice.as_str()],json_output)?,
+                "7" | "api" => self.configure_api_login(provider,"anthropic",None,json_output)?,
+                "8" | "key" => self.key_prompt("anthropic",KeyEntry::Browser,None,json_output)?,
+                "9" | "cloud"=>self.use_connection(provider,"anthropic",AuthSource::Cloud,json_output)?,
                 "3" | "install" => {
                     self.pending_login_picker = Some(LoginPicker::MeridianInstallApproval);
                     self.print_text(&login_meridian_install_approval_panel(), json_output)?;
@@ -2794,7 +3059,7 @@ impl ShellSession {
                     self.stop_meridian_bridge(json_output)?;
                     self.pending_login_picker = None;
                 }
-                _ => self.print_text(&format!("unknown Claude login choice `{input}`\n{}", login_claude_picker_panel()), json_output)?,
+                _ => self.print_text(&format!("unknown Claude login choice\n{}", login_claude_picker_panel()), json_output)?,
             },
             LoginPicker::MeridianInstallApproval => match choice.as_str() {
                 "yes" | "y" | "approve" | "install" => {
@@ -2814,6 +3079,59 @@ impl ShellSession {
         Ok(true)
     }
 
+    fn connect_subscription(
+        &mut self,
+        provider: &mut ProviderConfig,
+        client: BridgeClient,
+        flags: &[&str],
+        json: bool,
+    ) -> Result<(), String> {
+        self.pending_login_picker = None;
+        let (flags, source) = match flags {
+            [rest @ .., "--name", name] | ["--name", name, rest @ ..]
+                if client == BridgeClient::Claude =>
+            {
+                (rest, AuthSource::parse(&format!("bridge:{name}"))?)
+            }
+            _ => (flags, AuthSource::Bridge),
+        };
+        match flags {
+            ["open"] if source == AuthSource::Bridge => self.request_agent(
+                provider,
+                match client {
+                    BridgeClient::Claude => ExternalAgent::Claude,
+                    BridgeClient::Google => ExternalAgent::Google,
+                    _ => {
+                        return Err(
+                            "Use /login subscription with the provider name to stay in OPPi."
+                                .into(),
+                        );
+                    }
+                },
+                json,
+            ),
+            ["login" | "auth", options @ ..] => {
+                let mode = BridgeLoginMethod::parse(client, options)?;
+                self.request_agent(
+                    provider,
+                    ExternalAgent::BridgeLogin(client, source, mode),
+                    json,
+                )
+            }
+            [] | ["status"] => {
+                let inspect = !flags.is_empty();
+                self.begin_sign_in(provider, json, move |_, _| {
+                    let status = client.status(&source)?;
+                    Ok(SignInEvent::Bridge(client, source, status, inspect))
+                })
+            }
+            _ => Err(
+                "Use /login subscription <provider> [status|login]. For Claude.ai add --name work."
+                    .into(),
+            ),
+        }
+    }
+
     pub(super) fn handle_login_command(
         &mut self,
         command: &str,
@@ -2829,7 +3147,38 @@ impl ShellSession {
                 self.pending_login_picker = Some(LoginPicker::Root);
                 self.print_text(&login_root_picker_panel(provider), json_output)
             }
-            ["subscription"] | ["subscriptions"] => {
+            ["key"|"saved"|"api","anthropic-google",..]=>Err("Claude on Google Cloud requires a Google access token. Use /login account anthropic-google, /login cloud anthropic-google or /login token anthropic-google.".into()),
+            ["key"|"saved"|"api","xai-oauth",..]=>Err("xai-oauth uses an account or token. Use /login account xai or /login token xai. Choose xai explicitly for API billing.".into()),
+            ["account",id,flags @ ..]=>self.login_account(provider,id,flags,json_output),
+            ["subscription",id,flags @ ..] if matches!(*id,"xai"|"kimi-coding"|"kimi-code-global"|"gitlab-duo")=>self.login_account(provider,id,flags,json_output),
+            ["subscription"|"bridge",id,flags @ ..] if !(*id=="github-copilot" && args[0]=="subscription") && BridgeClient::parse(id).is_some() && !matches!(flags,["install"|"start"|"use"|"stop",..]) =>
+                self.connect_subscription(provider, BridgeClient::parse(id).unwrap(), flags, json_output),
+            ["subscription",id,flags @ ..] if !matches!(*id,"anthropic"|"claude") && catalog_login(id).is_some_and(|p|oppi_core::accounts::supports_account(p.id())) => self.login_account(provider,id,flags,json_output),
+            ["key",id,flags @ ..]=>{
+                let (flags,name)=match flags{
+                    [rest @ ..,"--name",name]=>(rest,Some(*name)),
+                    _=>(flags,None)
+                };
+                let mode=match flags{
+                    []=>KeyEntry::Paste,
+                    ["browser"]=>KeyEntry::Browser,
+                    ["workspace"] if matches!(*id,"anthropic"|"claude")=>KeyEntry::Workspace,
+                    _=>return Err("Use /login key <provider> [--name <profile>]. Paste keys only in the private field.".into())
+                };
+                self.key_prompt(id,mode,name,json_output)
+            },
+            ["manage"]=>self.list_connections(json_output),
+            ["key"]=>self.print_text("Use /login key <provider> in the interactive terminal for private key entry.",json_output),
+            ["cloud",id]=>self.use_connection(provider,id,AuthSource::Cloud,json_output),
+            ["cloud",id,name]=>self.cloud_profile(provider,id,name,json_output),
+            ["local"]=>self.print_text(&format!("Use /login local <provider> for a loopback server without a key.\n{}",PiProvider::all().filter(|p|p.is_loopback()).map(PiProvider::id).collect::<Vec<_>>().join(", ")),json_output),
+            ["local",id]=>self.use_connection(provider,id,AuthSource::Local,json_output),
+            ["token",id]=>self.use_connection(provider,id,AuthSource::Token,json_output),
+            ["muse-code",flags @ ..]=>self.connect_subscription(provider,BridgeClient::Muse,flags,json_output),
+            ["xai-oauth",..]=>self.login_account(provider,args[0],&args[1..],json_output),
+            ["saved",id]=>self.use_connection(provider,id,AuthSource::SavedKey,json_output),
+            ["saved",id,name] if AuthSource::valid_profile(name)=>self.use_connection(provider,id,AuthSource::KeyProfile((*name).into()),json_output),
+            ["account"] | ["subscription"] | ["subscriptions"] => {
                 self.pending_login_picker = Some(LoginPicker::Subscription);
                 self.print_text(&login_subscription_picker_panel(), json_output)
             }
@@ -2847,7 +3196,15 @@ impl ShellSession {
                 self.pending_login_picker = Some(LoginPicker::Api);
                 self.print_text(&login_api_picker_panel(), json_output)
             }
-            ["api", "openai"] | ["api", "openai", "status"] | ["openai"]
+            ["api", "gemini" | "google"] | ["google" | "gemini"] => {
+                self.pending_login_picker = None;
+                self.configure_api_login(provider, "gemini", None, json_output)
+            }
+            ["api", "gemini" | "google", "env", name] => {
+                self.pending_login_picker = None;
+                self.configure_api_login(provider, "gemini", Some(name), json_output)
+            }
+            ["api", "openai", "status"] | ["openai"]
             | ["openai", "status"] => self.print_text(login_openai_instructions(), json_output),
             ["api", "openai", "env", env_name]
             | ["api", "openai", "auth-env", env_name]
@@ -2856,24 +3213,18 @@ impl ShellSession {
                 self.pending_login_picker = None;
                 self.configure_openai_env_login(provider, env_name, json_output)
             }
-            ["subscription", "claude" | "anthropic" | "meridian"]
-            | ["anthropic"]
+            ["subscription", "meridian"] | ["anthropic"]
             | ["claude"]
             | ["meridian"] => {
                 self.pending_login_picker = Some(LoginPicker::Claude);
                 self.print_text(&login_claude_picker_panel(), json_output)
             }
-            ["subscription", "claude" | "anthropic" | "meridian", "status"]
-            | ["anthropic" | "claude" | "meridian", "status"] => {
+            ["anthropic" | "claude", action @ ("status"|"login"|"auth"|"open")] => self.connect_subscription(provider,BridgeClient::Claude,&[action],json_output),
+            ["subscription","meridian","status"] | ["meridian","status"] => {
                 self.print_text(&meridian_status_panel(), json_output)
             }
-            ["subscription", "claude" | "anthropic" | "meridian", "login"]
-            | ["anthropic" | "claude" | "meridian", "login"]
-            | ["subscription", "claude" | "anthropic" | "meridian", "auth"]
-            | ["anthropic" | "claude" | "meridian", "auth"] => {
-                self.pending_login_picker = None;
-                self.run_claude_code_login(json_output)
-            }
+            ["subscription", "meridian", "login" | "auth"] | ["meridian", "login" | "auth"] =>
+                self.request_agent(provider,ExternalAgent::ClaudeLogin, json_output),
             ["subscription", "claude" | "anthropic" | "meridian", "install", flags @ ..]
             | ["anthropic" | "claude" | "meridian", "install", flags @ ..] => {
                 if !login_action_approved(flags) {
@@ -2899,7 +3250,7 @@ impl ShellSession {
             }
             ["subscription", "claude" | "anthropic" | "meridian", "use", _model]
             | ["anthropic" | "claude" | "meridian", "use", _model] => self.print_text(
-                "login Claude no longer accepts a model argument. Use `/model <model-id>` or `/model role <role> <model-id>` first, then `/login subscription claude use`.",
+                "login Claude no longer accepts a model argument. Use `/model <model-id>` or `/model role <role> <model-id>` first, then `/meridian use`.",
                 json_output,
             ),
             ["subscription", "claude" | "anthropic" | "meridian", "stop"]
@@ -2907,12 +3258,25 @@ impl ShellSession {
                 self.pending_login_picker = None;
                 self.stop_meridian_bridge(json_output)
             }
-            ["gemini" | "antigravity"] => {
-                self.pending_login_picker = None;
-                self.print_text(login_delegated_provider_text(args[0]), json_output)
-            }
+            ["antigravity", flags @ ..] => self.connect_subscription(provider,BridgeClient::Google,flags,json_output),
+            ["subscription", "opencode-go"] => self.configure_api_login(provider, "opencode-go", None, json_output),
+            ["subscription"|"bridge",id,..] => match subscription_advice(id) {
+                Some(advice) => Err(advice.into()),
+                None => self.print_text(login_usage(), json_output),
+            },
+            ["api",id] if oppi_core::accounts::services::find(id).is_some()=>self.use_connection(provider,id,AuthSource::Environment,json_output),
+            ["api", id] | [id] if catalog_login(id).is_some() => self.configure_api_login(provider, id, None, json_output),
+            ["api", id, "env", key] if catalog_login(id).is_some() => self.configure_api_login(provider, id, Some(key), json_output),
             _ => self.print_text(login_usage(), json_output),
         }
+    }
+
+    fn disconnect_provider(&mut self, provider: &mut ProviderConfig) -> Result<(), String> {
+        self.pending_login_picker = None;
+        self.model_explicit = false;
+        self.effort_explicit = false;
+        *provider = ProviderConfig::Disconnected;
+        self.prepare_provider(provider, false)
     }
 
     pub(super) fn handle_logout_command(
@@ -2922,18 +3286,91 @@ impl ShellSession {
         json_output: bool,
     ) -> Result<(), String> {
         self.cancel_sign_in();
+        let named = matches!(args.as_slice(),["subscription"|"bridge",id,"--name",name] if BridgeClient::parse(id)==Some(BridgeClient::Claude) && matches!(provider.auth_source(),AuthSource::BridgeProfile(active) if active == name));
+        let active = named
+            || matches!(args.as_slice(),["subscription"|"bridge",id] if provider.bridge().is_some() && provider.bridge() == BridgeClient::parse(id))
+            || matches!((args.as_slice(), &*provider), ([name], ProviderConfig::OpenAiCompatible(config))
+            if provider_name(provider) == *name || provider_ui::parse_provider_flavor(name) == Ok(config.flavor));
         match args.as_slice() {
-            [] | ["provider"] => {
-                self.catalog_fetch = None;
-                self.account_models.clear();
-                self.model_explicit = false;
-                *provider = ProviderConfig::Mock;
-                self.register_provider_model(provider)?;
-                self.print_text("logout: native direct-provider settings cleared for this shell session; persistent Pi OAuth/API credentials are not touched. Use stable `oppi` /logout for Pi-managed credentials.", json_output)
+            ["manage"]=>self.list_connections(json_output),
+            ["tool",id]=>{
+                let service=oppi_core::accounts::services::find(id).ok_or("Unknown tool provider.")?;
+                self.print_text(&service.disable()?,json_output)
             }
+            ["key"|"saved",id]=>self.forget_connection(provider,id,AuthSource::SavedKey,json_output),
+            ["key"|"saved",id,name] if AuthSource::valid_profile(name)=>self.forget_connection(provider,id,AuthSource::KeyProfile((*name).into()),json_output),
+            ["cloud",id,name] if AuthSource::valid_profile(name)=>self.forget_connection(provider,id,AuthSource::CloudProfile((*name).into()),json_output),
+            ["account",id]=>self.forget_connection(provider,id,AuthSource::Account("main".into()),json_output),
+            ["account",id,name] if AuthSource::valid_profile(name)=>self.forget_connection(provider,id,AuthSource::Account((*name).into()),json_output),
+            _ if active || matches!(args.as_slice(), [] | ["provider"]) => {
+                self.disconnect_provider(provider)?;
+                self.print_text("Disconnected for this session. Environment keys, saved defaults, Pi credentials and official CLI sign-ins are unchanged.", json_output)
+            }
+            ["subscription" | "bridge", id] | ["subscription" | "bridge", id, "--name", _] if BridgeClient::parse(id).is_some() =>
+                self.print_text("That subscription is not active. Use /usage to check the selected connection.", json_output),
             ["anthropic" | "claude" | "meridian"] => self.stop_meridian_bridge(json_output),
-            _ => self.print_text("usage: /logout [provider|anthropic]", json_output),
+            _ => self.print_text("Use /logout to disconnect, /logout key <provider> [name], /logout cloud <provider> <name> or /logout account <provider> [name] to forget a saved connection.", json_output),
         }
+    }
+
+    pub(super) fn activate_connection(
+        &mut self,
+        provider: &mut ProviderConfig,
+        id: &str,
+        source: &AuthSource,
+        key: Option<&str>,
+    ) -> Result<(), String> {
+        let mut args = vec![
+            "--provider".into(),
+            id.into(),
+            "--auth".into(),
+            source.label(),
+        ];
+        if let Some(name) = key {
+            args.extend(["--api-key-env".into(), name.into()]);
+        }
+        let next = parse_args(args)?;
+        // Refresh limits on re-entry without replacing an explicit model, effort or speed.
+        let same = matches!((&*provider, &next.provider),
+            (ProviderConfig::OpenAiCompatible(a), ProviderConfig::OpenAiCompatible(b))
+                if a.flavor == b.flavor && a.auth_source == b.auth_source
+                    && a.provider_id == b.provider_id && a.api_key_env == b.api_key_env
+                    && a.base_url == b.base_url);
+        if let Some(advice) = provider_setup_advice(if same { provider } else { &next.provider }) {
+            return Err(advice);
+        }
+        if !same {
+            *provider = next.provider;
+            self.model_explicit = source.is_environment() && next.model_explicit;
+            self.effort_explicit = false;
+        }
+        self.prepare_provider(provider, self.terminal_ui_active)
+    }
+
+    pub(super) fn configure_api_login(
+        &mut self,
+        provider: &mut ProviderConfig,
+        id: &str,
+        key: Option<&str>,
+        json_output: bool,
+    ) -> Result<(), String> {
+        self.pending_login_picker = None;
+        self.activate_connection(provider, id, &AuthSource::Environment, key)?;
+        self.print_text(
+            &format!(
+                "{} selected. {} Choose a model with /model.",
+                provider.label(),
+                match provider_name(provider) {
+                    "opencode-go" =>
+                        "Uses your Go plan. Check overage settings in OpenCode Console.",
+                    "opencode" => "Uses your OpenCode Console balance.",
+                    id if provider.auth_source().plan(id).is_some() =>
+                        "Uses your plan key. Check your provider’s overage settings.",
+                    _ => "Requests use your API key.",
+                }
+            ),
+            json_output,
+        )
     }
 
     pub(super) fn configure_openai_env_login(
@@ -2948,6 +3385,9 @@ impl ShellSession {
         }
         let model = self
             .session_model(provider)
+            .filter(|_| {
+                provider_name(provider) != "google" && provider.catalog_provider().is_none()
+            })
             .map(str::to_string)
             .or_else(default_model_from_env)
             .unwrap_or_else(|| OPENAI_DIRECT_DEFAULT_MODEL.to_string());
@@ -2958,6 +3398,7 @@ impl ShellSession {
                 model,
                 base_url: None,
                 api_key_env: Some(env_name.to_string()),
+                auth_source: Default::default(),
                 system_prompt: None,
                 temperature: None,
                 reasoning_effort: None,
@@ -2966,7 +3407,7 @@ impl ShellSession {
                 stream: true,
             },
         ));
-        self.register_provider_model(provider)?;
+        self.prepare_provider(provider, self.terminal_ui_active)?;
         self.print_text(
             &format!(
                 "login openai: configured direct OpenAI-compatible provider with env reference {env_name} ({}). Raw secrets were not stored.",
@@ -2982,12 +3423,12 @@ impl ShellSession {
         json_output: bool,
         authorize: impl FnOnce(
             &mpsc::Sender<Result<SignInEvent, String>>,
-            &mpsc::Receiver<()>,
+            &mpsc::Receiver<String>,
         ) -> Result<SignInEvent, String>
         + Send
         + 'static,
     ) -> Result<(), String> {
-        if self.sign_in.is_some() {
+        if self.signing_in() {
             return Err("A sign-in is already pending. Press Esc to cancel it.".into());
         }
         let (active, cancelled) = mpsc::channel();
@@ -2997,11 +3438,12 @@ impl ShellSession {
             let _ = send.send(result);
         });
         self.sign_in = Some(BrowserSignIn {
-            _active: active,
+            active,
             events,
+            notice: "Starting sign-in…".into(),
         });
         if self.terminal_ui_active {
-            return self.print_text("Starting sign-in · Esc to cancel", false);
+            return Ok(());
         }
         while self.sign_in.is_some() {
             self.receive_sign_in(provider, json_output)?;
@@ -3010,7 +3452,11 @@ impl ShellSession {
     }
 
     pub(super) fn cancel_sign_in(&mut self) -> bool {
-        if self.sign_in.take().is_none() {
+        let secret = self.private_input.take();
+        let client = self
+            .external_agent
+            .take_if(|a| matches!(a, ExternalAgent::BridgeLogin(..)));
+        if self.sign_in.take().is_none() && secret.is_none() && client.is_none() {
             return false;
         }
         self.ui.push_transcript("Sign-in cancelled.".to_string());
@@ -3047,27 +3493,54 @@ impl ShellSession {
                 .recv()
                 .unwrap_or_else(|_| Err("Sign-in stopped unexpectedly.".into()))
         };
-        if !matches!(&next, Ok(SignInEvent::Prompt(_))) {
+        if !matches!(
+            &next,
+            Ok(SignInEvent::Prompt(_) | SignInEvent::Callback(..))
+        ) {
             self.sign_in = None;
+            self.private_input = None;
         }
         match next? {
-            SignInEvent::Prompt(text) => self.print_text(&text, json_output),
+            SignInEvent::Prompt(text) if self.terminal_ui_active => {
+                if let Some(pending) = &mut self.sign_in {
+                    pending.notice = text;
+                }
+                Ok(())
+            }
+            SignInEvent::Callback(notice, link) if self.terminal_ui_active => {
+                self.private_input = Some(native_login::PrivateInput {
+                    notice,
+                    link,
+                    ..Default::default()
+                });
+                Ok(())
+            }
+            SignInEvent::Prompt(text) | SignInEvent::Callback(text, _) => {
+                self.print_text(&text, json_output)
+            }
+            SignInEvent::Bridge(client, source, status, inspect) => {
+                if inspect {
+                    self.print_text(
+                        &status.unwrap_or_else(|| client.sign_in_hint(&source)),
+                        json_output,
+                    )
+                } else if status.is_some() {
+                    self.use_connection(provider, client.id(), source, json_output)
+                } else {
+                    self.request_agent(
+                        provider,
+                        ExternalAgent::BridgeLogin(client, source, BridgeLoginMethod::Standard),
+                        json_output,
+                    )
+                }
+            }
+            SignInEvent::Account(grant) => {
+                let (id, source) = grant.save()?;
+                self.use_connection(provider, &id, source, json_output)
+            }
             SignInEvent::Codex(token) => {
                 persist_codex_oauth(&auth_store_path(), token)?;
                 self.select_codex_provider(provider, json_output)
-            }
-            SignInEvent::Copilot {
-                access,
-                domain,
-                token,
-            } => {
-                persist_github_copilot_oauth(
-                    &github_copilot_auth_store_path(),
-                    &access,
-                    domain.as_deref(),
-                    token,
-                )?;
-                self.select_copilot_provider(provider, json_output)
             }
         }
     }
@@ -3085,11 +3558,28 @@ impl ShellSession {
                     "--force" | "force" | "relogin"
                 )
             });
-        if !force && codex_login_is_current(&auth_store_path()) {
+        let device = flags.contains(&"--device");
+        if !device && !force && codex_login_is_current(&auth_store_path()) {
             return self.select_codex_provider(provider, json_output);
         }
-        self.begin_sign_in(provider, json_output, |events, cancelled| {
-            let (verifier, state, url) = create_codex_oauth_flow()?;
+        self.begin_sign_in(provider, json_output, move |events, cancelled| {
+            let client = oppi_core::codex_client_id(None)?;
+            if device {
+                let mut flow = oppi_core::accounts::CodexDevice::start(&client)?;
+                events
+                    .send(Ok(SignInEvent::Prompt(format!(
+                        "Open https://auth.openai.com/codex/device and enter {}. Esc cancels.",
+                        flow.user_code
+                    ))))
+                    .map_err(|_| "Sign-in cancelled.")?;
+                loop {
+                    wait_during_sign_in(cancelled, flow.interval)?;
+                    if let Some(token) = flow.poll(&client)? {
+                        return Ok(SignInEvent::Codex(token));
+                    }
+                }
+            }
+            let (verifier, state, url) = create_codex_oauth_flow(&client)?;
             let listener = CodexOAuthListener::bind()?;
             let prompt = match open_browser(&url) {
                 Ok(()) => "Finish signing in to ChatGPT in your browser.".to_string(),
@@ -3099,7 +3589,13 @@ impl ShellSession {
                 .send(Ok(SignInEvent::Prompt(prompt)))
                 .map_err(|_| "Sign-in cancelled")?;
             let code = listener.wait_for_code(&state, Duration::from_secs(300), cancelled)?;
-            exchange_codex_oauth_code(&code, &verifier).map(SignInEvent::Codex)
+            oppi_core::accounts::codex_exchange(
+                &client,
+                &code,
+                &verifier,
+                OPENAI_CODEX_REDIRECT_URI,
+            )
+            .map(SignInEvent::Codex)
         })
     }
 
@@ -3110,31 +3606,29 @@ impl ShellSession {
     ) -> Result<(), String> {
         if codex_usage_provider_config(provider).is_none() {
             self.model_explicit = false;
+            self.effort_explicit = false;
+            let model = configured_env("OPPI_OPENAI_CODEX_MODEL")
+                .or_else(default_model_from_env)
+                .unwrap_or_else(|| OPENAI_CODEX_DEFAULT_MODEL.to_string());
+            *provider = ProviderConfig::OpenAiCompatible(with_default_reasoning_effort(
+                OpenAiCompatibleConfig {
+                    flavor: DirectProviderFlavor::OpenAiCodex,
+                    provider_id: None,
+                    model,
+                    base_url: env::var("OPPI_OPENAI_CODEX_BASE_URL")
+                        .ok()
+                        .or_else(|| env::var("OPPI_CODEX_BASE_URL").ok()),
+                    api_key_env: None,
+                    auth_source: Default::default(),
+                    system_prompt: None,
+                    temperature: None,
+                    reasoning_effort: None,
+                    modes: ModelModes::default(),
+                    max_output_tokens: None,
+                    stream: true,
+                },
+            ));
         }
-        let model = self
-            .session_model(provider)
-            .filter(|model| self.model_explicit && *model != MOCK_MODEL_ID)
-            .map(str::to_string)
-            .or_else(|| env::var("OPPI_OPENAI_CODEX_MODEL").ok())
-            .or_else(default_model_from_env)
-            .unwrap_or_else(|| OPENAI_CODEX_DEFAULT_MODEL.to_string());
-        *provider = ProviderConfig::OpenAiCompatible(with_default_reasoning_effort(
-            OpenAiCompatibleConfig {
-                flavor: DirectProviderFlavor::OpenAiCodex,
-                provider_id: None,
-                model,
-                base_url: env::var("OPPI_OPENAI_CODEX_BASE_URL")
-                    .ok()
-                    .or_else(|| env::var("OPPI_CODEX_BASE_URL").ok()),
-                api_key_env: None,
-                system_prompt: None,
-                temperature: None,
-                reasoning_effort: None,
-                modes: ModelModes::default(),
-                max_output_tokens: None,
-                stream: true,
-            },
-        ));
         self.prepare_provider(provider, self.terminal_ui_active)?;
         self.print_text(
             "Connected to ChatGPT/Codex. Check the model with /model.",
@@ -3148,43 +3642,36 @@ impl ShellSession {
         flags: &[&str],
         json_output: bool,
     ) -> Result<(), String> {
-        let force = login_action_approved(flags)
-            || flags.iter().any(|flag| {
-                matches!(
-                    flag.trim().to_ascii_lowercase().as_str(),
-                    "--force" | "force" | "relogin"
-                )
-            });
-        let enterprise_domain = github_copilot_enterprise_domain_from_flags(flags)?;
-        if !force
-            && enterprise_domain.is_none()
-            && github_copilot_auth_present_at(&github_copilot_auth_store_path())
-        {
-            return self.select_copilot_provider(provider, json_output);
-        }
-        self.begin_sign_in(provider, json_output, move |events, cancelled| {
-            let domain = enterprise_domain
-                .as_deref()
-                .unwrap_or(GITHUB_COPILOT_DEFAULT_DOMAIN);
-            let device = start_github_copilot_device_flow(domain)?;
-            let mut prompt = format!(
-                "Enter {} at {} to connect GitHub Copilot.",
-                device.user_code, device.verification_uri
-            );
-            if let Err(error) = open_browser(&device.verification_uri) {
-                prompt.push_str(&format!(" {error}"));
-            }
-            events
-                .send(Ok(SignInEvent::Prompt(prompt)))
-                .map_err(|_| "Sign-in cancelled")?;
-            let access = poll_github_copilot_device_flow(domain, &device, cancelled)?;
-            let token = refresh_github_copilot_token(&access, enterprise_domain.as_deref())?;
-            Ok(SignInEvent::Copilot {
-                access,
-                domain: enterprise_domain,
-                token,
+        let args: Vec<_> = flags
+            .iter()
+            .copied()
+            .map(|arg| match arg {
+                "domain" | "enterprise" => "--enterprise",
+                "force" | "relogin" => "--force",
+                _ if login_action_approved(&[arg]) => "--force",
+                _ => arg,
             })
-        })
+            .collect();
+        if (args.is_empty() || args == ["--force"])
+            && let Some(host) =
+                oppi_core::github_copilot_host_at(&github_copilot_auth_store_path())?
+        {
+            if args.is_empty() {
+                return self.select_copilot_provider(provider, json_output);
+            }
+            if host != "github.com" {
+                return self.login_account(
+                    provider,
+                    GITHUB_COPILOT_PROVIDER_ID,
+                    &["--force", "--enterprise", &host],
+                    json_output,
+                );
+            }
+            if oppi_core::accounts::copilot_enterprise("main", None)?.is_some() {
+                return Err("The main profile uses a different Copilot host. Choose /login account github-copilot personal --force for GitHub.com.".into());
+            }
+        }
+        self.login_account(provider, GITHUB_COPILOT_PROVIDER_ID, &args, json_output)
     }
 
     fn select_copilot_provider(
@@ -3193,7 +3680,7 @@ impl ShellSession {
         json_output: bool,
     ) -> Result<(), String> {
         if !matches!(provider, ProviderConfig::OpenAiCompatible(config)
-            if config.flavor == DirectProviderFlavor::GitHubCopilot)
+            if config.flavor == DirectProviderFlavor::GitHubCopilot && config.auth_source.is_environment())
         {
             let model = configured_env("OPPI_GITHUB_COPILOT_MODEL");
             self.model_explicit = model.is_some();
@@ -3223,7 +3710,7 @@ impl ShellSession {
         let model = config.model.clone();
         let base_url = config.base_url.clone().unwrap_or_else(meridian_base_url);
         *provider = ProviderConfig::OpenAiCompatible(config);
-        self.register_provider_model(provider)?;
+        self.prepare_provider(provider, self.terminal_ui_active)?;
         self.print_text(
             &format!(
                 "login Claude: configured explicit Meridian bridge at {}. Model is {model}; change it with `/model <model-id>` or `/model role <role> <model-id>`, not `/login`. Authentication stays in Claude Code/Meridian; OPPi sends only placeholder auth to the loopback bridge.",
@@ -3259,7 +3746,7 @@ impl ShellSession {
             }
         }
         Err(format!(
-            "Could not start Meridian without hidden fallback. Run `/login anthropic install`, run `claude login`, start `meridian` yourself, or set OPPI_MERIDIAN_COMMAND. Tried: {}",
+            "Could not start Meridian without hidden fallback. Run `/login anthropic install`, run `claude auth login`, start `meridian` yourself, or set OPPI_MERIDIAN_COMMAND. Tried: {}",
             failures.join("; ")
         ))
     }
@@ -3275,39 +3762,6 @@ impl ShellSession {
         self.print_text("Meridian was not started by this OPPi shell session; if you run it externally, stop that process directly.", json_output)
     }
 
-    pub(super) fn run_claude_code_login(&mut self, json_output: bool) -> Result<(), String> {
-        if json_output {
-            return self.print_text(
-                "login Claude: run `claude login` in an interactive terminal, then `/login subscription claude start` or `/login subscription claude use`. Meridian owns token refresh through the Claude Code SDK; OPPi does not extract Claude tokens.",
-                json_output,
-            );
-        }
-        if self.terminal_ui_active {
-            return self.print_text(
-                "login Claude: leave the retained TUI or use --no-tui, run `claude login` in the terminal, then return to `/login subscription claude start`. OPPi will not run an interactive Claude Code login while raw TUI mode owns the terminal.",
-                json_output,
-            );
-        }
-        self.print_text(
-            "login Claude: launching explicit `claude login` in this terminal. Tokens stay with Claude Code/Meridian; OPPi does not read or store them.",
-            json_output,
-        )?;
-        let status = Command::new("claude")
-            .arg("login")
-            .status()
-            .map_err(|error| {
-                format!("spawn `claude login`: {error}. Install Claude Code first, then retry.")
-            })?;
-        if status.success() {
-            self.print_text(
-                "login Claude: Claude Code login finished. Next: `/login subscription claude start` or `/login subscription claude use`.",
-                json_output,
-            )
-        } else {
-            Err(format!("`claude login` exited with status {status}"))
-        }
-    }
-
     pub(super) fn handle_provider_command(
         &mut self,
         provider: &mut ProviderConfig,
@@ -3320,16 +3774,27 @@ impl ShellSession {
                 self.print_text(&provider_status_panel(provider, &models, self), json_output)
             }
             ["auth-env" | "key-env", env_name] => match provider {
+                ProviderConfig::Disconnected => Err(DISCONNECTED.into()),
                 ProviderConfig::Mock => self.print_text(
                     "provider auth-env: mock provider does not use credentials",
                     json_output,
                 ),
                 ProviderConfig::OpenAiCompatible(config) => {
                     let env_name = env_name.trim();
-                    if !is_safe_api_key_env_name(env_name) {
+                    if !config.auth_source.is_environment() || matches!(config.flavor,DirectProviderFlavor::GitHubCopilot | DirectProviderFlavor::OpenAiCodex){
+                        return Err("Use /login to select a different connection.".into());
+                    }
+                    if let DirectProviderFlavor::Catalog(p) = config.flavor {
+                        if !p.accepts_key(env_name){return Err(format!("{} uses {}.",p.spec().name,p.spec().env));}
+                    } else if config.flavor == DirectProviderFlavor::Google {
+                        if !GEMINI_KEY_NAMES.contains(&env_name) {
+                            return Err("Use GEMINI_API_KEY or GOOGLE_API_KEY for Gemini.".into());
+                        }
+                    } else if !is_safe_api_key_env_name(env_name) {
                         return Err("credential setup accepts only env-reference names such as OPPI_OPENAI_API_KEY or OPENAI_API_KEY; raw keys are rejected".to_string());
                     }
                     config.api_key_env = Some(env_name.to_string());
+                    self.change_connection(provider);
                     self.print_text(
                         &format!(
                             "provider api key env set to {env_name} ({})",
@@ -3340,12 +3805,23 @@ impl ShellSession {
                 }
             },
             ["base-url", url] => match provider {
+                ProviderConfig::Disconnected => Err(DISCONNECTED.into()),
                 ProviderConfig::Mock => self.print_text(
                     "provider base-url: mock provider does not use a network endpoint",
                     json_output,
                 ),
                 ProviderConfig::OpenAiCompatible(config) => {
+                    if let DirectProviderFlavor::Catalog(p) = config.flavor {
+                        return Err(format!("The {} endpoint is fixed.",p.spec().name));
+                    }
+                    if !config.auth_source.is_environment() || matches!(config.flavor,DirectProviderFlavor::GitHubCopilot | DirectProviderFlavor::OpenAiCodex){
+                        return Err("This connection requires a fixed endpoint.".into());
+                    }
+                    if config.flavor == DirectProviderFlavor::Google {
+                        return Err("The Gemini API endpoint is fixed to Google.".into());
+                    }
                     config.base_url = Some((*url).to_string());
+                    self.change_connection(provider);
                     self.print_text(
                         &format!("provider base URL set to {}", redacted_base_url_label(url)),
                         json_output,
@@ -3486,7 +3962,8 @@ impl ShellSession {
                 "threadId": self.thread_id,
                 "provider": provider_name(provider),
                 "selectedModelId": self.session_model(provider),
-                "providerModels": if subscription_config(provider).is_some() { &self.account_models[..] } else { &[] },
+                "authSource": provider.auth_source(),
+                "providerModels": self.account_models,
                 "scope": scope.clone(),
                 "availableOnly": available_only,
             }),
@@ -3806,12 +4283,13 @@ impl ShellSession {
     ) -> Result<(), String> {
         match args.as_slice() {
             [] => self.print_text(&self.model_status(provider), json_output),
+            ["refresh"] => self.refresh_models(provider, json_output),
             ["role", role_args @ ..] => {
                 self.handle_role_model_command(provider, role_args.to_vec(), json_output)
             }
             [model] => self.select_session_model(provider, model, json_output),
             _ => self.print_text(
-                "usage: /model [model-id|role <role> <model-id|inherit>]",
+                "usage: /model [model-id|refresh|role <role> <model-id|inherit>]",
                 json_output,
             ),
         }
@@ -3875,18 +4353,50 @@ impl ShellSession {
         json_output: bool,
     ) -> Result<(), String> {
         self.require_catalog_ready()?;
-        if model.contains('/') {
+        if matches!(provider, ProviderConfig::Disconnected) {
+            return Err(DISCONNECTED.into());
+        }
+        let catalog = provider.catalog_provider();
+        let model = if let Some(client) = provider.bridge() {
+            let id = model
+                .strip_prefix(client.id())
+                .and_then(|s| s.strip_prefix('/'))
+                .unwrap_or(model);
+            client.validate_model(id)?;
+            id
+        } else if let Some(p) = catalog {
+            let id = model
+                .strip_prefix(p.id())
+                .and_then(|s| s.strip_prefix('/'))
+                .unwrap_or(model);
+            if p.model(id)
+                .is_none_or(|m| !m.available_to(provider.auth_source()))
+                || (p.account_catalog(provider.auth_source())
+                    && !self.account_models.is_empty()
+                    && !self.account_models.iter().any(|entry| entry.id == id))
+            {
+                return Err(format!(
+                    "Unknown model for {}. Use /model to see choices or /login to switch providers.",
+                    p.spec().name
+                ));
+            }
+            id
+        } else {
+            model
+        };
+        if catalog.is_none() && model.contains('/') {
             let custom_provider =
                 custom_provider_config_for_model_at_path(model, &models_json_path())?;
             let selected_model = current_provider_model(&custom_provider)
                 .unwrap_or(model)
                 .to_string();
-            *provider = custom_provider;
-            self.register_model_ref(&selected_model, provider_name(provider), None)?;
+            self.register_model_ref(&selected_model, provider_name(&custom_provider), None)?;
             let value = self.rpc.request(
                 "model/select",
                 json!({ "threadId": self.thread_id, "modelId": selected_model }),
             )?;
+            *provider = custom_provider;
+            self.change_connection(provider);
             self.model_explicit = true;
             self.selected_model = Some(selected_model.clone());
             let selected_label = format!("{}/{}", provider_name(provider), selected_model);
@@ -3901,6 +4411,11 @@ impl ShellSession {
             "model/select",
             json!({ "threadId": self.thread_id, "modelId": model }),
         )?;
+        if self.session_model(provider) != Some(model) {
+            self.usage_state.latest_context_window = None;
+            self.usage_state.api_limits = None;
+            self.model_registry_cache = None;
+        }
         self.model_explicit = true;
         self.selected_model = Some(model.to_string());
         if let ProviderConfig::OpenAiCompatible(config) = provider {
@@ -3938,10 +4453,15 @@ impl ShellSession {
         &mut self,
         provider: &ProviderConfig,
     ) -> Result<(), String> {
+        self.needs_login = provider_setup_advice(provider).is_some();
         if codex_usage_provider_config(provider).is_none() {
             self.clear_provider_limits();
         }
         match provider {
+            ProviderConfig::Disconnected => {
+                self.selected_model = None;
+                return Ok(());
+            }
             ProviderConfig::Mock => {
                 self.register_model_ref(MOCK_MODEL_ID, "mock", None)?;
                 self.selected_model = Some(MOCK_MODEL_ID.to_string());
@@ -4050,7 +4570,7 @@ impl ShellSession {
         let effective = self.provider_for_role(provider, Some(role));
         match effective {
             ProviderConfig::OpenAiCompatible(config) => config.reasoning_effort,
-            ProviderConfig::Mock => None,
+            ProviderConfig::Mock | ProviderConfig::Disconnected => None,
         }
     }
 
@@ -4581,12 +5101,7 @@ impl ShellSession {
             match &event.kind {
                 EventKind::ProviderTranscriptSnapshot { snapshot } => {
                     // Show the turn being resumed without importing its endpoint into future turns.
-                    use oppi_protocol::DirectModelProviderKind::*;
-                    let name = match snapshot.model_provider.kind {
-                        OpenAiCompatible => "openai-compatible",
-                        OpenAiCodex => "openai-codex",
-                        GitHubCopilot => "github-copilot",
-                    };
+                    let name = snapshot.model_provider.kind.id();
                     self.restored_turn_model = Some(ActiveModel {
                         provider: name.into(),
                         id: snapshot.model_provider.model.clone(),
@@ -6963,7 +7478,7 @@ impl ShellSession {
                 let model = current_provider_model(&effective_provider).map(str::to_string);
                 let effort = match effective_provider {
                     ProviderConfig::OpenAiCompatible(config) => config.reasoning_effort,
-                    ProviderConfig::Mock => None,
+                    ProviderConfig::Mock | ProviderConfig::Disconnected => None,
                 };
                 if !json_output {
                     let source = if self.role_models.contains_key(role) {
@@ -7383,7 +7898,7 @@ impl ShellSession {
                 self.permission_mode,
                 &self.permission_sandbox_settings,
                 &self.prompt_variant,
-            ),
+            )?,
         )?;
         if json_output {
             self.print_value("sideQuestion", value, json_output)
@@ -7396,6 +7911,9 @@ impl ShellSession {
     fn resume_uses_direct_provider(&self, provider: &ProviderConfig) -> Result<bool, String> {
         let direct =
             self.active_turn_model_provider.is_some() || self.restored_turn_model.is_some();
+        if matches!(provider, ProviderConfig::Disconnected) {
+            return Err(DISCONNECTED.into());
+        }
         if direct && matches!(provider, ProviderConfig::Mock) {
             return Err(
                 "This turn needs its original provider. Reopen without --mock to continue."

@@ -222,6 +222,26 @@ pub(crate) fn status(session: &ShellSession, provider: &ProviderConfig, title: &
         memory,
         "Use /memory to review recall, saving and connected notes.",
     );
+    r.data["authSource"] = json!(provider.auth_source());
+    r.add(
+        "Usage",
+        "Connection",
+        provider.connection_label(),
+        format!(
+            "{} · {}. Change with /login. Use /setup to remember this choice.",
+            display_provider_id(provider),
+            provider.auth_source().display_label()
+        ),
+    );
+    r.add(
+        "Usage",
+        "Model",
+        model.status_label(),
+        format!("{} / {}", model.provider, model.id),
+    );
+    for (name, value) in &usage.account_details {
+        r.add("Usage", name, value, value);
+    }
     r.add(
         "Usage",
         "Session tokens",
@@ -266,15 +286,67 @@ pub(crate) fn status(session: &ShellSession, provider: &ProviderConfig, title: &
             );
         }
     }
-    if limits.is_empty() {
+    if let Some(live) = &usage.live_limits {
+        for (name, value) in &live.details {
+            r.add(
+                "Usage",
+                name,
+                value,
+                format!("{name} · {value} · reported by {}", live.source),
+            );
+            limits.push(json!({"label":name,"value":value}));
+        }
+    }
+    if let Some(api) = &usage.api_limits {
+        let (label, hint) = if provider.bridge().is_some() {
+            (
+                "Plan limits",
+                "Allowance reported by the subscription client at the last response.",
+            )
+        } else {
+            (
+                "API limits",
+                "Remaining rate limits at the last response. These are separate from billing credits.",
+            )
+        };
+        r.add("Usage", label, api, hint);
+    }
+    if let Some(error) = &usage.live_error {
         r.add(
             "Usage",
-            "Rate limits",
-            "Unavailable",
-            "No current account limits. Run /usage to request an update.",
+            "Usage unavailable",
+            error,
+            "Check the selected connection and try /usage again.",
+        );
+    } else if limits.is_empty() && session.usage_pending() {
+        r.add(
+            "Usage",
+            "Allowance",
+            "Checking…",
+            "Reading provider limits for the selected connection.",
         );
     }
     r.data["limits"] = json!(limits);
+    for ((id, source, model), receipt) in &usage.by_model {
+        let auth = AuthSource::parse(source).ok();
+        let source = usage_source_label(source);
+        let detail = receipt.line();
+        r.add(
+            "Usage",
+            match (BridgeClient::for_id(id), auth) {
+                (Some(client), Some(AuthSource::Bridge)) => {
+                    pretty_model_name(bridge_name(client), model)
+                }
+                (Some(client), Some(AuthSource::BridgeProfile(name))) => format!(
+                    "{} · @{name}",
+                    pretty_model_name(bridge_name(client), model)
+                ),
+                _ => format!("{} · {source}", pretty_model_name(id, model)),
+            },
+            receipt.summary(),
+            format!("{id} · {source} · {model}\n{detail}"),
+        );
+    }
     r.rows.extend(context.rows);
     r.add(
         "Access",

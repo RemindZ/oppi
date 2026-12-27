@@ -476,6 +476,8 @@ mod tests {
             ".git/config",
             "keys/.ssh/id",
             "dir/.oppi/agent/auth.json",
+            "dir/oppi-accounts.dat",
+            "dir/application_default_credentials.json",
             "folder/.mcp.json",
         ] {
             assert!(protected(file, &[]), "{file}");

@@ -1941,7 +1941,7 @@ pub(super) fn side_question_request_params(
     permission_mode: PermissionMode,
     sandbox_settings: &PermissionSandboxSettings,
     prompt_variant: &str,
-) -> Value {
+) -> Result<Value, String> {
     let mut params = json!({
         "threadId": thread_id,
         "question": question,
@@ -1953,6 +1953,7 @@ pub(super) fn side_question_request_params(
         ),
     });
     match provider {
+        ProviderConfig::Disconnected => return Err(DISCONNECTED.into()),
         ProviderConfig::Mock => {
             params["modelSteps"] = mock_model_steps_for_prompt(question, cwd);
             if let Some(tool_definitions) = mock_tool_definitions_for_prompt(question) {
@@ -1967,7 +1968,7 @@ pub(super) fn side_question_request_params(
             params["maxContinuations"] = json!(8);
         }
     }
-    params
+    Ok(params)
 }
 
 pub(super) fn memory_compact_summary_arg(rest: &[&str]) -> String {
@@ -4729,7 +4730,7 @@ pub(super) fn width_safe_line(line: &str, width: usize) -> String {
 }
 
 pub(super) fn login_usage() -> &'static str {
-    "usage: /login, /login subscription, /login subscription codex [--force], /login subscription copilot [--force] [--enterprise <domain>], /login api, /login subscription claude [status|install --yes|start|use|stop], /login api openai env <ENV>. Model choice stays in /model or future /settings; raw keys are never accepted."
+    "/login subscription <provider> [status|login] uses an installed client. Use /logout subscription <provider> to disconnect.\n/login subscription claude --name work keeps a separate Claude.ai plan.\n/login account <provider> [name] [--force] [--device]\n/login account openrouter [name] --no-browser for a private code on another device.\n/login account kilo [name] --usage allows /usage to read the Kilo balance.\n/login key <provider> [--name <profile>] opens private entry. Add browser to open a supported provider console. Never type a key into chat.\n/login saved <provider> [name] selects a saved key. /login api <provider> selects a terminal variable.\n/login token <provider> uses a terminal access token for Claude Console, Claude on Google Cloud, Copilot, xAI or Qwen Portal.\n/login local <provider> uses a loopback server without a key. /login cloud <provider> [name] uses workload credentials. AWS and Google support named profiles.\n/login manage to review saved connections. /model to choose a model."
 }
 
 pub(super) fn normalize_login_choice(input: &str) -> String {
@@ -4751,18 +4752,42 @@ pub(super) fn login_action_approved(flags: &[&str]) -> bool {
 
 pub(super) fn login_root_picker_panel(provider: &ProviderConfig) -> String {
     format!(
-        "login: native provider setup\ncurrent: {}\n\nChoose auth type:\n  1. Subscription\n  2. API\n\nType 1/2, or run `/login subscription` / `/login api`.\npolicy: credentials stay in Pi/OPPi auth store, env references, or a managed provider bridge; raw secrets are not stored or sent over JSON-RPC.\n{}",
-        provider.label(),
+        "OPPi connections · {}\n\n1  Accounts · browser and device code\n2  API keys · environment\n\n{}",
+        provider.connection_label(),
         login_usage()
     )
 }
 
 pub(super) fn login_subscription_picker_panel() -> String {
-    "login subscription providers\n  1. Codex (ChatGPT) — native browser OAuth; saves redacted Pi/OPPi auth-store token\n  2. Claude (Anthropic via Meridian) — explicit managed loopback bridge; install asks approval\n  3. GitHub Copilot — sign in with a GitHub device code\n\nType 1/2/3, or run `/login subscription codex`, `/login subscription copilot`, or `/login subscription claude`.".to_string()
+    format!(
+        "Account connections\n  1  Existing ChatGPT / Codex login\n  2  Claude · Claude.ai plan or API\n  3  GitHub Copilot · device code\n  4  Google AI plan · Antigravity with OPPi tools\n  5  OpenCode Go · OPENCODE_API_KEY\n  6  Meta · Muse Code with OPPi tools\n  7  Kimi Code · Global\n  8  Kimi Code · China\n  9  xAI · Grok Build\n 10  GitHub Copilot CLI · official device login\n 11  Mistral Vibe · browser sign-in\n 12  Kiro CLI · account credits\n 13  GitLab Duo · GitLab CLI login\n\nChatGPT plan  /login account openai [name]\nCopilot token  /login key github-copilot\n/login account <provider> [name]\nBrowser  {}\nDevice   {}\nSome providers require a registered client. Google Cloud, Azure, Snowflake, Kilo and OpenRouter use API billing.",
+        oppi_core::accounts::BROWSER_ACCOUNTS.join(", "),
+        oppi_core::accounts::DEVICE_ACCOUNTS.join(", ")
+    )
+}
+
+pub(super) fn catalog_login(id: &str) -> Option<PiProvider> {
+    PiProvider::find(match id {
+        "claude" => "anthropic",
+        "opencode-zen" => "opencode",
+        "openai-responses" => "openai",
+        "kimi" | "kimi-code" => "kimi-coding",
+        "grok" | "xai-oauth" => "xai",
+        "zai-coding-plan" => "zai",
+        "moonshot" => "moonshotai",
+        id => id,
+    })
 }
 
 pub(super) fn login_api_picker_panel() -> String {
-    "login API providers\n  1. OpenAI-compatible API via env reference\n\nSet OPPI_OPENAI_API_KEY/OPENAI_API_KEY in your shell, then run `/login api openai env OPPI_OPENAI_API_KEY`. Raw keys are rejected. Use `/model <id>` for model selection.".to_string()
+    let ids = PiProvider::all()
+        .filter(|p| p.supports_api_key())
+        .map(PiProvider::id)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "login API providers\n  1. OpenAI-compatible API via env reference\n  2. Google Gemini API · GEMINI_API_KEY or GOOGLE_API_KEY\n  3. Anthropic · ANTHROPIC_API_KEY\n  4. OpenCode Zen · OPENCODE_API_KEY · pay as you go\n  5. OpenCode Go · OPENCODE_API_KEY · plan\n\nType a number or provider ID. /login api <provider> supports {ids}.\n\nSet API keys privately before launching OPPi. Use /model to change models."
+    )
 }
 
 pub(super) fn login_openai_instructions() -> &'static str {
@@ -4771,14 +4796,14 @@ pub(super) fn login_openai_instructions() -> &'static str {
 
 pub(super) fn login_claude_picker_panel() -> String {
     format!(
-        "login Claude (Anthropic via Meridian)\n  1. Status\n  2. Run explicit Claude Code login (`claude login`)\n  3. Install managed Meridian bridge (asks approval; package {MERIDIAN_PACKAGE_NAME})\n  4. Start visible loopback bridge and configure provider\n  5. Use already-running bridge\n  6. Stop bridge started by this shell\n\nMeridian authenticates through the Claude Code SDK and refreshes tokens there; OPPi does not extract or store Claude tokens. Model selection stays in `/model` or `/model role ...`; `/login` never picks the model. No hidden npx/proxy/credential-helper spawning is used. Managed install target: {}",
+        "Claude in OPPi\n  1  Claude.ai plan via Claude Code · OPPi tools and permissions\n  2  Sign in or switch accounts · check extra usage\n  status  Check Claude.ai login\n\nConsole API billing\n  7  Use ANTHROPIC_API_KEY\n  8  Open Anthropic Console and save an API key privately\n  9  Use an Anthropic workload identity\n  /login key anthropic workspace  ·  Save a Console organization key with a workspace ID\n  /login account anthropic <profile>  ·  Link an existing Claude Console developer profile\n  /login account anthropic <new-name> --browser  ·  Sign in via ant for API billing\n  /login account anthropic <new-name> --no-browser  ·  Open the link on another device and enter a code in the interactive terminal\n  Linked credits may apply. Further API usage can incur charges.\n\nClaude on your cloud account\n  /login account anthropic-foundry  ·  Microsoft Entra ID\n  /login cloud anthropic-aws [profile]  ·  AWS IAM\n  /login cloud anthropic-google [profile]  ·  Google ADC\n  /login account anthropic-google  ·  Google browser login\n  /login key anthropic-foundry  ·  Azure key\n  /login key anthropic-aws  ·  AWS API key\n\nSeparate clients\n  open  Open Claude Code separately with its own permissions\n  3  Install optional Meridian bridge ({MERIDIAN_PACKAGE_NAME}) with approval\n  4  Start bridge\n  5  Use running bridge\n  6  Stop bridge\nBridge target · {}",
         format_path_for_display(&managed_packages_dir())
     )
 }
 
 pub(super) fn login_meridian_install_approval_panel() -> String {
     format!(
-        "Approval required: install managed Meridian bridge package {MERIDIAN_PACKAGE_NAME} into {}. This may use npm/network and can modify OPPi's managed packages directory. Type `yes` to approve, `no` to cancel, or run `/login subscription claude install --yes`.",
+        "Approval required: install managed Meridian bridge package {MERIDIAN_PACKAGE_NAME} into {}. This may use npm/network and can modify OPPi's managed packages directory. Type `yes` to approve, `no` to cancel, or run `/meridian install --yes`.",
         format_path_for_display(&managed_packages_dir())
     )
 }
@@ -4788,26 +4813,6 @@ pub(super) fn hoppi_install_approval_panel() -> String {
         "Approval required: install/update Hoppi backend package {HOPPI_PACKAGE_NAME} into {}. This may use npm/network and can modify OPPi's managed packages directory. Type `yes` to approve, `no` to cancel, or run `/memory install-hoppi --yes`. OPPi performs no hidden install.",
         format_path_for_display(&managed_packages_dir())
     )
-}
-
-pub(super) fn login_delegated_provider_text(provider: &str) -> &'static str {
-    match provider {
-        "chatgpt" | "codex" => {
-            "login chatgpt/codex: native OAuth is available through `/login subscription codex`; it opens the browser, saves tokens in the protected Pi/OPPi auth store, and never prints raw tokens."
-        }
-        "copilot" | "github" => {
-            "login copilot: native GitHub Copilot OAuth is available through `/login subscription copilot [--enterprise <domain>]`; it uses Pi's device-code flow, saves tokens in the protected auth store, and never prints raw tokens."
-        }
-        "gemini" => {
-            "login gemini: stable Pi already supports Gemini CLI via /login. Native OAuth storage is still pending, so use stable `oppi` /login for now; the native shell will not attempt hidden auth."
-        }
-        "antigravity" => {
-            "login antigravity: stable Pi already supports Google Antigravity via /login. Native OAuth storage is still pending, so use stable `oppi` /login for now; the native shell will not attempt hidden auth."
-        }
-        _ => {
-            "login: provider is not native yet; use stable `oppi` /login or configure an explicit OpenAI-compatible endpoint."
-        }
-    }
 }
 
 #[derive(Debug, Clone)]

@@ -3,7 +3,7 @@
 //! Windows restricted process launcher for the sandbox adapter.
 
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString, c_void};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -18,6 +18,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use oppi_protocol::{ManagedNetworkConfig, NetworkPolicy, SandboxExecPlan};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::JobObjects::{
@@ -35,9 +38,11 @@ use windows_sys::Win32::System::StationsAndDesktops::{
     DESKTOP_WRITEOBJECTS, HDESK,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcessId,
-    GetExitCodeProcess, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
-    WaitForSingleObject,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcessId,
+    GetExitCodeProcess, InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use super::{
@@ -50,68 +55,12 @@ pub(super) fn run_windows_restricted_plan(
     timeout_ms: u64,
     max_output_bytes: usize,
 ) -> Result<CapturedOutput, String> {
-    let credentials = dedicated_sandbox_credentials_from_env();
-    ensure_windows_network_enforcement(plan, credentials.as_ref())?;
-    let token = if let Some(credentials) = credentials.as_ref() {
-        create_restricted_low_integrity_primary_token_for_credentials(
-            &credentials.username,
-            credentials.domain.as_deref(),
-            &credentials.password,
-        )?
-    } else {
-        create_restricted_low_integrity_primary_token()?
-    };
-    let mut stdout_pipe = InheritablePipe::new().map_err(|error| error.to_string())?;
-    let mut stderr_pipe = InheritablePipe::new().map_err(|error| error.to_string())?;
-    let mut desktop = PrivateDesktop::create()?;
-    let job = JobGuard::create()?;
-
-    let mut command_line = to_wide_mut(&format!("cmd.exe /D /C {}", plan.command));
-    let cwd = to_wide(OsStr::new(&plan.cwd));
-    let mut env = environment_block_for_plan(plan);
-    let mut desktop_name = desktop.startup_desktop_name();
-
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdOutput = stdout_pipe.write;
-    startup.hStdError = stderr_pipe.write;
-    startup.hStdInput = null_mut();
-    startup.lpDesktop = desktop_name.as_mut_ptr();
-
-    let mut process_info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    let created = unsafe {
-        CreateProcessAsUserW(
-            token.as_handle(),
-            null(),
-            command_line.as_mut_ptr(),
-            null(),
-            null(),
-            1,
-            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-            env.as_mut_ptr() as *const c_void,
-            cwd.as_ptr(),
-            &startup,
-            &mut process_info,
-        )
-    };
-    if created == 0 {
-        return Err(format_last_error("CreateProcessAsUserW"));
-    }
-
-    let process = ProcessGuard::new(process_info.hProcess, process_info.hThread);
-    job.assign(process.process)?;
-    stdout_pipe.close_write();
-    stderr_pipe.close_write();
-
-    let mut stdout = stdout_pipe.take_read_file()?;
-    let mut stderr = stderr_pipe.take_read_file()?;
+    let (mut stdout, out) = command_pipe()?;
+    let (mut stderr, err) = command_pipe()?;
+    let child = spawn_windows_restricted_background_plan(plan, out, err)?;
+    let process = &child.process;
     let stdout_reader = thread::spawn(move || read_bounded(&mut stdout, max_output_bytes));
     let stderr_reader = thread::spawn(move || read_bounded(&mut stderr, max_output_bytes));
-
-    unsafe {
-        windows_sys::Win32::System::Threading::ResumeThread(process.thread);
-    }
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let mut timed_out = false;
@@ -127,7 +76,7 @@ pub(super) fn run_windows_restricted_plan(
         }
         if Instant::now() >= deadline {
             timed_out = true;
-            job.terminate(1);
+            child.job.terminate(1);
             unsafe {
                 WaitForSingleObject(process.process, 5_000);
             }
@@ -140,7 +89,8 @@ pub(super) fn run_windows_restricted_plan(
     if exit_ok == 0 {
         return Err(format_last_error("GetExitCodeProcess"));
     }
-
+    // Close the job before joining readers so grandchildren cannot hold our pipes open.
+    drop(child);
     let stdout = stdout_reader
         .join()
         .map_err(|_| "stdout reader panicked".to_string())?
@@ -149,9 +99,6 @@ pub(super) fn run_windows_restricted_plan(
         .join()
         .map_err(|_| "stderr reader panicked".to_string())?
         .map_err(|error| error.to_string())?;
-
-    // Keep the private desktop alive until after the process and pipe readers are done.
-    desktop.close();
 
     Ok(CapturedOutput {
         exit_code: Some(exit_code as i32),
@@ -205,67 +152,106 @@ pub(super) fn spawn_windows_restricted_background_plan(
     } else {
         create_restricted_low_integrity_primary_token()?
     };
-    let desktop = PrivateDesktop::create()?;
+    let desktop = PrivateDesktop::create(&token.desktop_logon)?;
     let job = JobGuard::create()?;
 
     let mut command_line = to_wide_mut(&format!("cmd.exe /D /C {}", plan.command));
     let cwd = to_wide(OsStr::new(&plan.cwd));
     let mut env = environment_block_for_plan(plan);
     let mut desktop_name = desktop.startup_desktop_name();
-    let stdout_handle = stdout.as_raw_handle() as HANDLE;
-    let stderr_handle = stderr.as_raw_handle() as HANDLE;
-    set_handle_inherit(stdout_handle, true)?;
-    if stderr_handle != stdout_handle {
-        set_handle_inherit(stderr_handle, true)?;
+    // A closed read pipe gives the non-interactive child EOF, never OPPi's own input.
+    let (stdin, writer) = command_pipe()?;
+    drop(writer);
+    let streams = [
+        stdin.as_raw_handle(),
+        stdout.as_raw_handle(),
+        stderr.as_raw_handle(),
+    ];
+    for handle in streams {
+        if unsafe {
+            windows_sys::Win32::Foundation::SetHandleInformation(
+                handle,
+                HANDLE_FLAG_INHERIT,
+                HANDLE_FLAG_INHERIT,
+            )
+        } == 0
+        {
+            return Err(format_last_error("SetHandleInformation"));
+        }
     }
 
-    let create_result = (|| {
-        let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-        startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-        startup.dwFlags = STARTF_USESTDHANDLES;
-        startup.hStdOutput = stdout_handle;
-        startup.hStdError = stderr_handle;
-        startup.hStdInput = null_mut();
-        startup.lpDesktop = desktop_name.as_mut_ptr();
-
-        let mut process_info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-        let created = unsafe {
-            CreateProcessAsUserW(
-                token.as_handle(),
-                null(),
-                command_line.as_mut_ptr(),
-                null(),
-                null(),
-                1,
-                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                env.as_mut_ptr() as *const c_void,
-                cwd.as_ptr(),
-                &startup,
-                &mut process_info,
-            )
-        };
-        if created == 0 {
-            return Err(format_last_error("CreateProcessAsUserW"));
-        }
-
-        let process = ProcessGuard::new(process_info.hProcess, process_info.hThread);
-        job.assign(process.process)?;
-        unsafe {
-            windows_sys::Win32::System::Threading::ResumeThread(process.thread);
-        }
-        Ok(process)
-    })();
-
-    let clear_stdout = set_handle_inherit(stdout_handle, false);
-    let clear_stderr = if stderr_handle != stdout_handle {
-        set_handle_inherit(stderr_handle, false)
+    // Only the three owned streams may cross into this job, even for overlapping launches.
+    let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = streams[0];
+    startup.StartupInfo.hStdOutput = streams[1];
+    startup.StartupInfo.hStdError = streams[2];
+    startup.StartupInfo.lpDesktop = desktop_name.as_mut_ptr();
+    let mut bytes = 0;
+    unsafe {
+        InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);
+    }
+    if bytes == 0 {
+        return Err(format_last_error("Size process attributes"));
+    }
+    let mut buffer = vec![0usize; bytes.div_ceil(std::mem::size_of::<usize>())];
+    startup.lpAttributeList = buffer.as_mut_ptr().cast();
+    if unsafe { InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &mut bytes) } == 0
+    {
+        return Err(format_last_error("InitializeProcThreadAttributeList"));
+    }
+    let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let error = if unsafe {
+        UpdateProcThreadAttribute(
+            startup.lpAttributeList,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            streams.as_ptr().cast(),
+            std::mem::size_of_val(&streams),
+            null_mut(),
+            null_mut(),
+        )
+    } == 0
+    {
+        Some(format_last_error("UpdateProcThreadAttribute"))
+    } else if unsafe {
+        CreateProcessAsUserW(
+            token.as_handle(),
+            null(),
+            command_line.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            env.as_mut_ptr().cast(),
+            cwd.as_ptr(),
+            &startup.StartupInfo,
+            &mut info,
+        )
+    } == 0
+    {
+        Some(format_last_error("CreateProcessAsUserW"))
     } else {
-        Ok(())
+        None
     };
-    clear_stdout?;
-    clear_stderr?;
-
-    let process = create_result?;
+    unsafe {
+        DeleteProcThreadAttributeList(startup.lpAttributeList);
+    }
+    if let Some(error) = error {
+        return Err(error);
+    }
+    let process = ProcessGuard::new(info.hProcess, info.hThread);
+    if let Err(error) = job.assign(process.process) {
+        // The new process is still suspended and has no job to clean it up.
+        unsafe {
+            TerminateProcess(process.process, 1);
+        }
+        return Err(error);
+    }
+    if unsafe { ResumeThread(process.thread) } == u32::MAX {
+        return Err(format_last_error("ResumeThread"));
+    }
     Ok(WindowsRestrictedBackgroundProcess {
         process,
         job,
@@ -273,69 +259,14 @@ pub(super) fn spawn_windows_restricted_background_plan(
     })
 }
 
-struct InheritablePipe {
-    read: HANDLE,
-    write: HANDLE,
-}
-
-impl InheritablePipe {
-    fn new() -> io::Result<Self> {
-        let attrs = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: null_mut(),
-            bInheritHandle: 1,
-        };
-        let mut read = null_mut();
-        let mut write = null_mut();
-        let created = unsafe { CreatePipe(&mut read, &mut write, &attrs, 0) };
-        if created == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let inherit_cleared = unsafe {
-            windows_sys::Win32::Foundation::SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0)
-        };
-        if inherit_cleared == 0 {
-            unsafe {
-                CloseHandle(read);
-                CloseHandle(write);
-            }
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self { read, write })
+fn command_pipe() -> Result<(File, File), String> {
+    let mut read = null_mut();
+    let mut write = null_mut();
+    if unsafe { CreatePipe(&mut read, &mut write, null(), 0) } == 0 {
+        return Err(format_last_error("CreatePipe"));
     }
-
-    fn close_write(&mut self) {
-        if !self.write.is_null() {
-            unsafe {
-                CloseHandle(self.write);
-            }
-            self.write = null_mut();
-        }
-    }
-
-    fn take_read_file(&mut self) -> Result<File, String> {
-        if self.read.is_null() {
-            return Err("pipe read handle was already taken".to_string());
-        }
-        let read = self.read;
-        self.read = null_mut();
-        Ok(unsafe { File::from_raw_handle(read as _) })
-    }
-}
-
-impl Drop for InheritablePipe {
-    fn drop(&mut self) {
-        if !self.read.is_null() {
-            unsafe {
-                CloseHandle(self.read);
-            }
-        }
-        if !self.write.is_null() {
-            unsafe {
-                CloseHandle(self.write);
-            }
-        }
-    }
+    // Each fresh pipe end is owned by exactly one File.
+    Ok(unsafe { (File::from_raw_handle(read), File::from_raw_handle(write)) })
 }
 
 #[derive(Debug)]
@@ -471,7 +402,7 @@ struct PrivateDesktop {
 }
 
 impl PrivateDesktop {
-    fn create() -> Result<Self, String> {
+    fn create(logon: &str) -> Result<Self, String> {
         let name = format!(
             "oppi-sandbox-{}-{}",
             unsafe { GetCurrentProcessId() },
@@ -483,10 +414,34 @@ impl PrivateDesktop {
         let wide_name = to_wide(OsStr::new(&name));
         let access =
             DESKTOP_CREATEWINDOW | DESKTOP_ENUMERATE | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS;
+        // Only this logon can use the private desktop. Match its label to the restricted token.
+        let label = to_wide(OsStr::new(&format!(
+            "D:P(A;;0x{access:x};;;{logon})S:(ML;;NW;;;LW)"
+        )));
+        let mut attrs = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: null_mut(),
+            bInheritHandle: 0,
+        };
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                label.as_ptr(),
+                SDDL_REVISION_1,
+                &mut attrs.lpSecurityDescriptor,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(format_last_error("Create desktop label"));
+        }
         let handle =
-            unsafe { CreateDesktopW(wide_name.as_ptr(), null(), null(), 0, access, null()) };
-        if handle.is_null() {
-            return Err(format_last_error("CreateDesktopW"));
+            unsafe { CreateDesktopW(wide_name.as_ptr(), null(), null(), 0, access, &attrs) };
+        let error = handle
+            .is_null()
+            .then(|| format_last_error("CreateDesktopW"));
+        unsafe { windows_sys::Win32::Foundation::LocalFree(attrs.lpSecurityDescriptor) };
+        if let Some(error) = error {
+            return Err(error);
         }
         Ok(Self { handle, name })
     }
@@ -552,10 +507,50 @@ fn ensure_windows_network_enforcement(
     Ok(())
 }
 
+// cmd.exe silently drops inherited values longer than 8191 UTF-16 units.
+// Preserve lookup order and never create a new directory by splitting an entry.
+pub(super) fn cmd_path(value: &OsStr) -> Option<OsString> {
+    const LIMIT: usize = 8191;
+    if value.encode_wide().nth(LIMIT).is_none() {
+        return None;
+    }
+    let mut budget = LIMIT + 1;
+    let entries = std::env::split_paths(value).take_while(|dir| {
+        let units = dir.as_os_str().encode_wide().count()
+            + 1
+            + if dir.as_os_str().encode_wide().any(|c| c == b';' as u16) {
+                2
+            } else {
+                0
+            };
+        if units > budget {
+            return false;
+        }
+        budget -= units;
+        true
+    });
+    std::env::join_paths(entries).ok()
+}
+
+#[test]
+fn overlong_cmd_path_keeps_only_complete_entries() {
+    let normal = OsStr::new(r#"C:\Tools;"C:\Code;tools";C:\Windows\System32"#);
+    assert!(cmd_path(normal).is_none());
+    let mut long = normal.to_os_string();
+    long.push(format!(r";C:\{}", "long".repeat(2200)));
+    assert_eq!(cmd_path(&long).unwrap(), normal);
+}
+
 fn environment_block_for_plan(plan: &SandboxExecPlan) -> Vec<u16> {
     let mut env: BTreeMap<String, OsString> = std::env::vars_os()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value)))
+        .filter(|(name, _)| !oppi_protocol::is_provider_credential_env(name))
         .collect();
+    if let Some((_, value)) = env.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        && let Some(shorter) = cmd_path(value)
+    {
+        *value = shorter;
+    }
     if plan.network == NetworkPolicy::Disabled {
         for key in [
             "HTTP_PROXY",
@@ -610,17 +605,6 @@ fn apply_proxy_env_to_map(env: &mut BTreeMap<String, OsString>, config: &Managed
         env.insert("NO_PROXY".to_string(), OsString::from(&no_proxy));
         env.insert("no_proxy".to_string(), OsString::from(no_proxy));
     }
-}
-
-fn set_handle_inherit(handle: HANDLE, inherit: bool) -> Result<(), String> {
-    let flags = if inherit { HANDLE_FLAG_INHERIT } else { 0 };
-    let ok = unsafe {
-        windows_sys::Win32::Foundation::SetHandleInformation(handle, HANDLE_FLAG_INHERIT, flags)
-    };
-    if ok == 0 {
-        return Err(format_last_error("SetHandleInformation"));
-    }
-    Ok(())
 }
 
 fn to_wide(value: &OsStr) -> Vec<u16> {
