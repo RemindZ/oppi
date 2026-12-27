@@ -1572,6 +1572,10 @@ fn append_shell_args(command: &mut Command, script: &str) {
 fn macos_seatbelt_profile(plan: &SandboxExecPlan) -> String {
     let mut profile =
         String::from("(version 1)\n(deny default)\n(allow process*)\n(allow file-read*)\n");
+    // Node's allocator needs sysconf(_SC_PAGESIZE) before it can run any script.
+    profile.push_str(
+        "(allow sysctl-read (sysctl-name \"hw.pagesize\") (sysctl-name \"hw.pagesize_compat\"))\n",
+    );
     if plan.filesystem != FilesystemPolicy::ReadOnly {
         for root in &plan.writable_roots {
             profile.push_str(&format!(
@@ -2590,6 +2594,10 @@ mod tests {
         let profile = macos_seatbelt_profile(&plan);
         assert!(profile.contains("(deny default)"));
         assert!(profile.contains("(allow file-read*)"));
+        assert!(profile.contains(r#"(sysctl-name "hw.pagesize")"#));
+        assert!(profile.contains(r#"(sysctl-name "hw.pagesize_compat")"#));
+        assert!(!profile.contains("(allow sysctl-read)"));
+        assert!(!profile.contains("sysctl-write"));
         assert!(!profile.contains("(allow network*)"));
     }
 
