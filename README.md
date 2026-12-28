@@ -14,17 +14,15 @@
 
 ### Install with npm
 
-With x64 Node.js 20.6 or newer, run this in PowerShell to install **1.2.0** directly from GitHub.
+With x64 Node.js 20.6 or newer, open PowerShell in a project you trust.
 
 ```powershell
-npm i -g --ignore-scripts https://github.com/RemindZ/oppi/releases/download/v1.2.0/oppiai-native-1.2.0.tgz
+npm i -g @oppiai/native
 oppi-rs --version
 oppi-rs
 ```
 
-`oppi-native` launches the same app. Try `oppi-rs --mock "hello"` without signing in.
-
-For the shorter command, check `npm view @oppiai/native version`. Once it shows 1.2.0 or later, use `npm i -g @oppiai/native`.
+`oppi-native` launches the same app. Try `oppi-rs --mock "hello"` without signing in. To update, run `npm i -g @oppiai/native@latest`.
 
 [View on npm](https://www.npmjs.com/package/@oppiai/native) · [Windows installation help](docs/cli-reference.md#if-an-npm-install-script-cannot-find-node-on-windows) · [Install from GitHub](#install-with-npm-from-github)
 
@@ -124,8 +122,8 @@ These screenshots show a sample project using local model fixtures. Select any i
 | Distribution | Launcher | What opens |
 | --- | --- | --- |
 | [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.2.0) | `oppi.exe` | Portable Rust terminal |
-| [Rust package](#install-with-npm) | `oppi-rs` or `oppi-native` | Rust terminal with package management |
-| [Pi client and extensions](docs/cli-reference.md#test-the-packages-without-changing-your-global-installation) | `oppi` | Pi client and extensions, Node.js 22.19 or later |
+| `npm i -g @oppiai/native` | `oppi-rs` or `oppi-native` | Rust terminal with package management |
+| `npm i -g @oppiai/cli` | `oppi` | Pi client and extensions, Node.js 22.19 or later |
 
 For [Pi RPC on Windows](docs/cli-reference.md#npm-dependencies), use a current Node.js 24.x or 26.x release with the shutdown fix.
 
