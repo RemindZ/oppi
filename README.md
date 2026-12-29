@@ -2,35 +2,36 @@
 
 **A Rust coding assistant for your terminal.** Plan a change, inspect a patch and pick up the same conversation tomorrow. Connect Claude, ChatGPT, Gemini, GitHub Copilot or a [local model](docs/windows-portable.md#configuration-and-troubleshooting).
 
-[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.2.0/OPPi-1.2.0-win32-x64.zip) · [Install with npm](#install-with-npm) · [Screenshots](#a-session-in-pictures) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.2.0) · [Compare providers](docs/provider-parity.md)
+[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.3.0/OPPi-1.3.0-win32-x64.zip) · [Install with npm](#install-with-npm) · [Screenshots](#a-session-in-pictures) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.3.0) · [Compare providers](docs/provider-parity.md)
 
 ![OPPi in a Windows terminal, with project shortcuts and the GitHub Copilot status bar](docs/images/oppi-home.png)
 
 ## Install the Rust app
 
-**OPPi 1.2.0 for Windows x64** includes the Rust terminal and local server. [What’s new in 1.2.0](CHANGELOG.md#120---2026-12-27)
+**OPPi 1.3.0 for Windows x64** includes the Rust terminal and local server. [What’s new in 1.3.0](CHANGELOG.md#130---2026-12-29)
 
-**OPPi 1.2.0 is unsigned.** We’re preparing for free Windows signing through SignPath Foundation. See our [Code signing policy](docs/code-signing.md) and [Privacy policy](docs/privacy.md).
+**OPPi 1.3.0 is unsigned.** We’re preparing for free Windows signing through SignPath Foundation. See our [Code signing policy](docs/code-signing.md) and [Privacy policy](docs/privacy.md).
 
 ### Install with npm
 
-With x64 Node.js 20.6 or newer, open PowerShell in a project you trust.
+Use x64 Node.js 20.6 or newer. Open PowerShell in a project you trust.
+
+**Upgrading from the Pi wrapper?** Run `npm.cmd uninstall -g @oppiai/cli` first to free the `oppi` command. Your OPPi settings, logins and session files stay in place. The Rust client has its own conversation history.
 
 ```powershell
 npm i -g @oppiai/native
-oppi-rs --version
-oppi-rs
+oppi
 ```
 
-`oppi-native` launches the same app. Try `oppi-rs --mock "hello"` without signing in. To update, run `npm i -g @oppiai/native@latest`.
+Check the version with `oppi --version`. Try `oppi --mock "hello"` without signing in. The previous Rust commands `oppi-rs` and `oppi-native` still work. If PowerShell requires signed scripts, use `npm.cmd` and `oppi.cmd`. To update, run `oppi update`.
 
 [View on npm](https://www.npmjs.com/package/@oppiai/native) · [Windows installation help](docs/cli-reference.md#if-an-npm-install-script-cannot-find-node-on-windows) · [Install from GitHub](#install-with-npm-from-github)
 
-The 1.2.0 npm package includes the Rust terminal, local server and management commands. It installs without additional npm dependencies. [Dependency and credential details](docs/cli-reference.md#npm-dependencies)
+The 1.3.0 npm package includes the Rust terminal, local server and management commands. It installs without additional npm dependencies. [Dependency and credential details](docs/cli-reference.md#npm-dependencies)
 
 ### Portable ZIP
 
-[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.2.0/OPPi-1.2.0-win32-x64.zip). Extract **all** files together. Open PowerShell in the extracted folder.
+[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.3.0/OPPi-1.3.0-win32-x64.zip). Extract **all** files together. Open PowerShell in the extracted folder.
 
 ```powershell
 $oppi = (Resolve-Path .\oppi.exe).Path
@@ -43,16 +44,16 @@ In that PowerShell window, change to your project folder and run `& $oppi`. Keep
 ### Install with npm from GitHub
 
 <details>
-<summary>Install the exact 1.2.0 Rust package without changing global commands</summary>
+<summary>Install the exact 1.3.0 Rust package without changing global commands</summary>
 
 With x64 Node.js 20.6 or newer, run this in PowerShell. It installs just the native package in your user folder.
 
 ```powershell
-$release = "https://github.com/RemindZ/oppi/releases/download/v1.2.0"
-$dir = Join-Path $env:LOCALAPPDATA "Programs\OPPi\1.2.0"
-npm.cmd install --prefix "$dir" --ignore-scripts "$release/oppiai-native-1.2.0.tgz"
+$release = "https://github.com/RemindZ/oppi/releases/download/v1.3.0"
+$dir = Join-Path $env:LOCALAPPDATA "Programs\OPPi\1.3.0"
+npm.cmd install --prefix "$dir" --ignore-scripts "$release/oppiai-native-1.3.0.tgz"
 if ($LASTEXITCODE) { throw "OPPi installation failed" }
-$oppi = Join-Path $dir "node_modules\.bin\oppi-native.cmd"
+$oppi = Join-Path $dir "node_modules\.bin\oppi.cmd"
 & $oppi --version
 & $oppi --mock "hello"
 ```
@@ -60,7 +61,7 @@ $oppi = Join-Path $dir "node_modules\.bin\oppi-native.cmd"
 Open a project you trust and run `& $oppi`. You can start OPPi again in a new PowerShell window with the same installed launcher.
 
 ```powershell
-$oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.2.0\node_modules\.bin\oppi-native.cmd"
+$oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.3.0\node_modules\.bin\oppi.cmd"
 & $oppi
 ```
 
@@ -74,7 +75,7 @@ $oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.2.0\node_modules\.bin\oppi-native.cmd
 
 ## Connect a provider
 
-See the [account guide](docs/providers.md) and [Pi / Oh My Pi comparison](docs/provider-parity.md). The Windows ZIP includes `providers.html`, a searchable offline guide to 118 model connections.
+See the [account guide](docs/providers.md) and [Pi / Oh My Pi comparison](docs/provider-parity.md). The Windows ZIP includes `providers.html`, a searchable offline guide to 121 model connections.
 
 Open `/login` to choose a saved connection, browser login, private key or local server. Confirm the provider and billing method in `/usage`, then choose a model with `/model`. Press **Shift+Tab** in the picker or use [`/model refresh`](docs/providers.md#model-lists) to check availability. Save a startup choice through `/setup`. Never paste a key into the chat.
 
@@ -121,13 +122,11 @@ These screenshots show a sample project using local model fixtures. Select any i
 
 | Distribution | Launcher | What opens |
 | --- | --- | --- |
-| [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.2.0) | `oppi.exe` | Portable Rust terminal |
-| `npm i -g @oppiai/native` | `oppi-rs` or `oppi-native` | Rust terminal with package management |
-| `npm i -g @oppiai/cli` | `oppi` | Pi client and extensions, Node.js 22.19 or later |
+| [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.3.0) | `oppi.exe` | Portable Rust terminal |
+| `npm i -g @oppiai/native` | `oppi` | Rust terminal with package management |
+| Previous command names | `oppi-rs` or `oppi-native` | The same Rust terminal |
 
-For [Pi RPC on Windows](docs/cli-reference.md#npm-dependencies), use a current Node.js 24.x or 26.x release with the shutdown fix.
-
-The [GitHub npm archive](#install-with-npm-from-github) puts both native launchers in `$dir\node_modules\.bin`. Native and Pi can share account settings. Each has its own conversation history. Use `--line` for plain text or `--no-ratatui` for the alternate native renderer.
+The [GitHub npm archive](#install-with-npm-from-github) puts launchers in `$dir\node_modules\.bin`. Use `--line` for plain text or `--no-ratatui` for the alternate native renderer. The Rust client has its own conversation history.
 
 ## Inside the native shell
 
@@ -169,6 +168,12 @@ The status bar shows provider, model, effort and speed. Standard is the default.
 
 The normal permission mode is `auto-review`. It can authorize actions automatically. Use `default` for interactive approval of ordinary project writes. Check the actual host sandbox status before relying on isolation. Provider calls may cost money. A cancelled request can continue at the provider while OPPi discards late results.
 
+## New in 1.3
+
+- Run `oppi` to open Rust OPPi. The Windows ZIP still runs without Node.js.
+- Check a modified Claude Code file with `/login claude check`. OPPi [recognizes verified Any Buddy changes](docs/providers.md#claude) and asks before trusting other digest mismatches.
+- See Claude.ai usage by time window, choose a Step Plan connection or [sign in from a different browser](docs/providers.md#sign-in-from-another-machine).
+
 ## New in 1.2
 
 - Use [Claude Code or Antigravity](docs/providers.md#subscription-clients) in the background. OPPi keeps the conversation, tool approvals and memory in your terminal.
@@ -190,13 +195,12 @@ Use a current stable Rust toolchain, Node.js 22.19 or later and the pnpm version
 pnpm install --frozen-lockfile
 pnpm -r --if-present build
 cargo build --locked -p oppi-server -p oppi-shell
-node packages/cli/dist/main.js doctor
 node packages/native/dist/main.js doctor
 node packages/native/dist/main.js smoke --mock --json
 node packages/native/dist/main.js
 ```
 
-On Windows, `./scripts/rust-dev-startup.ps1` builds and launches the native shell. Use `--no-build` for subsequent starts or `--pi-ui` for Pi. The [CLI reference](docs/cli-reference.md) covers settings, plugins, optional memory and provider integrations. The [runtime protocol](docs/runtime-jsonrpc.md) describes the experimental JSON-RPC interface.
+On Windows, `./scripts/rust-dev-startup.ps1` builds and launches the native shell. Use `--no-build` for subsequent starts. The [CLI reference](docs/cli-reference.md) covers settings, plugins, optional memory and provider integrations. The [runtime protocol](docs/runtime-jsonrpc.md) describes the experimental JSON-RPC interface.
 
 ## Test and package
 
@@ -211,11 +215,11 @@ pnpm run test:pi-session
 pnpm run test:hindsight
 ```
 
-Both session suites start local HTTP fixtures. They exercise the real clients, streaming parsers and extension loading without using a model account. For Windows x64 packaging run `pnpm package:windows` with PowerShell 7. The script writes the portable folder, ZIP, three npm archives and SHA-256 checksums under `output/`. It does not publish or install globally. Set `OPPI_HINDSIGHT_TEST_URL` only to a disposable Hindsight instance for the additional live storage cases. The tests write synthetic records. Set `OPPI_PLAYWRIGHT` to a Playwright module and use `pnpm run test:hoppi` to check the browser layout.
+Both session suites start local HTTP fixtures. They exercise the real clients, streaming parsers and extension loading without using a model account. For Windows x64 packaging run `pnpm package:windows` with PowerShell 7. The script writes the portable folder, ZIP, one native npm archive and SHA-256 checksums under `output/`. It does not publish or install globally. Set `OPPI_HINDSIGHT_TEST_URL` only to a disposable Hindsight instance for the additional live storage cases. The tests write synthetic records. Set `OPPI_PLAYWRIGHT` to a Playwright module and use `pnpm run test:hoppi` to check the browser layout.
 
 ### Versioning and releases
 
-OPPi uses [Semantic Versioning](https://semver.org/). Add user-visible changes to **Unreleased** in the [changelog](CHANGELOG.md). Before packaging, move those entries under a dated version heading and keep the Rust workspace, root manifest, three shipping packages and their dependency pins in sync. Tag the tested commit `vMAJOR.MINOR.PATCH`. Publish stable packages under `latest` and prereleases under `rc`, in dependency order from `@oppiai/pi-package` to `@oppiai/cli` to `@oppiai/native`.
+OPPi uses [Semantic Versioning](https://semver.org/). Add user-visible changes to **Unreleased** in the [changelog](CHANGELOG.md). Before packaging, move those entries under a dated version heading and keep the Rust workspace, root manifest and `@oppiai/native` version in sync. Tag the tested commit `vMAJOR.MINOR.PATCH`. Publish only `@oppiai/native`, using `latest` for stable releases and `rc` for prereleases. The Pi workspaces are private.
 
 To check for known dependency advisories, run `pnpm audit --prod` and [`cargo deny --locked --workspace check advisories`](https://embarkstudios.github.io/cargo-deny/checks/advisories/). The first command checks the JavaScript packages. The second checks the Rust dependencies in `Cargo.lock`.
 
@@ -223,6 +227,6 @@ Follow the [Windows signing procedure](docs/windows-signing.md) for a SignPath r
 
 ## Report issues
 
-Use [GitHub Issues](https://github.com/RemindZ/oppi/issues). Include the version, terminal, steps and expected result. Remove credentials, private paths and project content from any logs. The Pi package also includes `/bug-report` and `/feature-request` for configured intake services.
+Use [GitHub Issues](https://github.com/RemindZ/oppi/issues). Include the version, terminal, steps and expected result. Remove credentials, private paths and project content from any logs.
 
 [Changelog](CHANGELOG.md) · [License](LICENSE) · [Attributions](ATTRIBUTIONS.md)

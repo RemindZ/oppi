@@ -1,57 +1,57 @@
 # @oppiai/native
 
-The `oppi-native` and `oppi-rs` commands launch OPPi’s Rust terminal and local server. **OPPi 1.2.0 supports Windows x64.** The package includes both compiled executables.
+Run `oppi` to open the Rust terminal. This package includes the terminal and local server for **Windows x64**.
 
 ## Install on Windows x64
 
-Use x64 Node.js 20.6 or newer. Open PowerShell in a project you trust.
+Use x64 Node.js 20.6 or newer. Open PowerShell in a project you trust. If you have the old Pi launcher, run `npm.cmd uninstall -g @oppiai/cli` first to free the `oppi` command. Your OPPi settings, logins and session files stay in place.
 
 ```powershell
 npm install --global @oppiai/native
-oppi-native --version
-oppi-native --mock "hello"
-oppi-native
+oppi --version
+oppi --mock "hello"
+oppi
 ```
 
-The mock runs a local test without using your model account. The last command opens setup. Use `/model` to select a model. With two accounts saved, start with `oppi-native --provider github-copilot` for Copilot.
+The mock runs a local test without using your model account. The last command opens the terminal, with guided setup on first launch. If PowerShell requires signed scripts, use `npm.cmd` and `oppi.cmd`. Use `/model` to select a model. With two accounts saved, start with `oppi --provider github-copilot` for Copilot.
 
-![OPPi's Rust terminal showing shortcuts for a sample project](https://raw.githubusercontent.com/RemindZ/oppi/v1.2.0/docs/images/oppi-home.png)
+![OPPi's Rust terminal showing shortcuts for a sample project](https://raw.githubusercontent.com/RemindZ/oppi/v1.3.0/docs/images/oppi-home.png)
 
-Update with `npm install --global @oppiai/native@latest`. The separate [Pi client](https://www.npmjs.com/package/@oppiai/cli) owns the `oppi` command. Both can stay installed.
+Run `oppi update --check` to check for updates. Use `oppi update` to install a newer stable release.
 
-[Download the portable Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.2.0/OPPi-1.2.0-win32-x64.zip) to run without Node.js. See [screenshots](https://github.com/RemindZ/oppi/tree/v1.2.0#a-session-in-pictures), [checksums](https://github.com/RemindZ/oppi/releases/tag/v1.2.0) and [installation help](https://github.com/RemindZ/oppi/blob/v1.2.0/docs/cli-reference.md#install-the-rust-app-with-npm).
+[Download the portable Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.3.0/OPPi-1.3.0-win32-x64.zip) to run without Node.js. See [screenshots](https://github.com/RemindZ/oppi/tree/v1.3.0#a-session-in-pictures), [checksums](https://github.com/RemindZ/oppi/releases/tag/v1.3.0) and [installation help](https://github.com/RemindZ/oppi/blob/main/docs/cli-reference.md#install-the-rust-app-with-npm).
 
 ## Commands
 
 ```bash
-oppi-native --version
-oppi-native doctor --json
-oppi-native smoke --mock --json
-oppi-native                 # launches the Ratatui native UI
-oppi-native --mock          # launches the Ratatui native UI with the mock provider
-oppi-native resume          # list sessions in this project
-oppi-native resume thread-1 --mock "Continue the example"
-oppi-native --line --mock # line-mode fallback for pipes/debugging
-oppi-native server --stdio  # runs the bundled server over stdio
+oppi --version
+oppi doctor --json
+oppi smoke --mock --json
+oppi            # launches the Ratatui native UI
+oppi --mock     # launches the Ratatui native UI with the mock provider
+oppi resume     # list sessions in this project
+oppi resume thread-1 --mock "Continue the example"
+oppi --line --mock # line-mode fallback for pipes/debugging
+oppi server --stdio  # runs the bundled server over stdio
 ```
 
-`oppi-rs` is an alias for `oppi-native`.
+`oppi-rs` and `oppi-native` are aliases for `oppi`.
 
 Run `/setup` to review account, model, permissions and appearance. Use `/settings` to search preferences, `/memory` to adjust project memory, F1 to search help, and Alt+K to toggle shortcuts. The status bar shows model, effort and speed. Use `/fast` to compare plan usage and credits before switching. On Astra 6.3 or Sol 6.2, a 1% task on Standard normally uses about 2% on Fast. `/fast status` shows the [published rate](https://learn.chatgpt.com/docs/pricing#speed-multipliers) and any applicable Business offer. `--effort auto --no-fast` selects recommended effort and standard speed for one launch.
 
-## Management bridge commands
+## Management commands
 
-OPPi 1.2.0 bundles its management commands and both Rust binaries. These commands work without installing the Pi client.
+These commands run with the bundled tools.
 
 ```bash
-oppi-native plugin list --json
-oppi-native marketplace list --json
-oppi-native mem status
-oppi-native sandbox status --json
-oppi-native runtime-worker smoke --json
+oppi plugin list --json
+oppi marketplace list --json
+oppi mem status
+oppi sandbox status --json
+oppi runtime-worker smoke --json
 ```
 
-The bridge uses the same plugin and marketplace stores as the Pi CLI. Enabled local or materialized plugins can supply skills, templates and themes. `oppi-native plugin materialize <name> --yes` copies a trusted local package. Executable native plugins require a `jsonRpcSubprocess` manifest and explicit project trust in `.oppi/plugin-runners.json`. Pi extensions run only through Pi.
+Enabled local or materialized plugins can supply skills, templates and themes. `oppi plugin materialize <name> --yes` copies a trusted local package. Executable native plugins require a `jsonRpcSubprocess` manifest and explicit project trust in `.oppi/plugin-runners.json`. The Rust client does not execute Pi extensions.
 
 ## Binary resolution
 
@@ -76,8 +76,6 @@ For local development before packaging binaries:
 .\scripts\rust-dev-startup.ps1              # build Rust, then open the proper Ratatui native UI
 .\scripts\rust-dev-startup.ps1 --no-build   # reuse existing builds, then open the Ratatui native UI
 ```
-
-For the Pi UI, pass `--pi-ui` to the startup script or run `node packages/cli/dist/main.js`.
 
 Provider auth:
 

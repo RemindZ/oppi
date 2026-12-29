@@ -96,6 +96,6 @@ jobs:
           path: |
             output/*.zip
             output/SHA256SUMS.txt
-            output/npm/*.tgz
+              output/npm/oppiai-native-*.tgz
           if-no-files-found: error
           retention-days: 14

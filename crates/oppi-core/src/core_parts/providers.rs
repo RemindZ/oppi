@@ -44,6 +44,7 @@ pub(super) struct ProviderHistoryMessage {
 
 #[derive(Debug, Clone)]
 pub(super) struct DirectProviderResumeState {
+    login: accounts::LoginPin,
     pub(super) config: DirectModelProviderConfig,
     pub(super) messages: Vec<Value>,
     pub(super) completed_model_steps: Option<u32>,
@@ -55,6 +56,7 @@ impl DirectProviderResumeState {
     pub(super) fn replay_snapshot(&self, turn_id: &str) -> ProviderTranscriptReplaySnapshot {
         ProviderTranscriptReplaySnapshot {
             turn_id: turn_id.to_string(),
+            login_binding: self.login.snapshot(turn_id),
             model_provider: self.config.clone(),
             messages: self.messages.clone(),
             completed_model_steps: self.completed_model_steps,
@@ -64,6 +66,7 @@ impl DirectProviderResumeState {
 
     pub(super) fn from_replay_snapshot(snapshot: &ProviderTranscriptReplaySnapshot) -> Self {
         Self {
+            login: accounts::LoginPin::restore(snapshot),
             config: snapshot.model_provider.clone(),
             messages: snapshot.messages.clone(),
             completed_model_steps: snapshot.completed_model_steps,
@@ -1257,6 +1260,7 @@ impl ModelProvider for ScriptedModelProvider {
 }
 
 pub(super) struct OpenAiCompatibleModelProvider {
+    login: accounts::LoginPin,
     bridge_scope: Option<std::sync::Weak<str>>,
     subscription_agent: Option<bridge::agent::Session>,
     pub(super) config: DirectModelProviderConfig,
@@ -1272,6 +1276,7 @@ impl OpenAiCompatibleModelProvider {
 
     fn from_resume_state(state: DirectProviderResumeState, tools: Vec<ToolDefinition>) -> Self {
         let mut provider = Self::with_messages(state.config, tools, state.messages);
+        provider.login = state.login;
         provider.subscription_agent = state.subscription_agent;
         provider
     }
@@ -1291,6 +1296,7 @@ impl OpenAiCompatibleModelProvider {
             agent = agent.redirects(0);
         }
         Self {
+            login: Default::default(),
             bridge_scope: None,
             subscription_agent: None,
             config,
@@ -1334,7 +1340,7 @@ impl OpenAiCompatibleModelProvider {
                 ));
             }
             if !self.config.auth_source.is_environment() {
-                return accounts::secret(&self.config, None);
+                return accounts::secret_at(&self.config, &Value::Null, None, &self.login);
             }
             vec![name.to_owned()]
         } else {
@@ -1483,6 +1489,7 @@ impl ModelProvider for OpenAiCompatibleModelProvider {
             catalog_api::send(
                 &self.agent,
                 &self.config,
+                &self.login,
                 &request.thread_id,
                 &body,
                 self.bridge_scope.as_ref(),
@@ -1490,6 +1497,7 @@ impl ModelProvider for OpenAiCompatibleModelProvider {
         } else if self.config.kind == DirectModelProviderKind::GitHubCopilot {
             copilot_send(
                 &self.agent,
+                &self.login,
                 &self.config.auth_source,
                 self.config.base_url.as_deref(),
                 copilot_path(&self.config.model),
@@ -1592,6 +1600,7 @@ impl ModelProvider for OpenAiCompatibleModelProvider {
 
     fn snapshot(&self) -> Option<DirectProviderResumeState> {
         Some(DirectProviderResumeState {
+            login: self.login.clone(),
             subscription_agent: self.subscription_agent.clone(),
             config: self.config.clone(),
             messages: self.messages.clone(),
@@ -1964,6 +1973,7 @@ enum CopilotRequest<'a> {
 
 fn copilot_send(
     agent: &ureq::Agent,
+    login: &accounts::LoginPin,
     source: &AuthSource,
     base_url: Option<&str>,
     path: &str,
@@ -2047,6 +2057,9 @@ fn copilot_send(
             ))
         };
         let auth = read_or_refresh_github_copilot_auth(agent, None)?;
+        login
+            .check(&auth.refresh_token)
+            .map_err(accounts::auth_error)?;
         let result = request(&auth)?;
         if base_url.is_none() && matches!(result.1, Err(ureq::Error::Status(401, _))) {
             return request(&read_or_refresh_github_copilot_auth(agent, Some(&auth))?);
@@ -2068,8 +2081,13 @@ fn copilot_send(
     };
     let token = |rejected: Option<&str>| {
         match &enterprise {
-            Some((name, host)) => accounts::enterprise_gateway(agent, name, host, rejected),
-            None => accounts::resolve(DirectModelProviderKind::GitHubCopilot, source, rejected),
+            Some((name, host)) => accounts::enterprise_gateway(agent, name, host, rejected, login),
+            None => accounts::resolve(
+                DirectModelProviderKind::GitHubCopilot,
+                source,
+                rejected,
+                login,
+            ),
         }
         .map_err(accounts::auth_error)
     };
@@ -2099,6 +2117,7 @@ pub fn github_copilot_models(
     let mut keys = Vec::new();
     let (_, response) = copilot_send(
         &agent,
+        &Default::default(),
         source,
         base_url,
         "/models",
@@ -2324,6 +2343,7 @@ const PERSISTENT_PROMPT: &str =
 const MAX_PERSISTENT_MS: u64 = 24 * 60 * 60 * 1_000;
 
 pub(super) struct OpenAiResponsesModelProvider {
+    login: accounts::LoginPin,
     bridge_scope: Option<std::sync::Weak<str>>,
     pub(super) config: DirectModelProviderConfig,
     pub(super) agent: ureq::Agent,
@@ -2337,7 +2357,9 @@ impl OpenAiResponsesModelProvider {
     }
 
     fn from_resume_state(state: DirectProviderResumeState, tools: Vec<ToolDefinition>) -> Self {
-        Self::with_messages(state.config, tools, state.messages)
+        let mut provider = Self::with_messages(state.config, tools, state.messages);
+        provider.login = state.login;
+        provider
     }
 
     fn with_messages(
@@ -2359,6 +2381,7 @@ impl OpenAiResponsesModelProvider {
             agent = agent.timeout(Duration::from_secs(120));
         }
         Self {
+            login: Default::default(),
             bridge_scope: None,
             config,
             agent: agent.build(),
@@ -2532,6 +2555,7 @@ impl ModelProvider for OpenAiResponsesModelProvider {
         let (endpoint, response) = if self.config.kind == DirectModelProviderKind::GitHubCopilot {
             copilot_send(
                 &self.agent,
+                &self.login,
                 &self.config.auth_source,
                 self.config.base_url.as_deref(),
                 "/responses",
@@ -2541,6 +2565,7 @@ impl ModelProvider for OpenAiResponsesModelProvider {
             catalog_api::send(
                 &self.agent,
                 &self.config,
+                &self.login,
                 &request.thread_id,
                 &body,
                 self.bridge_scope.as_ref(),
@@ -2548,6 +2573,9 @@ impl ModelProvider for OpenAiResponsesModelProvider {
         } else {
             let endpoint = openai_codex_responses_endpoint(Some(&self.config))?;
             let auth = self.auth()?;
+            self.login
+                .check(&auth.account_id)
+                .map_err(accounts::auth_error)?;
             let authorized_request = |auth: &CodexAuth| {
                 let http = self.agent.post(&endpoint);
                 let http = if let Some(deadline) = self.config.persistent_deadline_ms {
@@ -2637,6 +2665,7 @@ impl ModelProvider for OpenAiResponsesModelProvider {
 
     fn snapshot(&self) -> Option<DirectProviderResumeState> {
         Some(DirectProviderResumeState {
+            login: self.login.clone(),
             subscription_agent: None,
             config: self.config.clone(),
             messages: self.messages.clone(),

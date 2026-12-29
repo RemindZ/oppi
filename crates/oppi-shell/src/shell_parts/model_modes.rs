@@ -295,6 +295,9 @@ pub(super) fn bridge_name(client: BridgeClient) -> &'static str {
 }
 
 pub(super) fn pretty_model_name(provider: &str, id: &str) -> String {
+    if provider == "disconnected" {
+        return "/login to choose a provider".into();
+    }
     let id = if provider == "Antigravity" {
         id.rsplit_once('-')
             .filter(|(_, level)| matches!(*level, "low" | "medium" | "high" | "xhigh"))
@@ -390,7 +393,7 @@ impl ShellSession {
         } else {
             ActiveModel {
                 provider: display_provider_id(provider).into(),
-                id: self.session_model(provider).unwrap_or(MOCK_MODEL_ID).into(),
+                id: self.session_model(provider).unwrap_or_default().into(),
                 effort: None,
                 fast: false,
             }
@@ -401,6 +404,18 @@ impl ShellSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disconnected_footer_never_suggests_a_test_model_is_running() {
+        assert_eq!(
+            pretty_model_name("disconnected", ""),
+            "/login to choose a provider"
+        );
+        assert_eq!(
+            pretty_model_name("local-test", MOCK_MODEL_ID),
+            "Local - Test"
+        );
+    }
+
     #[test]
     fn retained_status_label_includes_the_active_modes() {
         let active = ActiveModel {

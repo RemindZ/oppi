@@ -61,20 +61,37 @@ function createFakeNodeEntrypoint(root: string, name: string, body: string): str
   return script;
 }
 
-test("package metadata preserves the legacy oppi bin for @oppiai/cli", () => {
+test("only the Rust package installs oppi, with both existing aliases", () => {
   const nativePackage = JSON.parse(readFileSync(resolve(__dirname, "..", "package.json"), "utf8"));
   const cliPackage = JSON.parse(readFileSync(resolve(__dirname, "..", "..", "cli", "package.json"), "utf8"));
 
   assert.equal(nativePackage.name, "@oppiai/native");
   assert.deepEqual(nativePackage.dependencies ?? {}, {});
   assert.deepEqual(nativePackage.optionalDependencies ?? {}, {});
-  assert.deepEqual(Object.keys(nativePackage.bin).sort(), ["oppi-native", "oppi-rs"]);
-  assert.equal(Object.prototype.hasOwnProperty.call(nativePackage.bin, "oppi"), false);
+  assert.deepEqual(nativePackage.bin, {
+    oppi: "./dist/main.js", "oppi-native": "./dist/main.js", "oppi-rs": "./dist/main.js",
+  });
   assert.equal(nativePackage.scripts["verify:pack"], "node scripts/verify-pack.mjs");
-  assert.deepEqual(cliPackage.bin, { oppi: "./dist/main.js" });
+  assert.equal(cliPackage.private, true);
+  assert.equal(cliPackage.bin, undefined);
 });
 
-test("parseNativeArgs routes preview commands and defaults to shell passthrough", () => {
+test("the public launcher and its help identify the Rust commands", () => {
+  const entry = resolve(__dirname, "main.js");
+  const version = spawnSync(process.execPath, [entry, "--version", "--json"], { encoding: "utf8" });
+  assert.equal(version.status, 0, version.stderr);
+  const info = JSON.parse(version.stdout);
+  assert.equal(info.packageName, "@oppiai/native");
+  assert.equal(info.legacyCliBin, "oppi");
+  assert.deepEqual(info.bins, ["oppi", "oppi-native", "oppi-rs"]);
+  const help = spawnSync(process.execPath, [entry, "--help"], { encoding: "utf8" });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /oppi \[shell options\]/);
+  assert.doesNotMatch(help.stdout, /@oppiai\/cli|oppi-pi/);
+});
+
+test("parseNativeArgs routes commands and defaults to shell passthrough", () => {
+  assert.deepEqual(parseNativeArgs([]), { type: "shell", args: [] });
   assert.deepEqual(parseNativeArgs(["--help"]), { type: "help" });
   assert.deepEqual(parseNativeArgs(["doctor", "--json"]), { type: "doctor", json: true });
   assert.deepEqual(parseNativeArgs(["status"]), { type: "doctor", json: false });
@@ -152,7 +169,7 @@ test("native resolution ignores binaries in an unrelated working directory", () 
   assert.equal(status.server.path, undefined);
 });
 
-test("doctor status advertises side-by-side install posture", () => {
+test("doctor advertises the Rust launcher and its aliases", () => {
   const root = tempDir("doctor");
   const platformDir = join(root, "bin", `${process.platform}-${process.arch}`);
   createFakeBinary(join(platformDir, executableName("oppi-shell")));
@@ -164,9 +181,9 @@ test("doctor status advertises side-by-side install posture", () => {
   assert.equal(status.ok, true);
   assert.equal(status.packageName, "@oppiai/native");
   assert.equal(status.packageVersion, "9.9.9");
-  assert.deepEqual(status.bins, ["oppi-native", "oppi-rs"]);
-  assert.deepEqual(status.legacyCli, { packageName: "@oppiai/cli", bin: "oppi", preserved: true });
-  assert.match(status.installExamples.join("\n"), /npm install -g @oppiai\/cli/);
+  assert.deepEqual(status.bins, ["oppi", "oppi-native", "oppi-rs"]);
+  assert.equal(status.legacyCli.preserved, false);
+  assert.deepEqual(status.installExamples, ["npm install -g @oppiai/native"]);
 });
 
 test("native pack verifier requires platform binaries and manifest", () => {

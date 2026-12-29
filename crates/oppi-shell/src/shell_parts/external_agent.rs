@@ -46,25 +46,13 @@ pub(super) enum ExternalAgent {
     Google,
     Claude,
     ClaudeLogin,
+    ClaudeLogout(AuthSource),
     BridgeLogin(BridgeClient, AuthSource, BridgeLoginMethod),
 }
 
 const CLAUDE_INSTALL: &str = "Install the official Claude Code CLI from https://claude.com/download and restart OPPi. For an API key use /login api anthropic.";
-const CLAUDE_UNKNOWN: &str =
-    "Could not verify Claude Code sign-in. Update Claude Code and check claude auth status.";
-const CLAUDE_OTHER: &str = "Claude Code is using another billing method. Use /login subscription claude login for Claude.ai or /login api anthropic for API billing.";
 
-fn claude_account(code: Option<i32>, stdout: &[u8]) -> Result<bool, &'static str> {
-    let v: Value = serde_json::from_slice(stdout).map_err(|_| CLAUDE_UNKNOWN)?;
-    match (code, v["loggedIn"].as_bool(), v["authMethod"].as_str()) {
-        (Some(0), Some(true), Some("claude.ai")) => Ok(true),
-        (Some(1), Some(false), _) => Ok(false),
-        (Some(0), Some(true), Some(_)) => Err(CLAUDE_OTHER),
-        _ => Err(CLAUDE_UNKNOWN),
-    }
-}
-
-fn claude_signed_in(bin: &Path, cwd: &Path) -> Result<bool, &'static str> {
+fn claude_signed_in(bin: &Path, cwd: &Path) -> Result<bool, String> {
     // Never echo CLI diagnostics, which may contain the account email and other private data.
     let output = command(bin, cwd)
         .args(["auth", "status", "--json"])
@@ -72,11 +60,21 @@ fn claude_signed_in(bin: &Path, cwd: &Path) -> Result<bool, &'static str> {
         .stderr(Stdio::null())
         .output()
         .map_err(|_| CLAUDE_INSTALL)?;
-    claude_account(output.status.code(), &output.stdout)
+    oppi_core::bridge::claude_plan_status(output.status.code(), &output.stdout, &AuthSource::Bridge)
+        .map(|plan| plan.is_some())
 }
 
 impl ExternalAgent {
     fn launch(&self, cwd: &Path) -> Result<(), String> {
+        if let Self::ClaudeLogout(source) = self {
+            if io::stderr().is_terminal() {
+                eprintln!(
+                    "Signing out of {}…",
+                    BridgeClient::Claude.account_label(source)
+                );
+            }
+            return oppi_core::bridge::sign_out_claude(source);
+        }
         if let Self::BridgeLogin(client, source, method) = self {
             if *client == BridgeClient::GitLab {
                 eprintln!(
@@ -101,16 +99,17 @@ impl ExternalAgent {
         if self == &Self::Google {
             return launch(cwd, &[], None, false);
         }
-        let bin = workspace::external_program("claude", cwd).ok_or(CLAUDE_INSTALL)?;
+        let client = BridgeClient::Claude.executable(Some(cwd))?;
+        let bin = client.path();
         eprintln!(
             "Claude Code uses its own account, tools, permissions and history. Exit Claude Code to return."
         );
-        if self == &Self::ClaudeLogin || !claude_signed_in(&bin, cwd)? {
-            let status = command(&bin, cwd)
+        if self == &Self::ClaudeLogin || !claude_signed_in(bin, cwd)? {
+            let status = command(bin, cwd)
                 .args(["auth", "login", "--claudeai"])
                 .status()
                 .map_err(|_| CLAUDE_INSTALL)?;
-            if !status.success() || !claude_signed_in(&bin, cwd)? {
+            if !status.success() || !claude_signed_in(bin, cwd)? {
                 return Err(
                     "Claude Code sign-in did not finish. Retry /login subscription claude login."
                         .into(),
@@ -120,7 +119,7 @@ impl ExternalAgent {
                 return Ok(());
             }
         }
-        let status = command(&bin, cwd).status().map_err(|_| CLAUDE_INSTALL)?;
+        let status = command(bin, cwd).status().map_err(|_| CLAUDE_INSTALL)?;
         if status.success() {
             Ok(())
         } else {
@@ -131,7 +130,9 @@ impl ExternalAgent {
     }
 
     fn result(self) -> &'static str {
-        if self == Self::ClaudeLogin {
+        if matches!(self, Self::ClaudeLogout(_)) {
+            "Signed out of Claude Code. Other profiles are unchanged."
+        } else if self == Self::ClaudeLogin {
             "Signed in with Claude.ai. Run /login subscription claude to use the plan in OPPi."
         } else {
             "Back in OPPi. Your previous provider is still selected."
@@ -295,11 +296,16 @@ impl ShellSession {
         json: bool,
     ) -> Result<(), String> {
         self.pending_login_picker = None;
-        if json || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        if json
+            || (!matches!(agent, ExternalAgent::ClaudeLogout(_))
+                && (!io::stdin().is_terminal() || !io::stdout().is_terminal()))
+        {
             return Err("Open /login subscription in an interactive terminal.".into());
         }
-        if !matches!(agent, ExternalAgent::BridgeLogin(..))
-            && (self.permission_mode == PermissionMode::ReadOnly || self.plan.active())
+        if !matches!(
+            agent,
+            ExternalAgent::BridgeLogin(..) | ExternalAgent::ClaudeLogout(_)
+        ) && (self.permission_mode == PermissionMode::ReadOnly || self.plan.active())
         {
             return Err(BLOCKED.into());
         }
@@ -323,6 +329,12 @@ impl ShellSession {
         provider: &mut ProviderConfig,
         agent: ExternalAgent,
     ) -> Result<(), String> {
+        if let ExternalAgent::ClaudeLogout(source) = &agent {
+            if provider.bridge() != Some(BridgeClient::Claude) || provider.auth_source() != source {
+                return Err("The active Claude.ai profile changed. Check /usage first.".into());
+            }
+            self.disconnect_provider(provider)?;
+        }
         agent.launch(Path::new(&self.cwd))?;
         if let ExternalAgent::BridgeLogin(client, source, _) = agent {
             return self.use_connection(provider, client.id(), source, false);
@@ -336,37 +348,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_verified_claude_ai_session_can_launch() {
-        assert_eq!(
-            claude_account(Some(0), br#"{"loggedIn":true,"authMethod":"claude.ai"}"#),
-            Ok(true)
-        );
-        assert_eq!(
-            claude_account(Some(1), br#"{"loggedIn":false,"authMethod":"none"}"#),
-            Ok(false)
-        );
-        for other in [
-            "api_key",
-            "api_key_helper",
-            "third_party",
-            "oauth_token",
-            "future",
-        ] {
-            let response =
-                json!({"loggedIn":true,"authMethod":other,"email":"private@example.com"});
-            assert_eq!(
-                claude_account(Some(0), response.to_string().as_bytes()),
-                Err(CLAUDE_OTHER)
-            );
-        }
-        assert_eq!(
-            claude_account(Some(1), br#"{"loggedIn":true,"authMethod":"claude.ai"}"#),
-            Err(CLAUDE_UNKNOWN)
-        );
-        assert_eq!(
-            claude_account(Some(0), b"private error"),
-            Err(CLAUDE_UNKNOWN)
-        );
+    fn claude_handoff_is_interactive_only() {
         assert!(
             standalone(&["--provider=claude-external".into(), "--print".into()])
                 .unwrap()

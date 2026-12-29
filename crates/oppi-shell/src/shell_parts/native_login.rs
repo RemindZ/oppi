@@ -1,6 +1,11 @@
 use super::*;
 use oppi_core::accounts::{self, BrowserLogin, DeviceLogin, Grant};
 
+pub(super) struct SignInLink {
+    url: String,
+    field: &'static str,
+}
+
 fn request_code(
     events: &mpsc::Sender<Result<SignInEvent, String>>,
     title: &str,
@@ -15,7 +20,10 @@ fn request_code(
     events
         .send(Ok(SignInEvent::Callback(
             format!("{title}\n{hint}"),
-            Some(link.into()),
+            Some(SignInLink {
+                url: link.into(),
+                field: "Sign-in code",
+            }),
         )))
         .map_err(|_| "Sign-in cancelled.".into())
 }
@@ -47,6 +55,7 @@ fn browser_sign_in(
     id: &str,
     profile: &str,
     usage: bool,
+    manual: bool,
     events: &mpsc::Sender<Result<SignInEvent, String>>,
     input: &mpsc::Receiver<String>,
 ) -> Result<Grant, String> {
@@ -62,16 +71,27 @@ fn browser_sign_in(
     let flow = BrowserLogin::start_with_usage(id, profile, port, usage)?;
     let launcher = format!("http://127.0.0.1:{port}{}", flow.start_path);
     // Launch a one-time local redirect so login hints never appear in argv.
-    let prompt = if launch_system_browser(&launcher).is_ok() {
+    let prompt = if manual {
+        format!(
+            "Connect {id} · @{profile}\nOpen the link on a trusted device. If the callback cannot connect, paste the full 127.0.0.1 URL here."
+        )
+    } else if launch_system_browser(&launcher).is_ok() {
         format!(
             "Continue in your browser · {id} / {profile}\nIf needed, open {launcher} on this computer."
         )
     } else {
         format!("Open {launcher} on this computer to connect {id}.")
     };
-    events
-        .send(Ok(SignInEvent::Callback(prompt, None)))
-        .map_err(|_| "Sign-in cancelled.")?;
+    let prompt_user = |message| {
+        let link = manual.then(|| SignInLink {
+            url: flow.manual_link(),
+            field: "Full redirect URL",
+        });
+        events
+            .send(Ok(SignInEvent::Callback(message, link)))
+            .map_err(|_| "Sign-in cancelled.")
+    };
+    prompt_user(prompt)?;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(300) {
         match input.recv_timeout(Duration::from_millis(80)) {
@@ -79,9 +99,15 @@ fn browser_sign_in(
                 return flow.finish(&url);
             }
             Ok(_) => {
-                events.send(Ok(SignInEvent::Callback(format!(
-                    "That redirect does not match this sign-in. Return to the current browser tab.\nOpen {launcher} again if needed."
-                ), None))).map_err(|_| "Sign-in cancelled.")?;
+                prompt_user(if manual {
+                    format!(
+                        "Connect {id} · @{profile}\nPaste the entire redirect URL from this sign-in, including the code and state."
+                    )
+                } else {
+                    format!(
+                        "That redirect does not match this sign-in. Return to the current browser tab.\nOpen {launcher} again if needed."
+                    )
+                })?;
                 continue;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err("Sign-in cancelled.".into()),
@@ -168,7 +194,7 @@ pub(super) enum KeyEntry {
 #[derive(Default)]
 pub(super) struct PrivateInput {
     pub(super) steps: &'static [(&'static str, &'static str)],
-    pub(super) link: Option<String>,
+    pub(super) link: Option<SignInLink>,
     pub(super) reveal: bool,
     // Never use the prompt editor, history, completion or tracing for credentials.
     pub(super) target: Option<(&'static str, AuthSource)>,
@@ -265,8 +291,8 @@ impl ShellSession {
                     },
                     if index == total { "save" } else { "next" },
                 )
-            } else if input.link.is_some() {
-                ("Sign-in code".into(), "sign in")
+            } else if let Some(link) = &input.link {
+                (link.field.into(), "sign in")
             } else {
                 ("Optional · full redirect URL".into(), "submit")
             };
@@ -279,6 +305,7 @@ impl ShellSession {
         if let Some(link) = &input.link {
             let toggle = if input.reveal { "hide" } else { "show" };
             let host = link
+                .url
                 .strip_prefix("https://")
                 .and_then(|v| v.split('/').next())
                 .unwrap_or_default();
@@ -287,7 +314,7 @@ impl ShellSession {
             ));
             if input.reveal {
                 notice.push('\n');
-                notice.push_str(link);
+                notice.push_str(&link.url);
             }
         }
         Some(format!(
@@ -320,8 +347,8 @@ impl ShellSession {
             KeyCode::Char('y') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 if let Some(link) = &input.link {
                     let header = input.notice.lines().next().unwrap_or_default();
-                    let hint = if workspace::clipboard::copy(link).is_ok() {
-                        "Link copied. Open it in your browser and paste the returned code here."
+                    let hint = if workspace::clipboard::copy(&link.url).is_ok() {
+                        "Link copied. Open it privately and return here to finish."
                     } else {
                         "Clipboard unavailable. Press Tab to view the link."
                     };
@@ -676,7 +703,7 @@ impl ShellSession {
             match flag {
                 "--force" => force = true,
                 "--device" => device = true,
-                "--no-browser" if id=="openrouter"=>manual=true,
+                "--no-browser" if accounts::BROWSER_ACCOUNTS.contains(&id) => manual = true,
                 "--usage" if id == "kilo" => usage = true,
                 "--usage" => return Err("Only Kilo uses this option. Use /login account kilo [name] --usage for balance access.".into()),
                 name if profile.is_none()
@@ -686,12 +713,17 @@ impl ShellSession {
                     profile = Some(name.to_string())
                 }
                 _ => {
-                    return Err("Use /login account <provider> [name] [--force] [--device].".into());
+                    return Err("Use /login account <provider> [name] [--force] [--device | --no-browser].".into());
                 }
             }
         }
+        if manual && device {
+            return Err(
+                "Choose --device for a device code or --no-browser to open a link yourself.".into(),
+            );
+        }
         if manual && (json || !self.terminal_ui_active) {
-            return Err("OpenRouter code entry requires the interactive terminal. Then use --auth account:<name> in workers.".into());
+            return Err("Manual sign-in requires the interactive terminal. Then use --auth account:<name> in workers.".into());
         }
         let profile =
             profile.unwrap_or_else(|| if requested.is_some() { "work" } else { "main" }.into());
@@ -712,7 +744,7 @@ impl ShellSession {
         }
         self.pending_login_picker = None;
         self.begin_sign_in(provider, json, move |events, cancelled| {
-            let grant = if manual {
+            let grant = if manual && id == "openrouter" {
                 openrouter_by_code(&profile, events, cancelled)
             } else if device {
                 device_sign_in(
@@ -724,7 +756,7 @@ impl ShellSession {
                     cancelled,
                 )
             } else {
-                browser_sign_in(id, &profile, usage, events, cancelled)
+                browser_sign_in(id, &profile, usage, manual, events, cancelled)
             }?;
             Ok(SignInEvent::Account(grant))
         })

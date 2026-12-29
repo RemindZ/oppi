@@ -1,14 +1,6 @@
-# @oppiai/pi-package
+# Pi compatibility workspace
 
-This package supplies extensions, skills, prompts and themes for Pi. To use the **Rust terminal on Windows x64**, install [@oppiai/native](https://www.npmjs.com/package/@oppiai/native) with `npm install --global @oppiai/native` and run `oppi-native`.
-
-The Pi client includes the matching OPPi extensions. It requires Node.js 22.19 or later and uses the `@earendil-works` Pi packages. For Pi RPC on Windows, update to the latest 24.x or 26.x release. [Node.js 24.20](https://nodejs.org/en/blog/release/v24.20.0) and [26.7](https://nodejs.org/en/blog/release/v26.7.0) include a fix for a crash when the client disconnects after streaming.
-
-```bash
-npm install -g @oppiai/cli
-oppi doctor
-oppi
-```
+This private workspace keeps shared helpers, provider metadata tooling and legacy Pi extensions for development and tests. The standalone Pi wrapper has retired. Use the [native package](../native/README.md) for the `oppi` command.
 
 For direct Pi debugging or package development:
 

@@ -1583,15 +1583,10 @@ pub(super) fn provider_setup_advice(provider: &ProviderConfig) -> Option<String>
                 config.flavor.id()
             ));
         }
-        AuthSource::Bridge => return config.bridge().map(|client| client.install().into()),
-        AuthSource::BridgeProfile(_) => {
-            return config.bridge().map(|client| {
-                if client.installed() {
-                    client.sign_in_hint(&config.auth_source)
-                } else {
-                    client.install().into()
-                }
-            });
+        AuthSource::Bridge | AuthSource::BridgeProfile(_) => {
+            return config
+                .bridge()
+                .map(|client| client.setup_advice(&config.auth_source));
         }
         AuthSource::Cloud => return oppi_core::accounts::cloud_advice(config.flavor.id()),
         AuthSource::CloudProfile(name) => {

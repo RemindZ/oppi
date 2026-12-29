@@ -41,6 +41,8 @@ assert.match(basename(process.cwd()), /^oppi-bridge-/);
 for (const name of [
   "OPPI_HOME",
   "OPPI_TEST_TOKEN",
+  "OPPI_CLAUDE_CODE_CLI",
+  "OPPI_CLAUDE_CODE_SHA256",
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "GEMINI_API_KEY",
@@ -638,7 +640,7 @@ if (glab) {
             isAuthenticated: true,
             hasAccessToken: true,
             hasRefreshToken: mode !== "api",
-            email: "email-NOT-FOR-CHAT",
+            email: mode === "new-user" ? "other-NOT-FOR-CHAT" : "email-NOT-FOR-CHAT",
           },
     );
     process.exit(0);
@@ -665,6 +667,7 @@ if (glab) {
       "\n" +
       readFileSync(flag("--prompt-file"), "utf8"),
   );
+  if (mode === "switch-user") writeFileSync(state, "new-user");
   log("turn " + model);
   emit({
     type: "available_commands",
@@ -737,12 +740,28 @@ if (glab) {
     payload("run_output_delta", { text });
   payload("run_usage", {
     models: [{ model, ...usage, cached_tokens: 2 }],
+    ...(mode === "change-billing" ? { billing: "api" } : {}),
+    ...(mode === "no-allowance" ? {} : {
+      allowance: {
+        tier: "private-NOT-FOR-CHAT",
+        isUsingOverage: mode === "mid-overage",
+        window: { usedPercent: 23 },
+        weekly: { usedPercent: 60 },
+      },
+    }),
     calls: 1,
     completed_calls: 1,
   });
   if (mode !== "truncated")
     payload("run_terminal", { text: response, terminal: "completed" });
   input.close();
+} else if (claude && args.includes("logout")) {
+  assert.deepEqual(args.slice(-2), ["auth", "logout"]);
+  log("logout");
+  console.log("account-NOT-FOR-CHAT");
+  if (mode === "logout-error") process.exit(1);
+  if (mode !== "logout-stale") writeFileSync(state, "expired");
+  process.exit(0);
 } else if (args.includes("status") || args.includes("--status")) {
   log("status");
   const expired = mode === "expired";
@@ -751,7 +770,8 @@ if (glab) {
     emit({
       loggedIn: !expired,
       authMethod: mode === "api" ? "api_key" : "claude.ai",
-      email: "account-NOT-FOR-CHAT",
+      email: mode === "new-user" ? "other-NOT-FOR-CHAT" : "account-NOT-FOR-CHAT",
+      orgId: mode === "new-org" ? "other-org-NOT-FOR-CHAT" : "org-NOT-FOR-CHAT",
       subscriptionType: "pro",
       apiProvider: "firstParty",
     });
@@ -802,6 +822,33 @@ if (!glab && !kiro && !muse && !kimi && !grok && !vibe && !copilot) {
     for await (const line of input) {
       const frame = JSON.parse(line);
       if (frame.type === "control_request") {
+        if (frame.request.subtype === "get_usage") {
+          assert.ok(args.includes("--safe-mode"));
+          assert.deepEqual(frame.request, { subtype: "get_usage", skip_behaviors: true });
+          log("plan usage");
+          const limits = {
+            limits: [
+              { kind: "session", percent: 26, resets_at: new Date(Date.now() + 9_000_000).toISOString() },
+              { kind: "weekly_all", percent: 61, resets_at: new Date(Date.now() + 388_800_000).toISOString() },
+              { kind: "weekly_scoped", percent: 81, scope: { model: { display_name: "Opus" } } },
+              { kind: "weekly_scoped", percent: 33, scope: { model: { display_name: "account-NOT-FOR-CHAT" } } },
+            ],
+            extra_usage: { is_enabled: true, used_credits: 235, monthly_limit: 1000, currency: "USD" },
+          };
+          emit({
+            type: "control_response",
+            response: {
+              request_id: frame.request_id,
+              subtype: "success",
+              response: {
+                session: { total_cost_usd: 1001.56 },
+                rate_limits_available: true,
+                rate_limits: mode === "no-meters" ? null : limits,
+              },
+            },
+          });
+          break;
+        }
         log("models");
         assert.equal(frame.request.subtype, "initialize");
         emit({
@@ -860,6 +907,7 @@ if (!glab && !kiro && !muse && !kimi && !grok && !vibe && !copilot) {
       if (args.includes("--effort")) log("effort " + flag("--effort"));
       const result = frame.message.content[0];
       const tool = result.type !== "tool_result";
+      if (tool && mode.startsWith("switch-")) writeFileSync(state, mode.replace("switch-", "new-"));
       if (!tool) {
         assert.equal(result.tool_use_id, "request1");
         if (writing) assert.equal(result.is_error, mode === "read-only");
@@ -886,6 +934,9 @@ if (!glab && !kiro && !muse && !kimi && !grok && !vibe && !copilot) {
           type: "rate_limit_event",
           rate_limit_info: { isUsingOverage: true },
         });
+      if (tool)
+        for (const [rateLimitType, utilization] of [["five_hour", 0.21], ["seven_day", 0.58], ["seven_day_opus", 0.73]])
+          emit({ type: "rate_limit_event", rate_limit_info: { rateLimitType, utilization, resetsAt: Math.floor(Date.now() / 1000) + 3600 } });
       if (!tool)
         for (const text of ["Verified ", "reply"])
           stream({

@@ -2,15 +2,15 @@
 
 Extract the entire ZIP. Keep `oppi.exe` and `oppi-server.exe` together. You can move the folder anywhere. The two programs run the terminal and the local session server. The portable core needs no Node.js, Rust, npm or administrator install.
 
-Version 1.2.0 is unsigned. See the [Code signing policy](https://github.com/RemindZ/oppi/blob/main/docs/code-signing.md) for the SignPath Foundation review process and signature checks. Read the [Privacy policy](https://github.com/RemindZ/oppi/blob/main/docs/privacy.md) before connecting services. To uninstall the portable app, close it and delete the extracted folder. This leaves your saved sessions and settings in place.
+Version 1.3.0 is unsigned. See the [Code signing policy](https://github.com/RemindZ/oppi/blob/main/docs/code-signing.md) for the SignPath Foundation review process and signature checks. Read the [Privacy policy](https://github.com/RemindZ/oppi/blob/main/docs/privacy.md) before connecting services. To uninstall the portable app, close it and delete the extracted folder. This leaves your saved sessions and settings in place.
 
 Open `providers.html` in the extracted ZIP to search model names, compare account options and copy sign-in commands offline. The [connection guide](providers.md) explains the billing choices.
 
 ## Choose a launcher
 
-**Portable ZIP** · [Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.2.0/OPPi-1.2.0-win32-x64.zip) and follow the steps below. [Screenshots](https://github.com/RemindZ/oppi/tree/v1.2.0#a-session-in-pictures) · [SHA-256 checksums](https://github.com/RemindZ/oppi/releases/tag/v1.2.0)
+**Portable ZIP** · [Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.3.0/OPPi-1.3.0-win32-x64.zip) and follow the steps below. [Screenshots](https://github.com/RemindZ/oppi/tree/v1.3.0#a-session-in-pictures) · [SHA-256 checksums](https://github.com/RemindZ/oppi/releases/tag/v1.3.0)
 
-**npm** · With x64 Node.js 20.6 or newer, [install the 1.2.0 package](https://github.com/RemindZ/oppi/blob/main/README.md#install-with-npm) and run `oppi-rs` in your project. To use the PowerShell examples below, set `$oppi = (Get-Command oppi-rs.cmd).Source` instead of the ZIP’s `Resolve-Path` line. [Installation help](https://github.com/RemindZ/oppi/blob/main/docs/cli-reference.md#install-the-rust-app-with-npm) · [GitHub archives](https://github.com/RemindZ/oppi/blob/main/README.md#install-with-npm-from-github)
+**npm** · With x64 Node.js 20.6 or newer, [install the native package](https://github.com/RemindZ/oppi/blob/main/README.md#install-with-npm) and run `oppi` in your project. To use the PowerShell examples below, set `$oppi = (Get-Command oppi.cmd).Source` instead of the ZIP’s `Resolve-Path` line. [Installation help](https://github.com/RemindZ/oppi/blob/main/docs/cli-reference.md#install-the-rust-app-with-npm) · [GitHub archives](https://github.com/RemindZ/oppi/blob/main/README.md#install-with-npm-from-github)
 
 ## First session
 

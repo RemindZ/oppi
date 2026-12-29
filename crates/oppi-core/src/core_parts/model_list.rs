@@ -49,10 +49,11 @@ pub fn provider_models(
         return Err("Choose one credential source for model discovery.".into());
     }
     let id = kind.id();
+    let login = LoginPin::default();
     let (mut key, route) = if source.is_cloud() {
         (String::new(), cloud_route(id, source)?)
     } else if let DirectModelProviderKind::Catalog(p) = kind {
-        catalog_connection(p, source, requested)?
+        catalog_connection(p, source, requested, &login)?
     } else if source.is_environment() {
         let name = requested.unwrap_or_else(|| gemini_api_key_env());
         if !GEMINI_KEY_NAMES.contains(&name) {
@@ -63,7 +64,7 @@ pub fn provider_models(
             .ok_or_else(|| format!("Set {name} to the Gemini API key."))?;
         (key, Value::Null)
     } else {
-        (resolve(kind, source, None)?, Value::Null)
+        (resolve(kind, source, None, &login)?, Value::Null)
     };
     let env = |name: &str| route_field(&route, name);
     let workspace = cloud::api_workspace(id, source, env).map_err(|e| e.message)?;
@@ -146,7 +147,7 @@ pub fn provider_models(
                     key = if source.is_cloud() {
                         workload::access(id, &route, Some(&rejected))?
                     } else {
-                        resolve(kind, source, Some(&rejected))?
+                        resolve(kind, source, Some(&rejected), &login)?
                     };
                     request(&key).call()
                 }

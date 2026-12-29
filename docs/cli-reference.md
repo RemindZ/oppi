@@ -1,38 +1,34 @@
 # OPPi CLI reference
 
-`@oppiai/cli` provides the Pi-based `oppi` command, package management and native runtime diagnostics. For the standalone Windows build, see the [portable guide](windows-portable.md). Use a trusted project and inspect plugins before enabling them. Pi extensions run code with the permissions of your user account.
+`oppi` opens the Rust terminal and launches its bundled server. For the standalone Windows build, see the [portable guide](windows-portable.md). Use a trusted project and inspect plugins before enabling them.
 
 ## Install the Rust app with npm
 
-[`@oppiai/native`](https://www.npmjs.com/package/@oppiai/native) bundles the Rust terminal and server for **Windows x64**. Use x64 Node.js 20.6 or newer. In PowerShell, open a project you trust.
+[`@oppiai/native`](https://www.npmjs.com/package/@oppiai/native) bundles the Rust terminal and server for **Windows x64**. Use x64 Node.js 20.6 or newer. If the old Pi wrapper owns `oppi`, run `npm.cmd uninstall -g @oppiai/cli` first. This leaves your OPPi data in place.
 
 ```powershell
 npm i -g @oppiai/native
-oppi-rs --version
-oppi-native doctor --json
-oppi-native --mock "hello"
-oppi-native
+oppi --version
+oppi doctor --json
+oppi --mock "hello"
+oppi
 ```
 
-The mock uses a local scripted response. The final command opens setup. Use `/settings` to change preferences and `/help` for shortcuts.
+The mock uses a local scripted response. The final command opens the terminal, with guided setup on first launch. Use `/settings` to change preferences and `/help` for shortcuts.
 
-`oppi-native` and `oppi-rs` start the same Rust client. Installing the Rust package keeps your existing `oppi` command intact. For the separate [Pi client](https://www.npmjs.com/package/@oppiai/cli), use Node.js 22.19 or later and run `npm i -g @oppiai/cli`. It installs the matching OPPi extensions and replaces any previous global `oppi` launcher.
+`oppi-native` and `oppi-rs` remain aliases for `oppi`. Use `Get-Command oppi -All` to check for other launchers. `oppi --version --json` should identify `@oppiai/native`. If npm reports that a launcher already exists, confirm which package owns it before removing that package.
 
 If npm reports an unsupported platform, run `node -p "process.platform + ' ' + process.arch"`. This package expects `win32 x64`. To install locally from GitHub, follow the [PowerShell instructions](../README.md#install-with-npm-from-github).
 
-- **Update** with `npm i -g @oppiai/native@latest`. To install this exact release, use `npm i -g @oppiai/native@1.2.0`.
+- **Update** with `oppi update`. To install this exact release, use `npm i -g @oppiai/native@1.3.0`.
 - **Remove the global launcher** with `npm uninstall --global @oppiai/native`. This leaves your OPPi sessions and preferences in place.
-- **If a command is missing**, open a fresh PowerShell window. Run `npm prefix -g` and check that directory is on your PATH. If PowerShell blocks a script shim, try `oppi-native.cmd --version`.
+- **If a command is missing**, open a fresh PowerShell window. Run `npm prefix -g` and check that directory is on your PATH. If Windows PowerShell requires signed scripts, use `npm.cmd` for installation and `oppi.cmd` to launch. These are the standard npm command files. You can leave the execution policy in place.
 
 ### npm dependencies
 
-`@oppiai/native` 1.2.0 bundles its management commands and has no npm runtime dependencies. The [portable ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.2.0) needs no Node.js installation.
+`@oppiai/native` 1.3.0 bundles its management commands and has no npm runtime dependencies. The [portable ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.3.0) needs no Node.js installation.
 
-The older 1.0.0 npm package includes the Pi dependency tree. An audit on 22 December 2026 flagged upstream advisories including [Pi credential storage](https://github.com/advisories/GHSA-r95r-rj6r-c39x) and [extract-zip](https://github.com/advisories/GHSA-jmr9-qjv8-65gv). [Upgrade to 1.2.0](#install-the-rust-app-with-npm) to run the Rust client without those packages.
-
-The Pi client uses `@earendil-works/pi-coding-agent` with Node.js 22.19 or later. On 27 December 2026 both the workspace production audit and a clean npm install of `@oppiai/cli` and `@oppiai/pi-package` 1.2.0 reported zero known production advisories. The clean install resolved Pi 1.12.0. Results can change as dependencies and advisories change.
-
-**For Pi RPC on Windows**, update to the latest 24.x or 26.x release. [Node.js 24.20](https://nodejs.org/en/blog/release/v24.20.0) and [26.7](https://nodejs.org/en/blog/release/v26.7.0) include a fix for a crash when the client disconnects after streaming. If `UV_HANDLE_CLOSING` appears after the last reply, check `node --version` and update Node. OPPi briefly waits for older runtimes to finish pending work. The portable Rust client runs independently.
+The older 1.0.0 npm package includes the Pi dependency tree. An audit on 22 December 2026 flagged upstream advisories including [Pi credential storage](https://github.com/advisories/GHSA-r95r-rj6r-c39x) and [extract-zip](https://github.com/advisories/GHSA-jmr9-qjv8-65gv). [Upgrade to 1.3.0](#install-the-rust-app-with-npm) to run the Rust client without those packages.
 
 Keep the OPPi agent directory private. Existing `auth.json` entries can contain readable secrets. New native accounts use `oppi-accounts.dat` protected by Windows DPAPI or owner-only file permissions on Unix. See [credential storage and revocation](providers.md#remember-renew-or-disconnect) and the [privacy policy](privacy.md).
 
@@ -54,41 +50,21 @@ try {
 }
 ```
 
-Open a fresh PowerShell window and run `oppi-rs --mock "hello"` to verify the launcher.
+Open a fresh PowerShell window and run `oppi --mock "hello"` to verify the launcher.
 
-## Test the packages without changing your global installation
-
-With Node.js 22.19 or later, download the three `.tgz` files from the [release page](https://github.com/RemindZ/oppi/releases/tag/v1.2.0) into `output/npm`, or build them with `pnpm package:windows` from the repository root. This example installs all three local release packages into a separate directory. npm downloads upstream dependencies.
+## Try the release without a global install
 
 ```powershell
-$install = Join-Path $env:TEMP "oppi-1.2.0"
-npm install --prefix $install .\output\npm\oppiai-pi-package-1.2.0.tgz .\output\npm\oppiai-cli-1.2.0.tgz .\output\npm\oppiai-native-1.2.0.tgz
+$install = Join-Path $env:TEMP "oppi-1.3.0"
+npm.cmd install --prefix $install --ignore-scripts @oppiai/native@1.3.0
 $bin = Join-Path $install 'node_modules\.bin'
 & "$bin\oppi.cmd" doctor --json
-& "$bin\oppi-native.cmd" smoke --mock --json
+& "$bin\oppi.cmd" smoke --mock --json
 ```
-
-In the examples below, replace `oppi` with `& "$bin\oppi.cmd"` when using this local installation.
 
 ## Using the CLI
 
-The `@oppiai/cli` package installs the `oppi` command. It is a thin wrapper around Pi that automatically loads the OPPi Pi package and isolates OPPi state by default.
-
-```bash
-oppi --help
-oppi doctor
-oppi -p "Reply ok"
-```
-
-### How the wrapper runs Pi
-
-- launches Pi with `--no-extensions -e <@oppiai/pi-package>` so unrelated global Pi extensions do not conflict
-- loads enabled OPPi plugins as additional Pi package sources with `-e <source>`
-- stores Pi/OPPi sessions and settings under `~/.oppi/agent`
-- honors `OPPI_AGENT_DIR` and `--agent-dir <dir>`
-- checks npm at most daily before interactive launches and shows a Pi-style OPPi update banner with `oppi update` and the changelog link when a newer `@oppiai/cli` is available (`OPPI_UPDATE_CHECK=0` disables it)
-- passes normal Pi flags/messages through unchanged, including `-p`, `--model`, `--provider`, `--continue`, and `--resume`
-- supports `--with-pi-extensions` as an escape hatch for normal Pi extension discovery
+In a trusted project, run `oppi` to open the terminal. Use `oppi --help` for launcher commands or `oppi shell --help` for the Rust options. Use `oppi --mock "hello"` for a local test. An ordinary prompt without `--mock` can use your configured model account.
 
 ### Common commands
 
@@ -102,7 +78,7 @@ oppi mem setup
 oppi mem dashboard
 oppi natives status
 oppi natives benchmark --json
-oppi server --stdio --experimental
+oppi server --stdio
 oppi plugin list
 oppi plugin add ./my-pi-package --local
 oppi plugin enable my-pi-package --yes
@@ -113,9 +89,7 @@ oppi marketplace add ./catalog.json
 oppi marketplace remove local-dev
 ```
 
-When developing before the bin is linked globally, use `node packages/cli/dist/main.js ...` or `pnpm --filter @oppiai/cli start <args>`, for example `pnpm --filter @oppiai/cli start --version`.
-
-The Pi CLI accepts `oppi shell` for `oppi tui`, `oppi worker` for `oppi runtime-worker`, `oppi runtime` for `oppi runtime-loop`, and `oppi mem open` for `oppi mem dashboard`. The singular `oppi native` is an alias for the optional `oppi natives` helper commands. Use `oppi tui` or `oppi-native` to open the native terminal.
+For a local build, run `pnpm --filter @oppiai/native build` and `node packages/native/dist/main.js doctor`. The launcher accepts `oppi shell`, `oppi tui` and `oppi run` to start the terminal. Use `oppi resume` to list sessions.
 
 ## Plugins and marketplaces
 
@@ -164,6 +138,7 @@ See the [setup guide](providers.md) and [provider comparison](provider-parity.md
 | In the Rust terminal | Action |
 | --- | --- |
 | `/login`, `/login account <id> [profile]` | Choose a connection or authorize a named account |
+| `/login account <id> [profile] --no-browser` | [Open the sign-in link yourself](providers.md#sign-in-from-another-machine). Use the private prompt in the interactive terminal |
 | `/login account openrouter [profile] --no-browser` | Approve a key on a trusted device, then paste the one-time code into the private field |
 | `/login key <id> [browser] [--name <profile>]` | Enter a key privately. Press **Tab** on a key row to add a named key |
 | `/login saved <id> [profile]`, `/login api <id>` | Select a saved key or environment key |
@@ -182,8 +157,8 @@ Type a profile name in `/login` to filter saved connections. `/login claude` ope
 
 | OpenCode account | Select in either client | Start the Rust terminal |
 | --- | --- | --- |
-| [Zen / Console](https://opencode.ai/docs/console/models/) | `/login opencode` | `oppi-rs --provider opencode` |
-| [Go plan](https://opencode.ai/docs/console/go/) | `/login opencode-go` | `oppi-rs --provider opencode-go` |
+| [Zen / Console](https://opencode.ai/docs/console/models/) | `/login opencode` | `oppi --provider opencode` |
+| [Go plan](https://opencode.ai/docs/console/go/) | `/login opencode-go` | `oppi --provider opencode-go` |
 
 Both use `OPENCODE_API_KEY` with different endpoints. Go can draw from your Console balance beyond plan limits if **Use balance** is enabled. Choose a model with `/model`. For the Rust worker use `oppi runtime-worker "Explain the tests" --provider opencode-go --no-memory` with a current `oppi-server`.
 
@@ -194,8 +169,7 @@ On Windows, open `/login copilot`. Choose [Copilot CLI or a direct profile](prov
 | Interface | Start with Copilot |
 | --- | --- |
 | Portable Windows | `.\oppi.exe --provider github-copilot` |
-| Native npm | `oppi-rs --provider github-copilot` |
-| Pi | `oppi --provider github-copilot` |
+| Native npm | `oppi --provider github-copilot` |
 | Headless worker | `oppi runtime-worker "Explain the tests" --provider github-copilot --no-memory` |
 
 The Windows app checks GitHub’s account catalog and filters out disabled models and incompatible endpoints. Use `/setup` to save a Copilot default independently of ChatGPT. With both logins saved, pass `--provider github-copilot` to select Copilot explicitly. For a separate enterprise device login, use `/login account github-copilot work --enterprise studio.ghe.com`. Replace the host with your organization’s GitHub Enterprise Cloud host. Reconnect with `/login account github-copilot work --force`. Workers select that profile with `--provider github-copilot --auth account:work`.
@@ -207,16 +181,13 @@ The launch examples use the existing `github-copilot` entry in `auth.json`. Set 
 | Access | How to start | Where tools run |
 | --- | --- | --- |
 | [Gemini API](https://ai.google.dev/gemini-api/docs/oauth) | Open `/login key google browser`, `/login api gemini`, `/login account google` or `/login cloud google` with the [required credentials](providers.md#account-requirements). | Native OPPi tools, permissions and memory |
-| Google AI plan through [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) | Install Google's `agy` on PATH. Use `/login subscription google` or start with `oppi-rs --provider gemini-subscription`. Choose your personal plan in Google's login. | Google's agent requests OPPi project tools over MCP. OPPi enforces the selected permissions. |
-| [Google AI Ultra in Pi](https://ai.dev/connect) | Start `oppi`, run `/login google-ai-ultra` and choose the Ultra model in `/model`. For API billing choose `/login google`. | Pi with the OPPi extension |
+| Google AI plan through [Antigravity CLI](https://antigravity.google/docs/install/?tab=cli) | Install Google's `agy` on PATH. Use `/login subscription google` or start with `oppi --provider gemini-subscription`. Choose your personal plan in Google's login. | Google's agent requests OPPi project tools over MCP. OPPi enforces the selected permissions. |
 
 **Remember a provider.** Run `/setup` and review **Save and finish** to store the provider, credential source and model. Secrets stay out of settings. An explicit provider, endpoint or key option takes precedence on launch.
 
 **API billing.** A Gemini API key uses your [Google API account](https://ai.google.dev/gemini-api/docs/pricing). With both variables present, the Rust app prefers `GOOGLE_API_KEY`. To select explicitly, pass `--api-key-env GEMINI_API_KEY`. Never paste a key into a prompt or a command. OPPi fixes the API endpoint to Google. Use `/provider validate` for a local check and `/model` for Helium, Hydrogen, Neon, Carbon or 3.5 Flash-Lite. Receipts show estimates when usage and rates are available.
 
-**Plan billing.** [Antigravity](https://antigravity.google/docs/faq/) manages sign-in, model availability and plan usage. Run `/login subscription google status` to check the login and availability of plan quota. For manual sign-in use `/login subscription google login --no-browser`. Paste the code only in Antigravity. Pick an available model in `/model` or use `/model refresh`. A prompt like `oppi-rs --provider gemini-subscription "Explain the tests"` requires an existing login. The [subscription guide](providers.md#subscription-clients) covers quotas, permissions and privacy.
-
-**Pi subscriptions.** Pi handles its own provider catalog, login and token refresh. The Ultra pilot is limited to eligible accounts and is scheduled through January 9, 2027. Google may log and review requests under the pilot terms. See [eligibility and limits](https://ai.dev/connect).
+**Plan billing.** [Antigravity](https://antigravity.google/docs/faq/) manages sign-in, model availability and plan usage. Run `/login subscription google status` to check the login and availability of plan quota. For manual sign-in use `/login subscription google login --no-browser`. Paste the code only in Antigravity. Pick an available model in `/model` or use `/model refresh`. A prompt like `oppi --provider gemini-subscription "Explain the tests"` requires an existing login. The [subscription guide](providers.md#subscription-clients) covers quotas, permissions and privacy.
 
 ## Connect an MCP server
 
@@ -252,22 +223,21 @@ OPPi supports tools, resources, templates and prompts. It can capture notificati
 
 ## Native runtime
 
-The native shell runs `oppi-server` over standard input and output. It owns its own threads, tools, approvals and provider requests. Pi can mirror turns to this runtime when a local server is available. Use `oppi doctor` to check availability. The [JSON-RPC reference](runtime-jsonrpc.md) lists the protocol, authentication options and error codes.
+The native shell runs `oppi-server` over standard input and output. It owns its own threads, tools, approvals and provider requests. Use `oppi doctor` to check availability. The [JSON-RPC reference](runtime-jsonrpc.md) lists the protocol, authentication options and error codes.
 
-The following commands use the Pi CLI bridge with a native runtime available. With the Rust npm package alone, start with `oppi-native` or run `oppi-native smoke --mock --json`.
+The npm launcher includes the following commands. The portable ZIP runs the Rust executables directly.
 
 ```sh
-oppi tui
-oppi tui smoke --mock --json
-oppi tui dogfood --mock --json
+oppi
+oppi smoke --mock --json
 oppi resume
 oppi resume <thread-id> [shell options] [prompt]
 oppi runtime-loop smoke --json
 oppi runtime-worker smoke --json
-oppi server --stdio --experimental
+oppi server --stdio
 ```
 
-Use `--mock` for an offline shell check. Without it, `tui smoke` uses the selected model account. For local builds run `cargo build --locked -p oppi-server -p oppi-shell` or set `OPPI_SHELL_BIN` and `OPPI_SERVER_BIN` to absolute paths. The optional `@oppiai/natives` module provides diagnostics and a search benchmark through `oppi natives status` and `oppi natives benchmark --json`.
+Use `--mock` for an offline shell check. Without it, `oppi smoke` uses the selected model account. For local builds run `cargo build --locked -p oppi-server -p oppi-shell` or set `OPPI_SHELL_BIN` and `OPPI_SERVER_BIN` to absolute paths. The optional `@oppiai/natives` module provides diagnostics and a search benchmark through `oppi natives status` and `oppi natives benchmark --json`.
 
 For a direct model request outside the UI, use `oppi runtime-worker "summarize this repository" --json`. Hindsight recall follows your saved connection and memory settings. An explicit `--memory` allows recall for that run. Saving requires an enabled connection and a separate capture preference. Use `--no-memory` or `OPPI_RUNTIME_WORKER_MEMORY=off` for a memory-free worker.
 
@@ -323,7 +293,9 @@ In line mode use `/find <text>` for results, `/rename` for a suggestion, `/prese
 
 Search, copy, recap and export use saved prompts and replies. They exclude raw tool records, internal instructions and reasoning streams. Messages can still contain secrets or excerpts of tool output. Review exports, clipboard text and status reports before sharing.
 
-## OPPi Pi package features
+## Legacy Pi package features
+
+The following features describe the retired wrapper through 1.2.0. They are listed for users of older installations. Current commands appear under [native workspace commands](#native-workspace-commands).
 
 The following features belong to the Pi interface.
 
@@ -365,7 +337,13 @@ $client = (Get-Command claude.exe -CommandType Application -ErrorAction Stop).So
 Get-AuthenticodeSignature -LiteralPath $client | Format-List Path, Status, SignerCertificate
 ```
 
-Look for `Valid` and an Anthropic signing certificate. If you see `HashMismatch` or an unexpected signer, stop before using the client. [Check Anthropic’s signed manifest or reinstall from the official source](https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing). OPPi searches PATH outside the project. It does not check the client’s signature for you.
+**For older versions through 1.2.0**, check for `Valid` and an Anthropic signing certificate manually. If you see `HashMismatch` or an unexpected signer, [check Anthropic’s signed manifest or reinstall from the official source](https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing) before signing in.
+
+**In OPPi 1.3.0**, `/login claude check` inspects the selected file without starting it. OPPi checks the Windows signature and the publisher `Anthropic, PBC` before launch using local trust information with no online revocation lookup. It accepts a [verified Any Buddy pet change](providers.md#claude) automatically. Other digest mismatches require interactive confirmation for that exact path and SHA-256. Use `/login claude forget` to revoke approval. An unexpected publisher stops the connection. OPPi does not try the next executable or an API key.
+
+To select another verified copy for the current PowerShell session, set `$env:OPPI_CLAUDE_CODE_CLI` to the absolute path of `claude.exe` outside the project before starting OPPi. On Linux and macOS the filename is `claude`. Leave the variable unset to search PATH. The separate `OPPI_ANTHROPIC_CLI` setting selects the Console helper `ant`.
+
+For a fixed release, you can also set `OPPI_CLAUDE_CODE_SHA256` to the 64 hexadecimal digits from the **independently verified release manifest**. A pin must match on every platform and must be updated after a client upgrade. Windows accepts an unsigned file only with an exact pin. A pin never overrides a failed signature or unexpected publisher. Never use a hash taken from a suspect file as proof of authenticity.
 
 **Use the Claude API.** Open `/login claude` for a private API key, [Claude Console profile, workload identity or cloud deployment](providers.md#claude). Claude Console requests go through [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create), including streaming, tool calls and cache-aware token counts. Use `/login account anthropic work --browser` with a trusted `OPPI_ANTHROPIC_CLI` for a new developer profile. Choose an unused name. On another device use `/login account anthropic work --no-browser` and paste the code only into the masked prompt. Omit both flags to select an existing profile.
 
@@ -377,17 +355,19 @@ Look for `Valid` and an Anthropic signing certificate. If you see `HashMismatch`
 
 **Switch Claude.ai plans.** Choose **Add Claude.ai profile** in `/login claude`, or use `/login subscription claude --name work`. Use `/login subscription claude login --sso --name work` for organization SSO and `/login subscription claude status --name work` to check the login. After `/model refresh`, `/effort` lists the levels offered for the selected model by Claude Code. For a worker, specify `--provider anthropic --auth bridge:work`. The similarly named `account:work` uses Claude Console API billing. `/logout subscription claude --name work` disconnects the active plan for this session. Claude Code retains its login.
 
+**Sign out of Claude Code.** Run `/logout subscription claude --name work --sign-out` to review the active profile. Omit `--name work` for the default login. Confirm by appending `--yes` only if you intend to sign out other sessions using that login too. OPPi disconnects, checks for Claude.ai billing, asks the client to sign out and checks the result.
+
 [![A local Claude.ai fixture requesting the OPPi read tool and using the file contents](images/oppi-subscription.png)](images/oppi-subscription.png)
 
 *Windows terminal with a simulated account and model. OPPi reads the sample file locally.*
 
 **Other subscription clients.** Use `/login subscription google`, `meta`, `kimi`, `kimi-cn`, `grok`, `copilot-cli`, `kiro` or `vibe` with the corresponding [official client](providers.md#subscription-clients). `/login subscription copilot` is the separate direct GitHub connection. Choose one connection explicitly and check `/usage` for its billing source.
 
-For GitLab Duo, connect the GitLab.com account in `glab` with `/login subscription gitlab`. Both `/login account gitlab-duo` and `/login subscription gitlab-duo` keep the separate registered browser flow. Use `oppi-rs --provider glab "Check the tests"` for a worker. See [subscription setup](providers.md#subscription-clients) for sign-in and billing.
+For GitLab Duo, connect the GitLab.com account in `glab` with `/login subscription gitlab`. Both `/login account gitlab-duo` and `/login subscription gitlab-duo` keep the separate registered browser flow. Use `oppi --provider glab "Check the tests"` for a worker. See [subscription setup](providers.md#subscription-clients) for sign-in and billing.
 
-For Kiro automation, set `KIRO_API_KEY` privately, then run `oppi-rs --provider kiro --auth token "Check the tests"`. Interactive sessions require `/login subscription kiro`.
+For Kiro automation, set `KIRO_API_KEY` privately, then run `oppi --provider kiro --auth token "Check the tests"`. Interactive sessions require `/login subscription kiro`.
 
-**Pi client.** `/login anthropic` uses your installed Pi runtime’s choices. Review [Anthropic’s credential rules](https://code.claude.com/docs/en/legal-and-compliance). OPPi does not scrape the Claude web dashboard.
+**Older Pi installations.** `/login anthropic` uses the installed Pi runtime’s choices. Review [Anthropic’s credential rules](https://code.claude.com/docs/en/legal-and-compliance). OPPi does not scrape the Claude web dashboard.
 
 ### Optional Meridian bridge
 
@@ -439,7 +419,7 @@ Open `/fast` to compare speeds for the selected model. `/fast status` shows the 
 
 OPPi currently supports Fast through ChatGPT sign-in (`openai-codex`). The account’s model catalog determines availability in the native shell. Pi and the headless worker support Astra 6.3 and Sol 6.2. OPPi shows an unverified rate for an eligible model missing from the table. These rates do not apply to API keys or other providers. The bundled comparison was checked on 13 December 2026. See [OpenAI’s current speed multipliers](https://learn.chatgpt.com/docs/pricing#speed-multipliers) if prices change.
 
-## Pi editor and shared settings
+## Shared settings and legacy Pi editor
 
 Newline entry uses Pi's normal editor behavior: press `Shift+Enter`. If your terminal does not forward Shift+Enter, type a trailing `\` before Enter to insert a newline.
 
@@ -481,9 +461,9 @@ Check the setup with:
 /oppi-terminal-setup status
 ```
 
-## Pi extension settings
+## Legacy Pi extension settings
 
-When launched through `oppi`, OPPi-specific settings live under the `oppi` key in `~/.oppi/agent/settings.json` by default. Direct package launches through raw `pi --no-extensions -e ./packages/pi-package` still use Pi's configured agent directory.
+In the retired Pi launcher through 1.2.0, OPPi-specific settings live under the `oppi` key in `~/.oppi/agent/settings.json` by default. Direct package launches through raw `pi --no-extensions -e ./packages/pi-package` still use Pi's configured agent directory.
 
 Open `/settings:oppi` to choose a settings tab.
 

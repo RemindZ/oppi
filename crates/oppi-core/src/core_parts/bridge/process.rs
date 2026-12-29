@@ -23,12 +23,30 @@ pub(super) struct Run<'a> {
     pub client: Client,
     pub source: AuthSource,
     pub root: PathBuf,
-    bin: PathBuf,
-    search: std::ffi::OsString,
+    executable: Executable,
     scope: Option<&'a Weak<str>>,
 }
 
-fn program(
+pub struct Executable {
+    bin: PathBuf,
+    search: std::ffi::OsString,
+    _verified: Option<fs::File>,
+}
+
+impl Executable {
+    pub fn path(&self) -> &Path {
+        &self.bin
+    }
+}
+
+pub(super) fn setting(key: &str) -> Option<std::ffi::OsString> {
+    #[cfg(test)]
+    return cloud::setting(key).map(Into::into);
+    #[cfg(not(test))]
+    env::var_os(key)
+}
+
+pub(super) fn program(
     client: Client,
     project: Option<&Path>,
 ) -> Result<(PathBuf, std::ffi::OsString), String> {
@@ -43,23 +61,48 @@ fn program(
         !p.starts_with(&current) && !project.as_ref().is_some_and(|dir| p.starts_with(dir))
     };
     let name = format!("{}{}", client.binary(), env::consts::EXE_SUFFIX);
-    #[cfg(test)]
-    let path = cloud::setting("PATH").map(std::ffi::OsString::from);
-    #[cfg(not(test))]
-    let path = env::var_os("PATH");
+    let path = setting("PATH");
     let dirs = env::split_paths(&path.unwrap_or_default())
         .filter(|p| p.is_absolute())
         .filter_map(|p| p.canonicalize().ok())
         .filter(|p| trusted(p))
         .filter(|p| client != Client::Copilot || !p.ends_with("copilot-shim"))
         .collect::<Vec<_>>();
-    let bin = dirs
-        .iter()
-        .map(|dir| dir.join(&name))
-        .filter(|p| p.is_file())
-        .filter_map(|p| p.canonicalize().ok())
-        .find(|p| trusted(p))
-        .ok_or_else(|| client.install().to_owned())?;
+    let bin = if client == Client::Claude
+        && let Some(path) = setting("OPPI_CLAUDE_CODE_CLI")
+    {
+        let invalid =
+            format!("Set OPPI_CLAUDE_CODE_CLI to an absolute path to {name} outside the project.");
+        let path = PathBuf::from(path);
+        if !path.is_absolute()
+            || !path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case(&name))
+        {
+            return Err(invalid);
+        }
+        path.canonicalize()
+            .ok()
+            .filter(|p| p.is_file() && trusted(p))
+            .ok_or(invalid)?
+    } else {
+        dirs.iter()
+            .map(|dir| dir.join(&name))
+            .filter(|p| p.is_file())
+            .filter_map(|p| p.canonicalize().ok())
+            .find(|p| trusted(p))
+            .ok_or_else(|| client.install().to_owned())?
+    };
+    if cfg!(windows)
+        && client == Client::Claude
+        && !bin
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        return Err("OPPI_CLAUDE_CODE_CLI must point to a native claude.exe.".into());
+    }
     // Copilot tries "gh auth token" when its own login expires. Keep that separate login out.
     let search = env::join_paths(dirs.into_iter().filter(|dir| {
         client != Client::Copilot
@@ -259,6 +302,26 @@ impl Client {
     pub fn installed(self) -> bool {
         program(self, None).is_ok()
     }
+
+    pub fn setup_advice(self, source: &AuthSource) -> String {
+        program(self, None)
+            .err()
+            .unwrap_or_else(|| self.sign_in_hint(source))
+    }
+
+    pub fn executable(self, project: Option<&Path>) -> Result<Executable, String> {
+        let (bin, search) = program(self, project)?;
+        let _verified = if self == Self::Claude {
+            claude_binary::verify(&bin)?
+        } else {
+            None
+        };
+        Ok(Executable {
+            bin,
+            search,
+            _verified,
+        })
+    }
 }
 
 impl Drop for Run<'_> {
@@ -295,7 +358,7 @@ impl<'a> Run<'a> {
         let project = scope
             .map(|w| w.upgrade().ok_or("OPPi stopped waiting for the client."))
             .transpose()?;
-        let (bin, search) = program(client, project.as_deref().map(Path::new))?;
+        let executable = client.executable(project.as_deref().map(Path::new))?;
         let temp = env::temp_dir();
         outside_project(&temp, project.as_deref())?;
         let root = temp.join(format!("oppi-bridge-{}", nonce()?));
@@ -313,8 +376,7 @@ impl<'a> Run<'a> {
             client,
             source: source.clone(),
             root,
-            bin,
-            search,
+            executable,
             scope,
         };
         // Copilot walks ancestors for skills. glab looks for repository-specific settings.
@@ -341,10 +403,10 @@ impl<'a> Run<'a> {
 
     pub fn command(&self) -> Result<Command, String> {
         let project = self.scope.and_then(Weak::upgrade);
-        let mut cmd = Command::new(&self.bin);
+        let mut cmd = Command::new(self.executable.path());
         cmd.current_dir(&self.root)
             .env_clear()
-            .env("PATH", &self.search);
+            .env("PATH", &self.executable.search);
         // Keep OS credential services and browser login functional. Never forward provider
         // tokens, network destinations, key helpers, active projects or runtime injection flags.
         for key in [

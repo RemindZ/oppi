@@ -3763,7 +3763,12 @@ pub(super) fn format_reset_epoch(epoch_seconds: u64) -> String {
     if epoch_seconds <= now {
         return "now".to_string();
     }
-    format_duration_ms((epoch_seconds - now).saturating_mul(1000))
+    let seconds = epoch_seconds - now;
+    if seconds >= 86_400 {
+        format!("{}d {}h", seconds / 86_400, seconds / 3_600 % 24)
+    } else {
+        format_goal_duration(seconds as i64)
+    }
 }
 
 fn trim_compact_suffix(value: String) -> String {
@@ -4730,7 +4735,7 @@ pub(super) fn width_safe_line(line: &str, width: usize) -> String {
 }
 
 pub(super) fn login_usage() -> &'static str {
-    "/login subscription <provider> [status|login] uses an installed client. Use /logout subscription <provider> to disconnect.\n/login subscription claude --name work keeps a separate Claude.ai plan.\n/login account <provider> [name] [--force] [--device]\n/login account openrouter [name] --no-browser for a private code on another device.\n/login account kilo [name] --usage allows /usage to read the Kilo balance.\n/login key <provider> [--name <profile>] opens private entry. Add browser to open a supported provider console. Never type a key into chat.\n/login saved <provider> [name] selects a saved key. /login api <provider> selects a terminal variable.\n/login token <provider> uses a terminal access token for Claude Console, Claude on Google Cloud, Copilot, xAI or Qwen Portal.\n/login local <provider> uses a loopback server without a key. /login cloud <provider> [name] uses workload credentials. AWS and Google support named profiles.\n/login manage to review saved connections. /model to choose a model."
+    "/login subscription <provider> [status|login] uses an installed client. Use /logout subscription <provider> to disconnect.\n/login subscription claude --name work keeps a separate Claude.ai plan.\n/login account <provider> [name] [--force] [--device | --no-browser]\n/login account <provider> --no-browser lets you open the link yourself. Paste the final local redirect into the private field.\n/login account openrouter [name] --no-browser for a private code on another device.\n/login account kilo [name] --usage allows /usage to read the Kilo balance.\n/login key <provider> [--name <profile>] opens private entry. Add browser to open a supported provider console. Never type a key into chat.\n/login saved <provider> [name] selects a saved key. /login api <provider> selects a terminal variable.\n/login token <provider> uses a terminal access token for Claude Console, Claude on Google Cloud, Copilot, xAI or Qwen Portal.\n/login local <provider> uses a loopback server without a key. /login cloud <provider> [name] uses workload credentials. AWS and Google support named profiles.\n/login manage to review saved connections. /model to choose a model."
 }
 
 pub(super) fn normalize_login_choice(input: &str) -> String {

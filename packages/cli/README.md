@@ -1,26 +1,8 @@
-# @oppiai/cli
+# OPPi management commands
 
-The `oppi` command starts Pi with the OPPi extensions, settings and plugins. Use Node.js 22.19 or later. Install it with `npm install --global @oppiai/cli` and run `oppi`.
+This private workspace supplies the management helpers bundled with [Rust OPPi](../native/README.md). It no longer installs its own command or ships as a separate npm package. Install `@oppiai/native` to run `oppi`. To migrate from the old Pi wrapper, see the [installation guide](../../docs/cli-reference.md#install-the-rust-app-with-npm).
 
-For Pi RPC on Windows, update to the latest 24.x or 26.x release. [Node.js 24.20](https://nodejs.org/en/blog/release/v24.20.0) and [26.7](https://nodejs.org/en/blog/release/v26.7.0) include a fix for a crash when the client disconnects after streaming.
-
-Use Pi’s `/login` and `/model` for its built-in providers. `/login anthropic` shows the installed Pi runtime’s account and API-key options. OpenCode uses separate `opencode` (Zen) and `opencode-go` (Go plan) provider IDs. See the [Pi and Rust provider table](https://github.com/RemindZ/oppi/blob/main/docs/provider-parity.md).
-
-With a matching Rust server, `oppi runtime-worker "Explain the tests" --provider openai --auth account:work` uses the named profile from the Rust app. This sends a prompt. See [worker authentication](https://github.com/RemindZ/oppi/blob/main/docs/providers.md#workers).
-
-## Rust terminal on Windows x64
-
-With x64 Node.js 20.6 or newer, install [@oppiai/native](https://www.npmjs.com/package/@oppiai/native) separately. It includes the Rust terminal and local server.
-
-```powershell
-npm install --global @oppiai/native
-oppi-native --mock "hello"
-oppi-native
-```
-
-`oppi-rs` is an alias for `oppi-native`. Both clients can stay installed.
-
-[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.2.0/OPPi-1.2.0-win32-x64.zip) for the native interface. The [CLI reference](https://github.com/RemindZ/oppi/blob/v1.2.0/docs/cli-reference.md) explains how to try the matching npm archives in a separate directory.
+The direct Node.js entry point is retained for development and compatibility tests. Commands run through the installed `oppi` launcher open the Rust interface.
 
 ## Run locally
 
@@ -52,20 +34,19 @@ node packages/cli/dist/main.js -p "Reply ok"
 pnpm --filter @oppiai/cli start doctor
 ```
 
-## Behavior
+## Legacy source entry point
 
 - resolves the Pi CLI from `@earendil-works/pi-coding-agent` or `OPPI_PI_CLI`
 - resolves the OPPi Pi package from `@oppiai/pi-package`, the monorepo layout, or `OPPI_PI_PACKAGE`
 - launches Pi as `pi --no-extensions -e <oppi-pi-package> ...` by default
 - uses `~/.oppi/agent` for Pi/OPPi settings and sessions by default
 - honors `OPPI_AGENT_DIR` and `--agent-dir <dir>`
-- runs `oppi doctor` probes against `OPPI_AGENT_DIR` or the current repo's `.oppi/agent` by default, so sandboxed repo sessions do not fail on a read-only user-profile agent dir
-- checks npm at most daily before interactive launches and shows a Pi-style OPPi update banner with `oppi update` and the changelog link when a newer `@oppiai/cli` is available (`OPPI_UPDATE_CHECK=0` disables it)
+- runs `node packages/cli/dist/main.js doctor` probes against `OPPI_AGENT_DIR` or the current repo's `.oppi/agent` by default, so sandboxed repo sessions do not fail on a read-only user-profile agent dir
+- checks npm at most daily before interactive launches and shows a Pi-style OPPi update banner with `oppi update` and the changelog link when a newer `@oppiai/native` is available (`OPPI_UPDATE_CHECK=0` disables it)
 - passes ordinary Pi flags and messages through unchanged
-- provides `oppi doctor [--json]`
 - provides `oppi update [--check] [--json]`
 - provides safe Hoppi bridge commands: `oppi mem status|install|setup|dashboard [--json]`
-- installs optional Hoppi backend explicitly with `oppi mem install`; OPPi never installs `@oppiai/hoppi-memory` silently
+- offers managed Hindsight setup with `oppi mem install`
 - provides native-session resume helpers when the Rust shell is available: `oppi resume <thread-id>` resumes directly, while bare `oppi resume` lists project sessions
 - manages plugins with `oppi plugin list|add|install|enable|disable|remove|materialize|doctor`
 - manages marketplace catalogs with `oppi marketplace list|add|remove`

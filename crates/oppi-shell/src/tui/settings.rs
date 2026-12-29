@@ -153,6 +153,9 @@ pub(super) fn run_panel_command(
     }
     let before = session.connection_revision;
     session.handle_command(command, provider, false)?;
+    if session.claude_review.is_some() {
+        return Ok(());
+    }
     if command.starts_with("/login ")
         && (session.signing_in() || before != session.connection_revision)
         && let Some(index) = state

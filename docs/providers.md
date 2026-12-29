@@ -1,6 +1,6 @@
 # Connect a model in Rust OPPi
 
-This guide covers OPPi 1.2.0. Open `providers.html` in the Windows ZIP to search the catalog offline. The portable app needs only `oppi.exe` and `oppi-server.exe` together. The separate `oppi` Pi launcher uses Pi’s login system.
+This guide covers OPPi 1.3.0. Open `providers.html` in the Windows ZIP to search the catalog offline. The portable app needs only `oppi.exe` and `oppi-server.exe` together. The npm package installs `oppi`, `oppi-rs` and `oppi-native` for the same Rust client.
 
 [Compare Pi, Oh My Pi and Rust OPPi](provider-parity.md) · [Subscription clients](#subscription-clients) · [Claude](#claude) · [Account requirements](#account-requirements) · [Workers](#workers) · [Privacy](privacy.md)
 
@@ -36,6 +36,16 @@ This guide covers OPPi 1.2.0. Open `providers.html` in the Windows ZIP to search
 | OpenRouter | `/login account openrouter` | OpenRouter credits |
 | OpenCode Zen or Go | `/login key opencode` or `/login key opencode-go` | Zen balance or Go plan |
 | Running local model | `/login local ollama` | Your server and any upstream it uses |
+
+## Sign in from another machine
+
+For browser accounts, open **/login → Add another profile** and select the provider’s **manual** row. You can also run `/login account openai work --no-browser`. Add `--force` when you want fresh consent for a saved profile.
+
+1. In the interactive terminal, press **Ctrl+Y** to copy the sign-in link or **Tab** to show it. Open it in your own trusted browser. Keep both the link and the response private.
+2. Check the account, workspace and billing choice. If the browser can reach OPPi, the sign-in finishes automatically. Otherwise, copy the **entire** final `http://127.0.0.1:…` address, even if the browser reports a connection error.
+3. Paste it into OPPi’s masked **Full redirect URL** field within five minutes and press **Enter**. Esc cancels. OPPi checks the address and sign-in state. Never paste the response into chat.
+
+OpenRouter and Claude Console return a **code** instead. Use `--device` separately for providers that offer device authorization. Sign in interactively once, then use `--auth account:work` in a worker. For a Claude.ai plan use `/login subscription claude` in the official client.
 
 ## Model lists
 
@@ -82,6 +92,14 @@ For **Google** sign-in from another device, use `/login subscription google logi
 
 For a **Claude.ai plan**, choose `/login subscription claude`. OPPi checks `claude auth status` for a Claude.ai login. Select **Sign in or switch** if necessary. After sign-in, choose a model with `/model`. No `ant` installation or Anthropic API key is needed for this route.
 
+**Check the Claude file on Windows.** Open **/login claude → Check Claude file** or run `/login claude check`. This local check does not run Claude or sign you in. OPPi checks the file again before each launch, including workers and explicit handoff. To leave your normal shell command unchanged, set `OPPI_CLAUDE_CODE_CLI` to the absolute path of a verified `claude.exe` outside your project.
+
+- **[Any Buddy](https://github.com/cpaczek/any-buddy/blob/main/HOW_IT_WORKS.md)** can change the pet setting inside Claude Code. When OPPi can verify that the saved pet setting is the only change from a signed Anthropic backup or cached release, it accepts that file automatically. Windows still reports `HashMismatch`. If the matching original or pet settings are missing, review the file manually.
+- **Other signature mismatches** open a warning with the file path and SHA-256. Cancel is selected first. A modified client can access your account and project. Choose **Trust this Claude file** only if you know what changed. If unsure, cancel and [check the official release](https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing).
+- **Approval** covers one path and digest in your private OPPi account store, across Claude profiles. Replacing or moving the file requires a new check. Use `/login claude forget` to remove the approval without signing out. Headless workers can use an existing approval and cannot grant one. An unexpected publisher or a failed explicit pin stops the connection.
+
+On any platform, set `OPPI_CLAUDE_CODE_SHA256` only if you want to pin an exact release. Use the SHA-256 from the independently verified manifest. The pin must match after every upgrade. Windows accepts unsigned clients only with an exact pin.
+
 **Keep work and personal plans separate.** In `/login claude`, choose **Add Claude.ai profile** and enter a public name like `work`. You can also use `/login subscription claude --name work`. Complete the first sign-in with Claude Code, then pick the profile in `/login` whenever you need it. Check `@work` in the status bar or `/usage`. Use `/setup` to save a startup choice. The default login stays separate.
 
 In this local example, `@work` is active. OPPi approves the file read under the read-only policy and counts both requests in one Claude.ai plan receipt. The account, file and model response are simulated.
@@ -94,12 +112,19 @@ In this local example, `@work` is active. OPPi approves the file read under the 
 | Sign in again or change the Claude.ai account in that profile | `/login subscription claude login --name work` |
 | Use [organization SSO](https://code.claude.com/docs/en/cli-reference) with a separate work profile | `/login subscription claude login --sso --name work` |
 | Disconnect the active work profile for this session | `/logout subscription claude --name work` |
+| Review signing the active work profile out of Claude Code | `/logout subscription claude --name work --sign-out` |
 
 Use `/model refresh` to read the installed client’s current models and [reasoning levels](https://code.claude.com/docs/en/model-config#adjust-effort-level). Pick a model, then open `/effort`. For example, on supported models, `/effort xhigh` requests a level below `max`. A saved model name or effort does not guarantee plan access.
 
-OPPi uses [Claude Code's separate configuration directories](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts). For `work` it sets `CLAUDE_CONFIG_DIR` to `~/.oppi/claude-plan-work` only for that client process. Claude Code stores and renews its own login. The picker lists directories, including any unfinished sign-ins. OPPi checks the selected login before use. To revoke access, sign out in Claude Code with the same configuration directory or use your provider's account settings. Labels allow 1–24 lowercase ASCII letters, digits, hyphens or underscores. Avoid a leading hyphen and the reserved name `default`. Other subscription clients use their own account selectors.
+OPPi uses [Claude Code's separate configuration directories](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts). For `work` it sets `CLAUDE_CONFIG_DIR` to `~/.oppi/claude-plan-work` only for that client process. Claude Code stores and renews its own login. The picker lists directories, including any unfinished sign-ins. OPPi checks the selected login before use. Labels allow 1–24 lowercase ASCII letters, digits, hyphens or underscores. Avoid a leading hyphen and the reserved name `default`. Other subscription clients use their own account selectors.
+
+**Disconnect or sign out.** Ordinary `/logout` leaves the client signed in. Open `/login claude`, choose **Sign out @work** and review the effect. **Cancel** is selected first. Confirm only if other sessions that share this login should also sign out.
+
+From the command line, add `--sign-out` to the Claude subscription logout command to review the selected profile. Omit `--name` only for the default login. Confirm by appending `--yes` to disconnect and ask [Claude Code to sign out](https://code.claude.com/docs/en/cli-reference). OPPi checks the result and leaves other profiles alone. If confirmation fails, check the same profile with `/login subscription claude status --name work` before connecting again.
 
 The Rust bridge adapts [Pi Claude Code's tool inventory and replay design](https://github.com/earendil-works/pi-claude-code/blob/53f46bb5f05ac97c01f077b5bc7b6bb765ce415f/ARCHITECTURE.md). It starts an unmodified [Claude Code](https://code.claude.com/docs/en/headless) process per model step. Claude Code sees the tool descriptions through an MCP server that cannot execute calls. OPPi validates each complete request, applies permissions, executes approved tools and returns results through the CLI's message stream. Claude Code keeps its credentials. The bridge has no HTTP relay. If Claude Code reports extra usage, OPPi stops the turn. The provider may already have charged for that step.
+
+Open `/usage` to ask the selected Claude Code profile for its [plan limits and usage credits](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport). This sends a control request without a model prompt. The footer shows separate five-hour and weekly balances when Claude Code reports them. The full view also shows reset times, model-specific limits and the usage-credit setting. USD credit amounts come from the provider. The session’s estimated API cost is never treated as a subscription charge. If the client returns no meters, check `/usage` in Claude Code.
 
 For a **Claude API** account, open `/login claude` and choose a credential below. OPPi sends [Messages](https://platform.claude.com/docs/en/api/messages/create) directly. Both routes use OPPi's permission checks, project memory, tool results and usage receipts.
 
@@ -151,6 +176,10 @@ Open `/login copilot` for personal and enterprise options. Use `/model` to choos
 
 ## Remember, renew or disconnect
 
+**When a login changes during a turn**, start a new turn with the intended profile. OPPi checks the original login again before retrying a rejected request or sending a tool result. Routine token refresh keeps the same saved login. Signing in again under the same name creates a new login. For Claude Code and Grok, OPPi can detect only changes that the installed client reports.
+
+New paused turns include an opaque, per-turn check when OPPi has a login to verify. Its key stays in the private account store. After a restart, keep that store available to resume the turn. Older saved turns lack this check.
+
 | Action | Command |
 | --- | --- |
 | Add a profile | `/login account openai personal` |
@@ -182,7 +211,7 @@ Use `/login account <id> [profile]`. For providers with both methods, add `--dev
 | ID | Requirement |
 | --- | --- |
 | `openai` | [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) automatically registers OPPi when you first connect. You don’t need a client ID or secret. Grant permission to use your plan for inference. Signing in for identity alone leaves prompts disabled. Check [usage](https://chatgpt.com/settings/usage). |
-| `openai-codex` | Use `/login subscription codex` for an existing login. New legacy browser and device authorizations require `OPPI_CODEX_CLIENT_ID`. For a new ChatGPT connection, start with `openai` above. |
+| `openai-codex` | Use `/login subscription codex` for an existing login. New legacy browser and device authorizations require `OPPI_CODEX_CLIENT_ID`. For browser login, register `http://localhost:1455/auth/callback` and `http://localhost:1457/auth/callback`. OPPi tries 1457 only when 1455 is busy. For a new ChatGPT connection, start with `openai` above. |
 | `github-copilot` | [GitHub device login or fine-grained token](https://docs.github.com/en/copilot/how-tos/copilot-sdk/auth/authenticate). [Personal and enterprise profiles](#github-copilot) need `OPPI_GITHUB_CLIENT_ID` with device flow enabled for direct login. Grant **Copilot Requests** for a fine-grained token. `/login token github-copilot` uses `COPILOT_GITHUB_TOKEN`. [GitHub App installation tokens](https://docs.github.com/en/copilot/how-tos/copilot-sdk/auth/server-to-server-tokens) can bill an organization. |
 | `openrouter` | [Browser or one-time code](https://openrouter.ai/docs/guides/overview/auth/oauth). If your browser runs elsewhere, choose **OpenRouter by code** or run `/login account openrouter travel --no-browser`. Copy the link with Ctrl+Y or show it with Tab. Review the workspace, spend limit and expiry in OpenRouter. Paste the code into OPPi’s masked field within ten minutes. To renew an existing profile, add `--force`. Revoke old keys in OpenRouter. |
 | `radius` | Browser or device grant through Radius. OPPi supplies its own product name. |
@@ -203,6 +232,15 @@ For managed Qwen Portal credentials select `/login token qwen-portal` and provid
 ### Keys, clouds and local servers
 
 The [complete table](provider-parity.md) lists environment names and account limits. `/login key` asks for any required destination before the secret. When connecting by environment, supply the destination alongside the key.
+
+For **StepFun**, choose the region that issued the key and the billing method you intend to use. The [Step Plan](https://platform.stepfun.ai/docs/en/step-plan/overview) endpoint spends plan credits. A normal API request uses pay-as-you-go billing even if you have a subscription.
+
+| Key issuer | Pay as you go | Step Plan |
+| --- | --- | --- |
+| [Global](https://platform.stepfun.ai/interface-key) | `/login key stepfun` | `/login key stepfun-plan` |
+| [China](https://platform.stepfun.com/interface-key) | `/login key stepfun-cn` | `/login key stepfun-plan-cn` |
+
+Each connection has its own saved keys and environment variable. If sign-in fails, OPPi stops on that connection. Use `/model refresh` to see models available to that key. Plan receipts report tokens without estimating a cash charge.
 
 A named cloud connection saves a reference and billing settings. It rereads the file or SDK profile on use, so credentials can rotate. Keep the referenced files private and outside the project. Changing the identity inside a file or AWS profile also changes which identity OPPi uses. Removing a link leaves the original files alone. To change the reference, use a new name or unlink the old one first.
 
@@ -239,7 +277,7 @@ After setup, the Rust app and headless workers can reuse the saved connection an
 .\oppi.exe --provider ollama --auth local --model my-local-model "Explain main"
 ```
 
-The optional Pi launcher accepts the same selectors with `oppi runtime-worker "Explain the tests" --provider anthropic --auth account:work --no-memory`. Keep the launcher and server versions together. Choose `env`, `saved-key[:name]`, `account[:name]`, `token`, `bridge`, `cloud[:name]` or `local` with `--provider`. For environment configuration use `OPPI_RUNTIME_WORKER_PROVIDER` and `OPPI_RUNTIME_WORKER_AUTH`. Use `--provider openai --auth env` for the OpenAI Responses API. The older bare `--provider openai` preserves the OpenAI-compatible Chat Completions alias. Custom endpoints use `openai-compatible` and your own environment variable. Saved credentials cannot be sent to a custom endpoint.
+The npm launcher accepts the same selectors with `oppi runtime-worker "Explain the tests" --provider anthropic --auth account:work --no-memory`. Keep the launcher and server versions together. Choose `env`, `saved-key[:name]`, `account[:name]`, `token`, `bridge`, `cloud[:name]` or `local` with `--provider`. For environment configuration use `OPPI_RUNTIME_WORKER_PROVIDER` and `OPPI_RUNTIME_WORKER_AUTH`. Use `--provider openai --auth env` for the OpenAI Responses API. The older bare `--provider openai` preserves the OpenAI-compatible Chat Completions alias. Custom endpoints use `openai-compatible` and your own environment variable. Saved credentials cannot be sent to a custom endpoint.
 
 ## Usage and limits
 

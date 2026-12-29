@@ -547,7 +547,7 @@ test("update check notices newer npm versions and throttles daily", async () => 
   const throttled = await checkForUpdateNotice({ env, cwd: root, currentVersion: "0.2.5", now, timeoutMs: 1 });
   assert.equal(throttled, undefined);
   const native = await checkForUpdateNotice({ env: { ...env, OPPI_NATIVE_LAUNCHER: "1" }, cwd: root, currentVersion: "0.2.5", now });
-  assert.match(native ?? "", /Run oppi-native update/);
+  assert.equal(native, undefined, "the native launch shares the same daily check");
 
 
   const disabled = await checkForUpdateNotice({ env: { ...env, OPPI_UPDATE_CHECK: "0" }, cwd: root, currentVersion: "0.2.5", now: new Date("2026-01-02T00:00:01.000Z"), timeoutMs: 1 });
@@ -1260,6 +1260,7 @@ test("runtime-worker keeps named providers on their own credentials and preserve
     OPPI_RUNTIME_WORKER_BASE_URL:"https://unused.invalid", OPPI_RUNTIME_WORKER_API_KEY_ENV:"OPENAI_API_KEY",
     OPPI_OPENAI_API_KEY:"unused-key", OPENCODE_API_KEY:"", GOOGLE_API_KEY:"", GEMINI_API_KEY:"fixture-google",
     ANTHROPIC_API_KEY:"sk-ant-oat-fixture", OPENROUTER_API_KEY:"fixture-router",
+    STEPFUN_API_KEY:"fixture-global", STEPFUN_PLAN_API_KEY:"", STEPFUN_PLAN_CN_API_KEY:"fixture-china",
   };
   const run = (id: string, ...args: string[]) => {
     const result = spawnSync(process.execPath, [resolve("dist", "main.js"), "runtime-worker", "run",
@@ -1277,6 +1278,9 @@ test("runtime-worker keeps named providers on their own credentials and preserve
   assert.equal(run("claude").assistantText, "anthropic claude-haiku-5-5");
   assert.equal(run("gemini").assistantText, "google gemini-helium");
   assert.equal(run("openrouter").assistantText, "openrouter openai/gpt-6-luna");
+  assert.equal(run("stepfun-plan").ok, false);
+  assert.equal(run("stepfun-plan-cn", "--api-key-env", "STEPFUN_API_KEY").ok, false);
+  assert.equal(run("stepfun-plan-cn").assistantText, "stepfun-plan-cn step-5");
   assert.equal(run("opencode","--base-url","https://unused.invalid").ok, false);
   assert.equal(run("opencode-go","--api-key-env","OPENAI_API_KEY").ok, false);
   assert.equal(run("opencode","--fast").ok, false);

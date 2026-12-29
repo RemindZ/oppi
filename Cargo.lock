@@ -1469,7 +1469,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "oppi-agents"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "oppi-protocol",
  "serde",
@@ -1478,7 +1478,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-core"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -1503,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-memory"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1511,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-protocol"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1519,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-sandbox"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "oppi-protocol",
  "windows-sys 0.59.0",
@@ -1527,7 +1527,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-server"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "getrandom 0.2.17",
  "oppi-core",
@@ -1543,7 +1543,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-shell"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "base64 0.22.1",
  "crossterm",
@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "oppi-tools"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "oppi-protocol",
  "serde_json",

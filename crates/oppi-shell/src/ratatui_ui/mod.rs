@@ -2253,13 +2253,34 @@ fn footer_status_spans(view: &RatatuiViewModel, width: u16) -> Vec<Span<'static>
         }
     };
     let session_tokens = usage.as_deref().and_then(|v| v.strip_prefix("session "));
-    if width >= 56
+    // Keep both percentages before spending the available cells on bars.
+    let compact_pair = if split
+        && let (Some(window), Some(week)) = (usage.as_deref(), weekly.as_deref())
+        && let Some(window) = window.strip_suffix(" left")
+        && max_width.saturating_sub(spans_cell_width(&spans)) < 56
+    {
+        try_push_footer_group(
+            &mut spans,
+            vec![
+                footer_separator(tokens),
+                Span::styled(window.to_owned(), Style::new().fg(tokens.green)),
+                footer_separator(tokens),
+                Span::styled(format!("week {week}"), Style::new().fg(tokens.blue)),
+            ],
+            max_width,
+        )
+    } else {
+        false
+    };
+    if !compact_pair
+        && width >= 56
         && session_tokens.is_none()
         && let Some(window) = usage.as_deref()
     {
         metric(&mut spans, "usage ", window, tokens.green);
     }
-    if (width >= 128 || usage.is_none() || session_tokens.is_some())
+    if !compact_pair
+        && (split || width >= 128 || usage.is_none() || session_tokens.is_some())
         && let Some(week) = weekly
     {
         metric(&mut spans, "week ", &week, tokens.blue);
@@ -4602,6 +4623,26 @@ mod tests {
                 assert!(line.contains(&format!("@{name}")), "{line}");
                 assert!(terminal_cell_width(&line) <= width as usize, "{line}");
             }
+        }
+    }
+
+    #[test]
+    fn both_plan_windows_fit_beside_a_named_profile_on_a_laptop() {
+        let mut view = sample_view();
+        view.project = Some("example".into());
+        view.status = "ready".into();
+        view.effort = Some("Medium".into());
+        view.fast = false;
+        view.footer_left = "ready · footer configured · model Claude.ai - Sonnet · account @work · usage 5h 74% left · week 39% left · ctx 12 · memory Off".into();
+        for width in [100, 112, 126, 128, 160] {
+            let line: String = footer_status_spans(&view, width)
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect();
+            for label in ["@work", "5h 74%", "week 39% left", "Alt+K"] {
+                assert_eq!(line.matches(label).count(), 1, "{width} {line}");
+            }
+            assert!(terminal_cell_width(&line) <= width as usize, "{line}");
         }
     }
 

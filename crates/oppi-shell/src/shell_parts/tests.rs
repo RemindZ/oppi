@@ -442,6 +442,11 @@ mod tests {
             "kilo_bot_example_not_live",
             "http://localhost:1455/auth/callback?code=token&state=abc",
             "https://openrouter.ai/auth?code_challenge=placeholder",
+            "https://auth.openai.com/api/accounts/authorize?client_id=client&code_challenge=placeholder",
+            "http://127.0.0.1:51111/?state=private&code=secret",
+            "http://127.0.0.1:51111/start/session-private",
+            "copied `http://localhost:3000/oauth/callback/private?code=example`",
+            "[return](http://127.0.0.1:61111/?error=cancelled&state=secret)",
             "https://platform.claude.com/oauth/authorize?state=fake",
             "https://platform.claude.com/oauth/code/callback?code=test",
             "test-code#sssssssssssssssssssssssssssssssssssssssssss",
@@ -462,6 +467,12 @@ mod tests {
         editor.handle(EditorInput::Up);
         assert_eq!(editor.buffer_preview(), "normal question");
         assert!(!looks_like_login_secret("This is related to oppi#1215."));
+        assert!(!looks_like_login_secret(
+            "Try http://localhost:3000/issues?state=open"
+        ));
+        assert!(!looks_like_login_secret(
+            "See http://127.0.0.1:7000/reports?code=404"
+        ));
         assert!(!looks_like_login_secret(
             "Can you explain GH token handling?"
         ));
@@ -7479,12 +7490,30 @@ You are a careful repo helper.
     }
 
     #[test]
+    fn codex_login_uses_the_bound_port_when_the_primary_is_busy() {
+        let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = busy.local_addr().unwrap();
+        let callback = CodexOAuthListener::bind_ports(addr.ip(), addr.port(), 0).unwrap();
+        let port = callback.listener.local_addr().unwrap().port();
+        assert_ne!(port, addr.port());
+        assert_eq!(
+            callback.redirect,
+            format!("http://localhost:{port}/auth/callback")
+        );
+        let (_, _, url) =
+            create_codex_oauth_flow("registered-test-client", &callback.redirect).unwrap();
+        let query = oppi_core::oauth_form(&[("redirect_uri", &callback.redirect)]);
+        assert!(url.contains(&query));
+        assert!(CodexOAuthListener::bind_ports(addr.ip(), addr.port(), port).is_err());
+    }
+
+    #[test]
     fn closing_sign_in_releases_the_callback_listener_immediately() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let callback = CodexOAuthListener {
             listener,
-            host: "127.0.0.1".into(),
+            redirect: "http://localhost:1455/auth/callback".into(),
         };
         let (active, cancelled) = mpsc::channel();
         drop(active);
@@ -7501,7 +7530,7 @@ You are a careful repo helper.
         let addr = listener.local_addr().unwrap();
         let callback = CodexOAuthListener {
             listener,
-            host: addr.ip().to_string(),
+            redirect: format!("http://localhost:{}/auth/callback", addr.port()),
         };
         drop(TcpStream::connect(addr).unwrap());
         let mut ignored = TcpStream::connect(addr).unwrap();
@@ -7510,6 +7539,7 @@ You are a careful repo helper.
             .unwrap();
         for request in [
             "GET /auth/callback?code=stale&state=old HTTP/1.1",
+            "GET http://localhost:1455/auth/callback?code=wrong&state=test HTTP/1.1",
             "GET /auth/callback?code=wrong&state=test&state=duplicate HTTP/1.1",
             "GET /auth/callback?code=%中&state=test HTTP/1.1",
             "GET /auth/callback?error=denied&state=other HTTP/1.1",

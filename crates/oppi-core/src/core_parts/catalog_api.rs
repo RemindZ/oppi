@@ -62,17 +62,27 @@ pub(super) fn send_google(
     }
     let route =
         accounts::cloud_route("google", &config.auth_source).map_err(accounts::auth_error)?;
+    if !route.is_null() {
+        provider
+            .login
+            .check(&route.to_string())
+            .map_err(accounts::auth_error)?;
+    }
     let project = cloud::project(|key| accounts::route_field(&route, key))?;
     let post = |key: &str| {
         request()
             .set("x-goog-user-project", &project)
             .set("authorization", &format!("Bearer {key}"))
     };
-    let key = accounts::secret_at(config, &route, None)?;
+    let key = accounts::secret_at(config, &route, None, &provider.login)?;
     let result = match post(&key).send_json(body) {
-        Err(ureq::Error::Status(401, _)) => {
-            post(&accounts::secret_at(config, &route, Some(&key))?).send_json(body)
-        }
+        Err(ureq::Error::Status(401, _)) => post(&accounts::secret_at(
+            config,
+            &route,
+            Some(&key),
+            &provider.login,
+        )?)
+        .send_json(body),
         result => result,
     };
     Ok((endpoint, result))
@@ -104,6 +114,7 @@ pub(super) fn endpoint(
 pub(super) fn send(
     agent: &ureq::Agent,
     config: &DirectModelProviderConfig,
+    login: &accounts::LoginPin,
     session: &str,
     body: &Value,
     scope: Option<&std::sync::Weak<str>>,
@@ -114,6 +125,11 @@ pub(super) fn send(
     let (key, route) = if config.auth_source.is_cloud() {
         let route =
             accounts::cloud_route(p.id(), &config.auth_source).map_err(accounts::auth_error)?;
+        if !route.is_null() {
+            login
+                .check(&route.to_string())
+                .map_err(accounts::auth_error)?;
+        }
         if matches!(
             p.id(),
             "amazon-bedrock" | "bedrock-mantle" | "anthropic-aws"
@@ -128,11 +144,11 @@ pub(super) fn send(
                 env,
             );
         }
-        (accounts::secret_at(config, &route, None)?, route)
+        (accounts::secret_at(config, &route, None, login)?, route)
     } else if p.id() == "gitlab-duo" && config.auth_source == AuthSource::Bridge {
         (String::new(), Value::Null)
     } else {
-        accounts::catalog_connection(p, &config.auth_source, config.api_key_env.as_deref())
+        accounts::catalog_connection(p, &config.auth_source, config.api_key_env.as_deref(), login)
             .map_err(accounts::auth_error)?
     };
     let env = |key: &str| accounts::route_field(&route, key);
@@ -170,7 +186,7 @@ pub(super) fn send(
             account || config.auth_source == AuthSource::Token,
         )?;
         let http = match p.id() {
-            "gitlab-duo" => accounts::duo::authorize(config, http, key, renew, scope)?,
+            "gitlab-duo" => accounts::duo::authorize(config, http, key, renew, scope, login)?,
             "anthropic" | "anthropic-aws" => match workspace.as_deref() {
                 Some(w) => http.set("anthropic-workspace-id", w),
                 None => http,
@@ -207,7 +223,7 @@ pub(super) fn send(
                 ),
             ));
         }
-        let renewed = accounts::secret_at(config, &route, Some(&key))?;
+        let renewed = accounts::secret_at(config, &route, Some(&key), login)?;
         return submit(&renewed, true);
     }
     Ok((endpoint, result))

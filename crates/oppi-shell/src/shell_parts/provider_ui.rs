@@ -44,6 +44,10 @@ pub(super) fn key_billing(id: &str) -> &'static str {
         "opencode-go" => "Uses OpenCode Go. Check plan overages in Console.",
         "openrouter" => "Uses OpenRouter credits. Set a limit on the key.",
         "radius" => "Uses the Radius gateway.",
+        "stepfun" => "Global API billing. Choose stepfun-plan to use Step Plan credits.",
+        "stepfun-cn" => "China API billing. Choose stepfun-plan-cn to use Step Plan credits.",
+        "stepfun-plan" => "Uses global Step Plan credits with your platform.stepfun.ai key.",
+        "stepfun-plan-cn" => "Uses China Step Plan credits with your platform.stepfun.com key.",
         "perplexity" => {
             "Uses the Perplexity Agent API balance. A Pro or Max website login is separate."
         }
@@ -1117,10 +1121,8 @@ pub(super) fn format_thread_tree_with_folded(
 }
 
 pub(super) fn exit_resume_command(thread_id: &str) -> String {
-    if env::var("OPPI_NATIVE_LAUNCHER").as_deref() == Ok("1") {
-        return format!("oppi-native resume {thread_id}");
-    }
     if cfg!(windows)
+        && env::var("OPPI_NATIVE_LAUNCHER").as_deref() != Ok("1")
         && let Ok(exe) = env::current_exe()
         && exe
             .file_stem()

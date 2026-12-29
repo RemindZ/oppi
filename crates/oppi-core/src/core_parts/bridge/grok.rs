@@ -66,7 +66,7 @@ fn billing(v: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn status(run: &Run<'_>) -> Result<Option<String>, String> {
+pub(super) fn status(run: &Run<'_>, login: &accounts::LoginPin) -> Result<Option<String>, String> {
     let (code, raw) = run.probe(&["whoami", "--format", "json"])?;
     let v: Value = serde_json::from_slice(&raw).map_err(|_| OTHER)?;
     if v["status"] == "unauthenticated" && v["isAuthenticated"] == false {
@@ -80,6 +80,7 @@ pub(super) fn status(run: &Run<'_>) -> Result<Option<String>, String> {
     {
         return Err(OTHER.into());
     }
+    login.check(&json!([v["email"], v["userId"], v["teamId"]]).to_string())?;
     Ok(Some(
         "Grok Build · account login · check additional usage credits".into(),
     ))

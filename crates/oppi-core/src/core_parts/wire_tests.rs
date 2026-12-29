@@ -478,7 +478,13 @@ fn copilot_enterprise_keeps_the_tenant_when_rotating_and_preserves_personal_cred
     remove(id, &source).unwrap();
     assert!(!present(id, &source));
     assert_eq!(
-        resolve(DirectModelProviderKind::GitHubCopilot, &personal, None).unwrap(),
+        resolve(
+            DirectModelProviderKind::GitHubCopilot,
+            &personal,
+            None,
+            &LoginPin::default()
+        )
+        .unwrap(),
         "gho_personal"
     );
     assert_eq!(fs::read_to_string(&legacy).unwrap(), original);
@@ -542,7 +548,8 @@ fn muse_code_does_not_substitute_a_saved_meta_api_key() {
         resolve(
             DirectModelProviderKind::Catalog(PiProvider::find("meta").unwrap()),
             &src,
-            None
+            None,
+            &LoginPin::default()
         )
         .unwrap_err()
         .contains("Muse Code")
@@ -1231,16 +1238,24 @@ fn every_provider_and_api_streams_calls_resumes_and_counts_usage() {
         assert_eq!(rx.try_iter().collect::<String>(), "Working", "{id}");
         assert_eq!(first.step.tool_calls.len(), 1, "{id}");
         let call = &first.step.tool_calls[0];
-        let snapshot = provider.snapshot().unwrap();
+        let paused = provider.snapshot().unwrap().replay_snapshot("fixture-turn");
+        if account {
+            assert!(
+                paused
+                    .login_binding
+                    .as_ref()
+                    .is_some_and(|tag| !tag.is_empty()),
+                "{id}"
+            );
+        }
+        let wire = serde_json::to_string(&paused).unwrap();
+        assert!(!wire.contains(&key), "{id}");
+        let snapshot =
+            DirectProviderResumeState::from_replay_snapshot(&serde_json::from_str(&wire).unwrap());
         assert_eq!(
             tool_call_from_provider_snapshot(&snapshot, &call.id).as_ref(),
             Some(call),
             "{id}"
-        );
-        assert!(
-            !json!({"config":snapshot.config,"messages":snapshot.messages})
-                .to_string()
-                .contains(&key)
         );
         let mut override_config = snapshot.config.clone();
         override_config.auth_source = AuthSource::Environment;
@@ -1341,6 +1356,20 @@ fn every_provider_and_api_streams_calls_resumes_and_counts_usage() {
                     head.contains("anthropic-version: 2023-06-01"),
                     api == ModelApi::Messages
                 );
+            }
+            if id.starts_with("stepfun") {
+                let base = PiProvider::find(id)
+                    .unwrap()
+                    .model(model)
+                    .unwrap()
+                    .base
+                    .trim_start_matches("https://");
+                assert!(
+                    head.starts_with(&format!("POST /{base}/chat/completions ")),
+                    "{id}"
+                );
+                assert!(head.contains(&format!("Bearer {key}")));
+                assert!(!body.contains("max_completion_tokens"));
             }
             if matches!(id, "stencil" | "commandcode") {
                 assert!(head.contains(&format!("Bearer {key}")) && !head.contains("x-api-key:"));
@@ -1626,21 +1655,31 @@ fn env_aliases_are_provider_specific_and_explicit_names_stay_pinned() {
                     .insert(alias.to_owned(), "fixture-alias".into())
             });
             assert_eq!(key_env(p), alias);
-            assert!(catalog_connection(p, env, Some(&p.spec().env)).is_err());
+            assert!(catalog_connection(p, env, Some(&p.spec().env), &LoginPin::default()).is_err());
             cloud::ENV.with(|e| {
                 e.borrow_mut()
                     .insert(p.spec().env.clone(), "fixture-primary".into())
             });
             assert_eq!(
-                catalog_connection(p, env, None).unwrap().0,
+                catalog_connection(p, env, None, &LoginPin::default())
+                    .unwrap()
+                    .0,
                 "fixture-primary"
             );
             assert_eq!(
-                catalog_connection(p, env, Some(alias)).unwrap().0,
+                catalog_connection(p, env, Some(alias), &LoginPin::default())
+                    .unwrap()
+                    .0,
                 "fixture-alias"
             );
-            assert!(catalog_connection(p, env, Some("OPPI_UNRELATED_API_KEY")).is_err());
-            assert!(catalog_connection(p, &AuthSource::SavedKey, Some(alias)).is_err());
+            assert!(
+                catalog_connection(p, env, Some("OPPI_UNRELATED_API_KEY"), &LoginPin::default())
+                    .is_err()
+            );
+            assert!(
+                catalog_connection(p, &AuthSource::SavedKey, Some(alias), &LoginPin::default())
+                    .is_err()
+            );
             cloud::ENV.with(|e| {
                 e.borrow_mut().remove(alias);
                 e.borrow_mut().remove(&p.spec().env);
@@ -2749,13 +2788,23 @@ fn claude_organization_keys_pin_one_workspace_for_lists_and_turns() {
         e.borrow_mut()
             .insert("ANTHROPIC_API_KEY".into(), admin.into())
     });
-    assert!(catalog_connection(provider, &AuthSource::Environment, None).is_err());
+    assert!(
+        catalog_connection(
+            provider,
+            &AuthSource::Environment,
+            None,
+            &LoginPin::default()
+        )
+        .is_err()
+    );
     update_store(&storage_path(), |data| {
         data["keys"][id] = json!(admin);
         Ok(())
     })
     .unwrap();
-    assert!(catalog_connection(provider, &AuthSource::SavedKey, None).is_err());
+    assert!(
+        catalog_connection(provider, &AuthSource::SavedKey, None, &LoginPin::default()).is_err()
+    );
     remove(id, &AuthSource::SavedKey).unwrap();
     let route = "ANTHROPIC_WORKSPACE_ID";
     let set = |workspace: &str| {
@@ -3406,6 +3455,10 @@ fn refresh_checks_each_provider_and_rejects_untrusted_billing_or_capabilities() 
                 "anthropic" => assert!(req.contains("anthropic-version: 2023-06-01")),
                 "fireworks" => assert!(req.starts_with("get /api.fireworks.ai/v1/accounts/fireworks/models?filter=supports_serverless%3dtrue")),
                 "zenmux" => assert!(req.starts_with("get /zenmux.ai/api/v1/models ")),
+                id if id.starts_with("stepfun") => {
+                    let base = kind.catalog_model(model).unwrap().base.trim_start_matches("https://");
+                    assert!(req.starts_with(&format!("get /{base}/models ")), "{id}");
+                }
                 "opencode" => assert!(req.starts_with("get /opencode.ai/inference/v1/models ")),
                 "opencode-go" => {
                     assert!(req.starts_with("get /opencode.ai/inference/go/v1/models "))
@@ -3718,7 +3771,7 @@ fn modal_uses_the_selected_gateway_for_model_listing_and_keeps_old_keys_in_the_u
     .unwrap();
     set("eu-west");
     assert_eq!(
-        catalog_connection(p, &AuthSource::SavedKey, None)
+        catalog_connection(p, &AuthSource::SavedKey, None, &LoginPin::default())
             .unwrap()
             .1["MODAL_BASE_URL"],
         "us-west"
@@ -3751,12 +3804,116 @@ fn plan_mismatches_stop_before_storage_or_network() {
             e.borrow_mut()
                 .insert(provider.spec().env.clone(), key.into())
         });
-        assert!(catalog_connection(provider, &AuthSource::Environment, None).is_err());
+        assert!(
+            catalog_connection(
+                provider,
+                &AuthSource::Environment,
+                None,
+                &LoginPin::default()
+            )
+            .is_err()
+        );
     }
     assert!(saved_sources().unwrap().is_empty());
     assert!(save_key("xiaomi-token-plan-sgp", "tp-example").is_ok());
     assert!(save_key("xiaomi", "sk-example").is_ok());
     assert!(save_key("firepass", "fpk_example").is_ok());
+}
+
+#[test]
+fn restored_turns_accept_token_rotation_but_stop_on_profile_replacement() {
+    let local = Local::new();
+    let id = "kimi-coding";
+    let cfg = config(id, AuthSource::Account("studio".into()));
+    let pin = LoginPin::default();
+    update_store(&storage_path(), |data| {
+        data["accounts"][id]["studio"] = json!({"access":"legacy-access","refresh":"renew-me",
+            "clientId":"oppi","expires":i64::MAX});
+        Ok(())
+    })
+    .unwrap();
+    let access = |login: &LoginPin, rejected| secret_at(&cfg, &Value::Null, rejected, login);
+    assert_eq!(access(&pin, None).unwrap(), "legacy-access");
+    let snapshot = ProviderTranscriptReplaySnapshot {
+        turn_id: "turn-a".into(),
+        model_provider: cfg.clone(),
+        login_binding: pin.snapshot("turn-a"),
+        completed_model_steps: None,
+        messages: vec![],
+        remaining_tool_calls: vec![],
+    };
+    let wire = serde_json::to_string(&snapshot).unwrap();
+    let data = read_store(&storage_path()).unwrap();
+    assert!(!wire.contains(data["loginReplayKey"].as_str().unwrap()));
+    assert!(!wire.contains("legacy-access") && !wire.contains("renew-me"));
+    let server = local.serve(vec![(
+        200,
+        json!({"access_token":"rotated","refresh_token":"new","expires_in":600}),
+    )]);
+    assert_eq!(
+        access(&LoginPin::default(), Some("legacy-access")).unwrap(),
+        "rotated"
+    );
+    server.join().unwrap();
+    let restored =
+        DirectProviderResumeState::from_replay_snapshot(&serde_json::from_str(&wire).unwrap());
+    assert_eq!(
+        access(&restored.login, Some("legacy-access")).unwrap(),
+        "rotated"
+    );
+    let mut other = snapshot.clone();
+    other.turn_id = "turn-b".into();
+    assert!(access(&LoginPin::restore(&other), None).is_err());
+    other.login_binding = Some(String::new());
+    assert!(access(&LoginPin::restore(&other), None).is_err());
+    let mut replacement = initial(id, "studio").unwrap();
+    replacement.credentials = json!({"access":"replacement","expires":i64::MAX});
+    replacement.save().unwrap();
+    for login in [pin, restored.login, LoginPin::restore(&snapshot)] {
+        assert!(
+            access(&login, None)
+                .unwrap_err()
+                .message
+                .contains("changed")
+        );
+    }
+    assert_eq!(access(&LoginPin::default(), None).unwrap(), "replacement");
+}
+
+#[test]
+fn rejected_requests_never_follow_a_new_login_in_the_same_profile() {
+    let local = Local::new();
+    for id in ["kimi-coding", "openai", "google", "github-copilot"] {
+        let sign_in = move |key: &str| {
+            let mut grant = initial(id, "work").unwrap();
+            grant.credentials = json!({"access":key,"clientId":"oppi","expires":i64::MAX,
+                "binding":cloud::binding(id).unwrap()});
+            grant.save().unwrap().1
+        };
+        let source = sign_in("ghu_original");
+        let mut cfg = if let Some(p) = PiProvider::find(id) {
+            config(p.id(), source)
+        } else {
+            let model = if id == "google" {
+                "gemini-2.5-flash"
+            } else {
+                "gpt-4o"
+            };
+            serde_json::from_value(json!({"kind":id,"model":model,"authSource":source})).unwrap()
+        };
+        cfg.stream = true;
+        let path = storage_path();
+        let env = cloud::ENV.with(|e| e.borrow().clone());
+        let server = local.serve_with(vec![(401, b"{}".to_vec())], move |_| {
+            TEST_PATH.with(|p| p.replace(Some(path.clone())));
+            cloud::ENV.with(|e| e.replace(env.clone()));
+            sign_in("ghu_replacement");
+        });
+        let error = first_step(cfg).unwrap_err();
+        assert!(server.join().unwrap()[0].contains("ghu_original"));
+        assert!(error.message.contains("changed"), "{id}: {error:?}");
+        assert!(!error.message.contains("ghu_"));
+    }
 }
 
 #[test]

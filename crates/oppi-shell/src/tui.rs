@@ -190,13 +190,34 @@ impl Default for NativeTuiState {
 
 impl NativeTuiState {
     pub(super) fn for_session(session: &ShellSession, provider: &ProviderConfig) -> Self {
-        Self {
+        let mut state = Self {
             footer_hotkeys_visible: session.footer_settings.show_help_bar,
             overlay: session
                 .first_run_setup
                 .then(|| TuiOverlay::Setup(setup::Setup::new(session, provider, true))),
             ..Self::default()
+        };
+        if !session.first_run_setup
+            && provider.bridge() == Some(BridgeClient::Claude)
+            && let Ok(oppi_core::bridge::ClaudeCodeCheck::Review(review)) =
+                oppi_core::bridge::check_claude_code()
+        {
+            state.review_claude(review, None);
         }
+        state
+    }
+
+    fn review_claude(
+        &mut self,
+        review: oppi_core::bridge::ClaudeCodeReview,
+        resume: Option<String>,
+    ) {
+        self.open_child(TuiOverlay::ConfirmSetting {
+            label: "Trust this Claude file".into(),
+            detail: review.warning(),
+            action: ConfirmedSetting::TrustClaude(review, resume),
+            selected: 0,
+        });
     }
 
     pub(super) fn settings_preview(
@@ -900,6 +921,7 @@ struct SettingsPanelItem {
 enum ConfirmedSetting {
     Command(String),
     RelinkClaude(oppi_core::accounts::ClaudeRelink),
+    TrustClaude(oppi_core::bridge::ClaudeCodeReview, Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1615,6 +1637,17 @@ fn handle_tui_overlay_key(
                     }
                     ConfirmedSetting::RelinkClaude(review) => {
                         session.relink_claude(provider, review.clone())?;
+                    }
+                    ConfirmedSetting::TrustClaude(review, resume) => {
+                        review.approve()?;
+                        let resume = resume.take();
+                        state.back(session, provider);
+                        if let Some(command) = resume {
+                            run_panel_command(session, provider, state, &command)?;
+                        } else {
+                            session.print_text("Approved this exact Claude Code file. Use /login claude forget to revoke approval.", false)?;
+                        }
+                        return Ok(true);
                     }
                 }
                 state.close_overlays();
@@ -3490,7 +3523,7 @@ fn login_api_settings_panel_items(provider: &ProviderConfig) -> Vec<SettingsPane
             "opencode-go" => "Uses the Go plan. Check overage settings in OpenCode Console.",
             "anthropic" => "Billed separately from Claude.ai.",
             "zai" | "zai-coding-cn" => "Use a GLM Coding Plan key.",
-            _ => "Uses your provider account.",
+            id => key_billing(id),
         };
         items.push(settings_command_item(
             if p.id()=="openai" { "OpenAI Responses" } else { &spec.name },
@@ -5868,18 +5901,24 @@ fn render_overlay_lines(
             detail,
             selected,
             ..
-        } => vec![
-            tui_pad_line(detail, width),
-            tui_pad_line(
-                &format!("{} Cancel", if *selected == 0 { "›" } else { " " }),
-                width,
-            ),
-            tui_pad_line(
-                &format!("{} {label}", if *selected == 1 { "›" } else { " " }),
-                width,
-            ),
-            tui_pad_line("↑↓ select · Enter choose · Esc cancel", width),
-        ],
+        } => {
+            let mut rows: Vec<_> = ratatui_ui::wrap_plain(detail, width)
+                .into_iter()
+                .map(|line| tui_pad_line(&line, width))
+                .collect();
+            rows.extend([
+                tui_pad_line(
+                    &format!("{} Cancel", if *selected == 0 { "›" } else { " " }),
+                    width,
+                ),
+                tui_pad_line(
+                    &format!("{} {label}", if *selected == 1 { "›" } else { " " }),
+                    width,
+                ),
+                tui_pad_line("↑↓ select · Enter choose · Esc cancel", width),
+            ]);
+            rows
+        }
         TuiOverlay::Sessions {
             selected,
             query,
@@ -7327,6 +7366,32 @@ mod tests {
     }
 
     #[test]
+    fn claude_sign_out_picker_only_reviews_the_selected_plan() {
+        let review = |provider: &ProviderConfig| {
+            connections::claude(provider)
+                .into_iter()
+                .find_map(|row| match row.action {
+                    SettingsPanelAction::Confirm(cmd) if cmd.starts_with("/logout ") => Some(cmd),
+                    SettingsPanelAction::Command(cmd) if cmd.starts_with("/logout ") => {
+                        panic!("missing sign-out confirmation")
+                    }
+                    _ => None,
+                })
+        };
+        assert_eq!(review(&ProviderConfig::Mock), None);
+        for (auth, suffix) in [("bridge", ""), ("bridge:work", " --name work")] {
+            let args = ["--provider", "claude-subscription", "--auth", auth];
+            let selected = parse_args(args.map(String::from).to_vec()).unwrap();
+            assert_eq!(
+                review(&selected.provider),
+                Some(format!(
+                    "/logout subscription claude{suffix} --sign-out --yes"
+                ))
+            );
+        }
+    }
+
+    #[test]
     fn effort_overlay_renders_model_aware_slider_width_safe() {
         let provider = ProviderConfig::OpenAiCompatible(OpenAiCompatibleConfig {
             flavor: DirectProviderFlavor::OpenAiCodex,
@@ -8659,6 +8724,9 @@ mod tests {
                 "{id}"
             );
             assert!(named.iter().any(|row|matches!(&row.action,SettingsPanelAction::EditValue{prefix,..} if prefix==&format!("/login account {id} "))));
+            if oppi_core::accounts::BROWSER_ACCOUNTS.contains(id) {
+                assert!(named.iter().any(|row|matches!(&row.action,SettingsPanelAction::EditValue{prefix,..} if prefix==&format!("/login account {id} --no-browser "))), "{id}");
+            }
         }
         let keys = connections::keys();
         for row in &keys {

@@ -362,6 +362,18 @@ fn update_store<T>(
     Ok(result)
 }
 
+#[cfg(windows)]
+pub(super) fn claude_code_approved(file: &Value) -> Result<bool, String> {
+    Ok(read_store(&storage_path())?["claudeCodeApproval"] == *file)
+}
+
+pub(super) fn set_claude_code_approval(file: Value) -> Result<(), String> {
+    update_store(&storage_path(), |data| {
+        data["claudeCodeApproval"] = file;
+        Ok(())
+    })
+}
+
 fn write_store(path: &Path, data: &Value) -> Result<(), String> {
     let bytes = serde_json::to_vec(&data).map_err(|_| "Cannot encode OPPi accounts.")?;
     #[cfg(windows)]
@@ -957,29 +969,126 @@ pub(super) fn auth_error(message: String) -> RuntimeError {
     )
 }
 
+/// A turn can outlive a login. Keep the fingerprint in memory and only a keyed tag on disk.
+#[derive(Clone, Default)]
+pub(super) struct LoginPin {
+    current: std::sync::OnceLock<ring::digest::Digest>,
+    expected: Option<(TurnId, String)>,
+}
+
+impl std::fmt::Debug for LoginPin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LoginPin")
+    }
+}
+
+impl LoginPin {
+    fn replay_key(create: bool) -> Result<ring::hmac::Key, String> {
+        let path = storage_path();
+        let read = |data: &Value| {
+            let key = data["loginReplayKey"]
+                .as_str()
+                .filter(|s| s.len() == 43)
+                .ok_or("Cannot verify the original login. Check /login and start a new turn.")?;
+            Ok(ring::hmac::Key::new(
+                ring::hmac::HMAC_SHA256,
+                key.as_bytes(),
+            ))
+        };
+        let data = read_store(&path)?;
+        if !create || !data["loginReplayKey"].is_null() {
+            return read(&data);
+        }
+        update_store(&path, |data| {
+            if data["loginReplayKey"].is_null() {
+                data["loginReplayKey"] = json!(flows::secret_value()?);
+            }
+            read(data)
+        })
+    }
+
+    pub(super) fn snapshot(&self, turn: &str) -> Option<String> {
+        if let Some((_, tag)) = &self.expected {
+            return Some(tag.clone());
+        }
+        let current = self.current.get()?;
+        let message = [turn.as_bytes(), current.as_ref()].concat();
+        // A storage error must not turn a protected snapshot into an unbound legacy one.
+        Some(
+            Self::replay_key(true)
+                .map(|key| URL_SAFE_NO_PAD.encode(ring::hmac::sign(&key, &message).as_ref()))
+                .unwrap_or_default(),
+        )
+    }
+
+    pub(super) fn restore(snapshot: &ProviderTranscriptReplaySnapshot) -> Self {
+        Self {
+            current: Default::default(),
+            expected: snapshot
+                .login_binding
+                .as_ref()
+                .map(|tag| (snapshot.turn_id.clone(), tag.clone())),
+        }
+    }
+
+    pub(super) fn check(&self, identity: &str) -> Result<(), String> {
+        let changed =
+            "The connection changed during this request. Check /login and start a new turn.";
+        let current = ring::digest::digest(&ring::digest::SHA256, identity.as_bytes());
+        if let Some((turn, tag)) = &self.expected
+            && self.current.get().is_none()
+        {
+            if tag.is_empty() {
+                return Err("OPPi couldn't save the original login check. Check the account store and start a new turn.".into());
+            }
+            let message = [turn.as_bytes(), current.as_ref()].concat();
+            let expected = URL_SAFE_NO_PAD.decode(tag).map_err(|_| changed)?;
+            ring::hmac::verify(&Self::replay_key(false)?, &message, &expected)
+                .map_err(|_| changed)?;
+        }
+        if self.current.get_or_init(|| current).as_ref() != current.as_ref() {
+            return Err(changed.into());
+        }
+        Ok(())
+    }
+
+    fn account(&self, entry: &Value) -> Result<(), String> {
+        self.check(&login_id(entry))
+    }
+}
+
+fn login_id(entry: &Value) -> String {
+    // Keep old records readable without migrating them until the first token rotation.
+    entry["loginId"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let access = entry["access"].as_str().unwrap_or_default();
+            URL_SAFE_NO_PAD.encode(ring::digest::digest(
+                &ring::digest::SHA256,
+                access.as_bytes(),
+            ))
+        })
+}
+
 pub(super) fn secret_at(
     config: &DirectModelProviderConfig,
     route: &Value,
     rejected: Option<&str>,
+    login: &LoginPin,
 ) -> Result<String, RuntimeError> {
     // Keep both the first attempt and its retry on the same saved destination.
     if matches!(config.auth_source, AuthSource::CloudProfile(_)) {
         return workload::access(config.kind.id(), route, rejected).map_err(auth_error);
     }
-    secret(config, rejected)
-}
-
-pub(super) fn secret(
-    config: &DirectModelProviderConfig,
-    rejected: Option<&str>,
-) -> Result<String, RuntimeError> {
-    resolve(config.kind, &config.auth_source, rejected).map_err(auth_error)
+    resolve(config.kind, &config.auth_source, rejected, login).map_err(auth_error)
 }
 
 pub(super) fn resolve(
     kind: DirectModelProviderKind,
     source: &AuthSource,
     rejected: Option<&str>,
+    login: &LoginPin,
 ) -> Result<String, String> {
     let id = kind.id();
     validate_source(kind, source)?;
@@ -997,7 +1106,7 @@ pub(super) fn resolve(
     if let AuthSource::Account(name) = source
         && id != "anthropic"
     {
-        return account_token(id, name, "access", rejected, None);
+        return account_token(id, name, "access", rejected, None, login);
     }
     let path = storage_path();
     let data = read_store(&path)?;
@@ -1013,9 +1122,12 @@ pub(super) fn resolve(
         if !connected(&data, id, source) {
             return Err(missing());
         }
-        return anthropic::access(name, &data["accounts"][id][name]["developer"], rejected);
+        let developer = &data["accounts"][id][name]["developer"];
+        login.check(&developer.to_string())?;
+        return anthropic::access(name, developer, rejected);
     }
     let access = stored(&data, id, source).ok_or_else(missing)?;
+    login.check(access)?;
     check_key_plan(id, access)?;
     if let DirectModelProviderKind::Catalog(p) = kind {
         check_local(p, key_entry(&data, id, source))?;
@@ -1029,6 +1141,7 @@ fn account_token(
     field: &str,
     rejected: Option<&str>,
     enterprise: Option<&str>,
+    login: &LoginPin,
 ) -> Result<String, String> {
     let path = storage_path();
     let data = read_store(&path)?;
@@ -1045,7 +1158,8 @@ fn account_token(
         if id == GITHUB_COPILOT_PROVIDER_ID && copilot_host(entry, None)?.as_deref() != enterprise {
             return Err("Copilot host changed. Check the selected profile.".to_string());
         }
-        check_pin(id, entry)
+        check_pin(id, entry)?;
+        login.account(entry)
     };
     let entry = &data["accounts"][id][name];
     let access = entry[field]
@@ -1076,7 +1190,10 @@ fn account_token(
             }
             let entry = &mut store["accounts"][id][name];
             match flows::refresh(id, entry) {
-                Ok(tokens) => *entry = tokens,
+                Ok(mut tokens) => {
+                    tokens["loginId"] = json!(login_id(entry));
+                    *entry = tokens;
+                }
                 Err(reason)
                     if reason == flows::REVOKED
                         || (id == "kilo"
@@ -1111,11 +1228,13 @@ pub(super) fn enterprise_gateway(
     name: &str,
     host: &str,
     rejected: Option<&str>,
+    login: &LoginPin,
 ) -> Result<String, String> {
     let id = GITHUB_COPILOT_PROVIDER_ID;
     let path = storage_path();
     let cached = read_store(&path)?;
     let entry = &cached["accounts"][id][name];
+    login.account(entry)?;
     if copilot_host(entry, None)?.as_deref() != Some(host) {
         return Err("The Copilot profile changed. Select it again.".into());
     }
@@ -1126,7 +1245,7 @@ pub(super) fn enterprise_gateway(
     {
         return Ok(key.into());
     }
-    let access = |rejected| account_token(id, name, "access", rejected, Some(host));
+    let access = |rejected| account_token(id, name, "access", rejected, Some(host), login);
     let mut key = access(None)?;
     let gateway = |key: &str| providers::github_gateway(agent, key, Some(host));
     let (token, expires) = match gateway(&key) {
@@ -1144,6 +1263,7 @@ pub(super) fn enterprise_gateway(
     })?;
     update_store(&path, |data| {
         let entry = &mut data["accounts"][id][name];
+        login.account(entry)?;
         if entry["access"] != key || copilot_host(entry, None)?.as_deref() != Some(host) {
             return Err("The Copilot profile changed. Select it again.".into());
         }
@@ -1170,6 +1290,7 @@ pub(super) fn catalog_connection(
     p: PiProvider,
     source: &AuthSource,
     requested: Option<&str>,
+    login: &LoginPin,
 ) -> Result<(String, Value), String> {
     if requested.is_some_and(|name| !source.is_environment() || !p.accepts_key(name)) {
         return Err("The key variable must belong to this provider.".into());
@@ -1187,10 +1308,12 @@ pub(super) fn catalog_connection(
             let data = read_store(&storage_path())?;
             let key = stored(&data, p.id(), source)
                 .ok_or("No saved key. Use /login key to reconnect.")?;
-            route = saved_route(p.id(), key_entry(&data, p.id(), source))?;
+            let entry = key_entry(&data, p.id(), source);
+            login.check(&entry.to_string())?;
+            route = saved_route(p.id(), entry)?;
             key.to_owned()
         }
-        _ => resolve(DirectModelProviderKind::Catalog(p), source, None)?,
+        _ => resolve(DirectModelProviderKind::Catalog(p), source, None, login)?,
     };
     check_key_plan(p.id(), &key)?;
     Ok((key, route))
@@ -1216,12 +1339,14 @@ pub struct Grant {
 }
 
 impl Grant {
-    pub fn save(self) -> Result<(String, AuthSource), String> {
+    pub fn save(mut self) -> Result<(String, AuthSource), String> {
         let granted =
             self.credentials["access"].is_string() || self.credentials["developer"].is_object();
         let verified = self.credentials["sub"].is_string();
         if self.id == "anthropic" {
             anthropic::linked_profile(&self.profile, &self.credentials["developer"])?;
+        } else if granted {
+            self.credentials["loginId"] = json!(flows::secret_value()?);
         }
         let selection = update_store(&storage_path(), |data| {
             let entries = &mut data["accounts"][&self.id];

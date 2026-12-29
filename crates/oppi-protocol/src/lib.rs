@@ -2715,6 +2715,9 @@ pub struct ScriptedModelStep {
 pub struct ProviderTranscriptReplaySnapshot {
     pub turn_id: TurnId,
     pub model_provider: DirectModelProviderConfig,
+    /// Opaque local check for a login replaced while this turn was suspended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_binding: Option<String>,
     /// Counts model passes in a bounded Persistent turn, including work before a pause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_model_steps: Option<u32>,
@@ -6134,6 +6137,7 @@ mod tests {
             kind: EventKind::ProviderTranscriptSnapshot {
                 snapshot: ProviderTranscriptReplaySnapshot {
                     turn_id: "turn-1".to_string(),
+                    login_binding: None,
                     model_provider: DirectModelProviderConfig {
                         kind: DirectModelProviderKind::OpenAiCompatible,
                         model: "gpt-test".to_string(),

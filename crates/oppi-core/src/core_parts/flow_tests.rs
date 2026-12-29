@@ -49,6 +49,14 @@ impl Local {
     }
 
     fn serve_bytes(&self, replies: Vec<(u16, Vec<u8>)>) -> std::thread::JoinHandle<Vec<String>> {
+        self.serve_with(replies, |_| {})
+    }
+
+    fn serve_with(
+        &self,
+        replies: Vec<(u16, Vec<u8>)>,
+        mut before_reply: impl FnMut(usize) + Send + 'static,
+    ) -> std::thread::JoinHandle<Vec<String>> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         FIXTURE.with(|b| b.replace(Some(format!("http://{}", listener.local_addr().unwrap()))));
@@ -94,6 +102,7 @@ impl Local {
                 } else {
                     ""
                 };
+                before_reply(requests.len());
                 requests.push(request);
                 write!(socket,"HTTP/1.1 {status} Fixture\r\n{account}anthropic-ratelimit-requests-remaining: 99\r\nanthropic-ratelimit-tokens-remaining: 12000\r\nanthropic-ratelimit-input-tokens-remaining: 8000\r\nanthropic-ratelimit-output-tokens-remaining: 4000\r\nx-ratelimit-remaining-requests: 77\r\nx-ratelimit-remaining-tokens: 5000\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",reply.len()).unwrap();
                 socket.write_all(&reply).unwrap();
@@ -111,6 +120,19 @@ impl Drop for Local {
     }
 }
 
+fn secret(
+    config: &DirectModelProviderConfig,
+    rejected: Option<&str>,
+) -> Result<String, RuntimeError> {
+    resolve(
+        config.kind,
+        &config.auth_source,
+        rejected,
+        &LoginPin::default(),
+    )
+    .map_err(auth_error)
+}
+
 fn config(id: &str, source: AuthSource) -> DirectModelProviderConfig {
     let p = PiProvider::find(id).unwrap();
     serde_json::from_value(json!({"kind":id,"model":p.spec().initial,"authSource":source})).unwrap()
@@ -120,6 +142,38 @@ fn config(id: &str, source: AuthSource) -> DirectModelProviderConfig {
 const IDENTITY: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImxvY2FsIn0.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsInN1YiI6ImxvY2FsLWFjY291bnQiLCJhdWQiOiJvYWlhcHBfZml4dHVyZSIsIm5vbmNlIjoidGVzdC1ub25jZSIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0Ijo1MDB9.XUpsgwrJfyP12PpXfLqbaHlCN6XdJsQWmduvoR-uSR77zDmlf3ObPY9-V4yoF5svZ7E_Cpz5pMc-PWhcFnu0nziCcxQhZ9OCH1uTGcxdfCjyrsjgT_Y-vlVLYlmxhbeFgx5uHUi_ZBsyYcZxfDpgtYSz9pPffStKIImBwvbwXCTbjQcq0yL35UrKbOBIc9o3ut7IFS9n2pxX1jyRp75bPO9-JsWuxjHhzVYxikJ5Kl3R0ZlCL3QHhG2v5We_c3QOd7j1myMmeEc6Dsv_hqzrzNYnQUptgRFefcOw8-EBtPAE4cpbKadyNM0mnEGg6uNyGh61V9KZrQSNd7kLxi-k2A";
 fn keys() -> Value {
     serde_json::from_str(r#"{"keys":[{"kid":"local","kty":"RSA","n":"usEiqmZ49peBOyT4tuNbSUBIPFt4bDI6ww4YObIbGNW1K8T4ge308buazWy6FJN2o63i4WbserdefT9-VOiKFAwB8K9LOw8nAru-ZO98T8uaER9b8ojU-nyaW8CMyi7UATrM6QEDtK4_u76cX3B203sbNw-NWvjpakds3PD37QiDnJjUp8ZXFWw0lIrlujce_R0hFgzP1yTZ40B24GR9hx3eRpuu3qR45apWBe7ah0Q7V5stbre8SDoDfJ4trbq8vF9Wtj-9cXo0xeVeWrXlW0KtYONp4rjGPeocKkHJ_oiZO7RoUAicgAo31vXhKsKTx2iQM0RXUTn-efOeOsBDJQ","e":"AQAB"}]}"#).unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn claude_file_approval_is_private_exact_and_revocable() {
+    let _local = Local::new();
+    let saved = json!({"access": "saved-login"});
+    update_store(&storage_path(), |data| {
+        data["accounts"]["openai"]["studio"] = saved.clone();
+        Ok(())
+    })
+    .unwrap();
+    let file = json!({"path":"C:/Apps/claude.exe","sha256":"a".repeat(64)});
+    assert!(!claude_code_approved(&file).unwrap());
+    set_claude_code_approval(file.clone()).unwrap();
+    assert!(claude_code_approved(&file).unwrap());
+    let on_disk = fs::read(storage_path()).unwrap();
+    assert!(!String::from_utf8_lossy(&on_disk).contains("claude.exe"));
+    for (field, replacement) in [
+        ("path", "C:/Other/claude.exe".into()),
+        ("sha256", "b".repeat(64)),
+    ] {
+        let mut changed = file.clone();
+        changed[field] = json!(replacement);
+        assert!(!claude_code_approved(&changed).unwrap());
+    }
+    bridge::forget_claude_code_approval().unwrap();
+    assert!(!claude_code_approved(&file).unwrap());
+    assert_eq!(
+        read_store(&storage_path()).unwrap()["accounts"]["openai"]["studio"],
+        saved
+    );
 }
 
 #[test]
@@ -257,6 +311,46 @@ fn plan_catalog_uses_the_selected_profile_and_keeps_tools_inside_oppi() {
     assert!(data.get("max_output_tokens").is_none());
     let registry=Runtime::default().list_model_registry(serde_json::from_value(json!({"provider":"openai","providerModels":models,"availableOnly":true,"authSource":{"account":"work"}})).unwrap());
     assert_eq!(registry.items, models);
+}
+
+#[test]
+fn manual_links_keep_the_same_callback_and_pkce_without_saved_identity_hints() {
+    let _local = Local::new();
+    update_store(&storage_path(), |data| {
+        data["accounts"]["openai"]["studio"] =
+            json!({"clientId":"oaiapp_fixture","idToken":"user-private","access":"private-access"});
+        Ok(())
+    })
+    .unwrap();
+    for id in [
+        "openai",
+        "google",
+        "google-vertex",
+        "anthropic-google",
+        "snowflake",
+    ] {
+        let flow = BrowserLogin::start(id, "studio", 45207).unwrap();
+        let link = flow.manual_link();
+        assert!(link.starts_with("https://"));
+        assert!(link.contains("code_challenge_method=S256"));
+        assert!(link.contains(&format!("state={}", flow.state)));
+        assert!(
+            !link.contains("private") && !link.contains("hint") && !link.contains(&flow.verifier)
+        );
+        if id == "openai" {
+            assert!(
+                flow.redirect_location()
+                    .contains("id_token_hint=user-private")
+            );
+            assert!(link.contains("client_id=oaiapp_fixture"));
+        }
+        let response = format!("{}?code=returned&state={}", flow.redirect, flow.state);
+        assert!(flow.accepts(&response));
+        assert!(!flow.accepts(&response.replace("45207", "45208")));
+        assert!(!flow.accepts(&response.replace(&flow.state, "unrelated")));
+        assert!(!flow.accepts(&format!("{response}&state=second")));
+        assert!(!flow.accepts("returned"));
+    }
 }
 
 #[test]

@@ -205,6 +205,8 @@ pub fn billing_plan(id: &str, account: bool) -> Option<&'static str> {
         "kimi-coding" | "kimi-code-global" => "Kimi Code plan",
         "opencode-go" => "OpenCode Go plan",
         "stencil" => "Stencil Cloud",
+        "stepfun-plan" => "Step Plan",
+        "stepfun-plan-cn" => "Step Plan (China)",
         "zai" | "zai-coding-cn" | "zhipu-coding-plan" => "GLM Coding Plan",
         "minimax-code" | "minimax-code-cn" => "MiniMax plan",
         "alibaba-coding-plan" => "Alibaba Coding Plan",
@@ -581,6 +583,41 @@ mod tests {
             "sk-fake-credential-1234",
         ] {
             assert!(!safe_model_label(value));
+        }
+    }
+
+    #[test]
+    fn stepfun_keys_are_bound_to_one_region_and_billing_method() {
+        let routes = [
+            ("stepfun", "STEPFUN_API_KEY", "https://api.stepfun.ai/v1"),
+            (
+                "stepfun-cn",
+                "STEPFUN_CN_API_KEY",
+                "https://api.stepfun.com/v1",
+            ),
+            (
+                "stepfun-plan",
+                "STEPFUN_PLAN_API_KEY",
+                "https://api.stepfun.ai/step_plan/v1",
+            ),
+            (
+                "stepfun-plan-cn",
+                "STEPFUN_PLAN_CN_API_KEY",
+                "https://api.stepfun.com/step_plan/v1",
+            ),
+        ];
+        for (id, env, base) in routes {
+            let provider = PiProvider::find(id).unwrap();
+            let plan = base.contains("/step_plan/");
+            assert!(is_provider_credential_env(env));
+            assert!(provider.spec().refresh);
+            assert!(provider.model("step-5").is_some());
+            assert!(provider.models().all(|(_, model)| model.base == base));
+            assert_eq!(AuthSource::SavedKey.plan(id).is_some(), plan);
+            assert_eq!(AuthSource::Environment.plan(id).is_some(), plan);
+            for (_, other, _) in routes {
+                assert_eq!(provider.accepts_key(other), other == env, "{id} {other}");
+            }
         }
     }
 

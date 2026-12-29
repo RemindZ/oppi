@@ -275,9 +275,17 @@ pub(crate) fn status(session: &ShellSession, provider: &ProviderConfig, title: &
             let remaining = w.remaining_percent();
             limits
                 .push(json!({"label":w.label,"remainingPercent":remaining,"resetsAt":w.resets_at}));
-            let label = remaining
+            let mut label = remaining
                 .map(|p| format!("{p:.0}% left"))
                 .unwrap_or_else(|| "Unknown".into());
+            if let Some(at) = w.resets_at {
+                let reset = format_reset_epoch(at);
+                if reset == "now" {
+                    label.push_str(" · reset due");
+                } else {
+                    label.push_str(&format!(" · resets in {reset}"));
+                }
+            }
             r.add(
                 "Usage",
                 format!("{} limit", w.label),

@@ -208,12 +208,12 @@ test("Claude browser login will not replace an OPPi-managed profile", async t =>
   assert.equal(calls.length,0);
 });
 
-test("Claude and OpenRouter code entry only accept a response in the private terminal", async t => {
-  for (const id of ["anthropic","openrouter"]) for (const textMode of [true, false]) {
+test("manual sign-in only accepts a response in the private terminal", async t => {
+  for (const id of ["anthropic","openrouter","openai","google","kilo","gitlab-duo"]) for (const textMode of [true, false]) {
     const {calls,root}=await runSession(t,{
       offline:true, textMode, providerKeys:true,
       input:`/login account ${id} studio --no-browser\n/exit\n`,
-      expectedError:/code entry requires the interactive terminal/
+      expectedError:/requires the interactive terminal/
     });
     assert.equal(existsSync(join(root,"agent","oppi-accounts.dat")),false);
     assert.equal(calls.length,0);

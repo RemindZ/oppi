@@ -2017,6 +2017,16 @@ pub(super) fn slash_arg_suggestions(command: &str, args: &str) -> Vec<SlashPalet
                     "Claude.ai plan, Anthropic API or cloud",
                 ),
                 arg_item(
+                    "claude check",
+                    "/login claude check",
+                    "Check Claude Code and review local changes",
+                ),
+                arg_item(
+                    "claude forget",
+                    "/login claude forget",
+                    "Revoke a Claude file approval without signing out",
+                ),
+                arg_item(
                     "codex/chatgpt",
                     "/login subscription codex",
                     "Use an existing Codex login or a registered app",
@@ -2137,6 +2147,13 @@ pub(super) fn slash_arg_suggestions(command: &str, args: &str) -> Vec<SlashPalet
                     &format!("/login account {id}"),
                     "Browser login · optional profile name",
                 ));
+                if *id != "openrouter" {
+                    items.push(arg_item(
+                        &format!("account {id} --no-browser"),
+                        &format!("/login account {id} --no-browser"),
+                        "Open the link yourself · private redirect field",
+                    ));
+                }
             }
             items.push(arg_item(
                 "account kilo --usage",
@@ -2200,6 +2217,16 @@ pub(super) fn slash_arg_suggestions(command: &str, args: &str) -> Vec<SlashPalet
             items
         }
         "/logout" => vec![
+            arg_item(
+                "subscription",
+                "/logout subscription ",
+                "Disconnect the selected plan and keep the client signed in",
+            ),
+            arg_item(
+                "subscription claude",
+                "/logout subscription claude",
+                "Disconnect Claude.ai here. Add --sign-out to review signing out of Claude Code",
+            ),
             arg_item(
                 "manage",
                 "/logout manage",

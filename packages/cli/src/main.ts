@@ -31,11 +31,8 @@ const HOPPI_LEGACY_PACKAGE_NAME = "hoppi-memory";
 const HOPPI_PACKAGE_SPEC = `${HOPPI_PACKAGE_NAME}@^0.1.0`;
 const RUNTIME_WORKER_MEMORY_CONTEXT_MAX_BYTES = 12_000;
 const RUNTIME_WORKER_MEMORY_QUERY_MAX_CHARS = 4_000;
-function updateTarget(env: Env) {
-  return env.OPPI_NATIVE_LAUNCHER === "1"
-    ? { packageName: "@oppiai/native", command: "oppi-native update", cache: "native-update-check.json" }
-    : { packageName: "@oppiai/cli", command: "oppi update", cache: "update-check.json" };
-}
+const UPDATE_PACKAGE = "@oppiai/native";
+const UPDATE_COMMAND = "oppi update";
 const OPPI_CHANGELOG_URL = "https://github.com/RemindZ/oppi/blob/main/CHANGELOG.md";
 const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const UPDATE_NOTICE_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -178,7 +175,7 @@ function managedPackagesDir(env: Env = process.env, cwd = process.cwd()): string
 }
 
 function updateCheckCachePath(env: Env = process.env, cwd = process.cwd()): string {
-  return join(resolveOppiHome(env, cwd), updateTarget(env).cache);
+  return join(resolveOppiHome(env, cwd), "native-update-check.json");
 }
 
 function readUpdateCheckCache(path: string): UpdateCheckCache {
@@ -373,7 +370,7 @@ function isDue(timestamp: string | undefined, now: Date, intervalMs: number): bo
 function npmRegistryLatestUrl(env: Env): string {
   const registry = (env.npm_config_registry || env.NPM_CONFIG_REGISTRY || "https://registry.npmjs.org/").trim() || "https://registry.npmjs.org/";
   const normalized = registry.endsWith("/") ? registry : `${registry}/`;
-  return `${normalized}${encodeURIComponent(updateTarget(env).packageName).replace("%2F", "%2f")}/latest`;
+  return `${normalized}${encodeURIComponent(UPDATE_PACKAGE).replace("%2F", "%2f")}/latest`;
 }
 
 async function fetchLatestCliVersion(env: Env, timeoutMs: number): Promise<string | undefined> {
@@ -439,7 +436,7 @@ export async function checkForUpdateInfo(options: { env?: Env; cwd?: string; cur
 
   nextCache = { ...nextCache, lastShownAt: now.toISOString(), latestVersion };
   writeUpdateCheckCache(path, nextCache);
-  return { currentVersion, latestVersion, updateCommand: updateTarget(env).command, changelogUrl: OPPI_CHANGELOG_URL };
+  return { currentVersion, latestVersion, updateCommand: UPDATE_COMMAND, changelogUrl: OPPI_CHANGELOG_URL };
 }
 
 export async function checkForUpdateNotice(options: { env?: Env; cwd?: string; currentVersion?: string; now?: Date; timeoutMs?: number } = {}): Promise<string | undefined> {
@@ -1662,14 +1659,13 @@ function npmSpawnCommand(args: string[]): { command: string; args: string[] } {
 
 async function runUpdateCommand(command: Extract<OppiCommand, { type: "update" }>): Promise<number> {
   const currentVersion = cliVersion();
-  const target = updateTarget(process.env);
   const latestVersion = await fetchLatestCliVersion(process.env, 10_000);
   const updateAvailable = latestVersion ? compareVersions(latestVersion, currentVersion) > 0 : null;
   const payload = {
     currentVersion,
     latestVersion,
     updateAvailable,
-    updateCommand: target.command,
+    updateCommand: UPDATE_COMMAND,
     changelogUrl: OPPI_CHANGELOG_URL,
   };
 
@@ -1697,7 +1693,7 @@ async function runUpdateCommand(command: Extract<OppiCommand, { type: "update" }
   console.log(`Updating OPPi from ${currentVersion} to ${latestVersion}...`);
   console.log(`Changelog: ${OPPI_CHANGELOG_URL}`);
 
-  const npm = npmSpawnCommand(["install", "-g", `${target.packageName}@latest`]);
+  const npm = npmSpawnCommand(["install", "-g", `${UPDATE_PACKAGE}@latest`]);
   return new Promise((resolveUpdate) => {
     const child = spawn(npm.command, npm.args, { stdio: "inherit", env: process.env });
     child.on("error", (error: Error) => {
@@ -4087,7 +4083,6 @@ async function runNativesCommand(command: Extract<OppiCommand, { type: "natives"
 }
 
 async function runHindsightCommand(command: Extract<OppiCommand, { type: "mem" }>): Promise<number> {
-  const mem = process.env.OPPI_NATIVE_LAUNCHER === "1" ? "oppi-native mem" : "oppi mem";
   const session = new HindsightSession(process.cwd(), { ...process.env, OPPI_SERVER_BIN: resolveOppiServerBin() });
   try {
     if (memoryBackend() !== "hindsight") throw new Error("Use OPPI_MEMORY_BACKEND=hindsight or open native OPPi for embedded memory.");
@@ -4097,8 +4092,7 @@ async function runHindsightCommand(command: Extract<OppiCommand, { type: "mem" }
       const result = await manageHindsight(process.cwd(), op === "install" ? "start" : op, args,
         { ...process.env, OPPI_SHELL_BIN: resolveOppiShellBin() });
       const message = result.replaceAll("oppi --start-hindsight", "oppi mem install")
-        .replaceAll("oppi --update-hindsight", "oppi mem update").replaceAll("oppi --rollback-hindsight", "oppi mem rollback")
-        .replaceAll("oppi mem ", mem + " ");
+        .replaceAll("oppi --update-hindsight", "oppi mem update").replaceAll("oppi --rollback-hindsight", "oppi mem rollback");
       if (command.json) console.log(JSON.stringify({
         ok: true, backend: "hindsight", action: op, ...(op === "install" ? { started: !!command.yes } : { confirmed: !!command.yes }), message
       }, null, 2));
@@ -4134,8 +4128,8 @@ async function runHindsightCommand(command: Extract<OppiCommand, { type: "mem" }
     ].join("\n"));
     return 0;
   } catch (error) {
-    const message = redactText(error instanceof Error ? error.message : String(error)).replaceAll("oppi mem ", mem + " ");
-    const next = `Check OPPI_HINDSIGHT_URL or review local Docker setup with ${mem} install.`;
+    const message = redactText(error instanceof Error ? error.message : String(error));
+    const next = "Check OPPI_HINDSIGHT_URL or review local Docker setup with oppi mem install.";
     if (command.json) console.log(JSON.stringify({ ok: false, backend: "hindsight", error: message, next }));
     else console.error(message + "\n" + next);
     return 1;
@@ -4248,7 +4242,7 @@ Environment:
   OPPI_SYSTEM_PROMPT_VARIANT off | a | b | caveman for direct-worker prompt A/B
 
 Updates:
-  oppi update             Install the latest @oppiai/cli from npm
+  oppi update             Install the latest @oppiai/native from npm
   oppi update --check     Check npm and print the OPPi changelog link
 
 Native helper examples:

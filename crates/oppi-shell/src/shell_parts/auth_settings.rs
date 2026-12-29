@@ -293,41 +293,29 @@ pub(super) fn fetch_live_usage(
     allow_refresh: bool,
 ) -> Result<NativeLiveUsage, String> {
     use oppi_core::accounts::allowance;
-    if let Some(client) = config.bridge() {
-        let details = client
-            .usage(&config.auth_source)?
-            .into_iter()
-            .enumerate()
-            .map(|(i, value)| (if i == 0 { "Account" } else { "Usage" }.into(), value))
-            .collect();
-        return Ok(NativeLiveUsage {
-            source: config.flavor.id().into(),
-            plan_type: None,
-            five_hour: None,
-            weekly: None,
-            details,
-            fetched_at_ms: current_time_ms().unwrap_or_default(),
-        });
-    }
-    let limits = match config.flavor {
-        DirectProviderFlavor::Catalog(p) => {
-            allowance::fetch(p, &config.auth_source, config.api_key_env.as_deref())?
+    let limits = if let Some(client) = config.bridge() {
+        client.usage(&config.auth_source)?
+    } else {
+        match config.flavor {
+            DirectProviderFlavor::Catalog(p) => {
+                allowance::fetch(p, &config.auth_source, config.api_key_env.as_deref())?
+            }
+            DirectProviderFlavor::GitHubCopilot => allowance::copilot(&config.auth_source)?,
+            _ => return fetch_openai_codex_live_usage(config, allow_refresh),
         }
-        DirectProviderFlavor::GitHubCopilot => allowance::copilot(&config.auth_source)?,
-        _ => return fetch_openai_codex_live_usage(config, allow_refresh),
     };
-    let window = |label: &str, left: Option<f64>| {
+    let window = |label: &str, left: Option<f64>, resets_at| {
         left.map(|left| NativeUsageWindow {
             label: label.into(),
             used_percent: Some(100. - left),
-            resets_at: None,
+            resets_at,
         })
     };
     Ok(NativeLiveUsage {
         source: config.flavor.id().into(),
         plan_type: None,
-        five_hour: window("5h", limits.five_hour_left),
-        weekly: window("week", limits.week_left),
+        five_hour: window("5h", limits.five_hour_left, limits.five_hour_reset),
+        weekly: window("week", limits.week_left, limits.week_reset),
         details: limits.details,
         fetched_at_ms: current_time_ms().unwrap_or_default(),
     })
@@ -588,7 +576,10 @@ fn oauth_random_bytes<const N: usize>() -> Result<[u8; N], String> {
     Ok(bytes)
 }
 
-pub(super) fn create_codex_oauth_flow(client: &str) -> Result<(String, String, String), String> {
+pub(super) fn create_codex_oauth_flow(
+    client: &str,
+    redirect: &str,
+) -> Result<(String, String, String), String> {
     let verifier = URL_SAFE_NO_PAD.encode(oauth_random_bytes::<32>()?);
     let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
     let challenge = URL_SAFE_NO_PAD.encode(digest.as_ref());
@@ -599,7 +590,7 @@ pub(super) fn create_codex_oauth_flow(client: &str) -> Result<(String, String, S
     let params = [
         ("response_type", "code"),
         ("client_id", client),
-        ("redirect_uri", OPENAI_CODEX_REDIRECT_URI),
+        ("redirect_uri", redirect),
         ("scope", OPENAI_CODEX_SCOPE),
         ("code_challenge", challenge.as_str()),
         ("code_challenge_method", "S256"),
@@ -718,23 +709,36 @@ pub(super) fn write_oauth_http_response(stream: &mut TcpStream, status: &str, me
 
 pub(super) struct CodexOAuthListener {
     pub(super) listener: TcpListener,
-    pub(super) host: String,
+    pub(super) redirect: String,
 }
 
 impl CodexOAuthListener {
     pub(super) fn bind() -> Result<Self, String> {
         let host = env::var("PI_OAUTH_CALLBACK_HOST").unwrap_or_default();
-        let host=match host.trim() {
-            ""|"localhost"=>std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-            other=>other.parse::<std::net::IpAddr>().ok().filter(|ip|ip.is_loopback()).ok_or("PI_OAUTH_CALLBACK_HOST must be a loopback address. For remote sign-in, forward localhost port 1455 or use --device.")?,
+        let host = match host.trim() {
+            "" | "localhost" => std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            other => other.parse::<std::net::IpAddr>().ok().filter(|ip| ip.is_loopback()).ok_or(
+                "PI_OAUTH_CALLBACK_HOST must be a loopback address. Forward localhost ports 1455 and 1457 or use --device.",
+            )?,
         };
-        let listener = TcpListener::bind((host, 1455))
-            .map_err(|error| format!("bind OAuth callback at {host}:1455: {error}"))?;
-        let host = host.to_string();
+        Self::bind_ports(host, 1455, 1457)
+    }
+
+    pub(super) fn bind_ports(
+        host: std::net::IpAddr,
+        primary: u16,
+        fallback: u16,
+    ) -> Result<Self, String> {
+        let listener = match TcpListener::bind((host, primary)) {
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => TcpListener::bind((host, fallback)),
+            result => result,
+        }.map_err(|error| format!("Cannot bind ChatGPT callback on {host} ({primary} or {fallback}). Use --device. {error}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let redirect = format!("http://localhost:{port}/auth/callback");
         listener
             .set_nonblocking(true)
             .map_err(|error| format!("configure OAuth callback listener: {error}"))?;
-        Ok(Self { listener, host })
+        Ok(Self { listener, redirect })
     }
 
     pub(super) fn wait_for_code(
@@ -748,8 +752,8 @@ impl CodexOAuthListener {
             match self.listener.accept() {
                 Ok((mut stream, _addr)) => {
                     let path = match read_http_request_path(&mut stream) {
-                        Ok(path) => path,
-                        Err(_) => {
+                        Ok(path) if path.starts_with("/auth/callback?") => path,
+                        _ => {
                             // Browsers can open and close a speculative connection before the redirect.
                             write_oauth_http_response(
                                 &mut stream,
@@ -781,8 +785,8 @@ impl CodexOAuthListener {
             }
         }
         Err(format!(
-            "Timed out waiting for the browser OAuth callback from ChatGPT/Codex at http://{}:1455/auth/callback.",
-            self.host
+            "Timed out waiting for the browser OAuth callback from ChatGPT/Codex at {}.",
+            self.redirect
         ))
     }
 }

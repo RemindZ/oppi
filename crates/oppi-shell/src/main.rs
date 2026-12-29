@@ -96,7 +96,6 @@ const MERIDIAN_DEFAULT_MODEL: &str = CLAUDE_MAIN_DEFAULT_MODEL;
 const MERIDIAN_API_KEY_ENV: &str = "OPPI_MERIDIAN_API_KEY";
 const OPENAI_CODEX_PROVIDER_ID: &str = "openai-codex";
 const OPENAI_CODEX_AUTHORIZE_URL: &str = "https://auth.openai.com/oauth/authorize";
-const OPENAI_CODEX_REDIRECT_URI: &str = "http://localhost:1455/auth/callback";
 const OPENAI_CODEX_SCOPE: &str = "openid profile email offline_access";
 const OPENAI_CODEX_DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api";
 const USAGE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);

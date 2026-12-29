@@ -96,7 +96,8 @@ const routeHelp = Object.fromEntries(
 );
 const notes = {
   anthropic:
-    "For another Claude.ai plan use Add Claude.ai profile in /login claude. Claude Code keeps the logins separate. For API billing, use a Claude Console workspace. A developer profile requires a configured SDK profile, or a trusted ant executable for browser or code sign-in. Organization keys require a workspace ID. Check the destination in /usage. " +
+    "On Windows, use /login claude check to inspect Claude Code. OPPi recognizes a verified Any Buddy pet change. Review other digest mismatches and cancel if unsure. Revoke a file approval with /login claude forget. " +
+    "For another Claude.ai plan use Add Claude.ai profile in /login claude. Claude Code keeps the logins separate. Open /usage to check available plan limits, resets and usage credits without a model prompt. For API billing, use a Claude Console workspace. A developer profile requires a configured SDK profile, or a trusted ant executable for browser or code sign-in. Organization keys require a workspace ID. " +
     href("https://code.claude.com/docs/en/legal-and-compliance", "Review Claude.ai plan terms") +
     ".",
   google:
@@ -182,6 +183,7 @@ const rows = parity
         ["Work SSO", "/login subscription claude login --sso --name work"],
         ["Plan worker", "oppi-rs --provider anthropic --auth bridge:work --model sonnet"],
         ["All options", "/login claude"],
+        ["Check file", "/login claude check"],
         ["Console profile", "/login account anthropic work"],
         ["New browser", "/login account anthropic work --browser"],
         ["By code", "/login account anthropic work --no-browser"],
@@ -202,6 +204,7 @@ const rows = parity
     if (id === "openai-codex")
       cmd.push(["Browser", "/login subscription codex"], ["Device", "/login subscription codex --device"]);
     if (browser.has(id)) cmd.push(["Browser", "/login account " + id]);
+    if (browser.has(id) && id !== "openrouter") cmd.push(["Open link yourself", "/login account " + id + " --no-browser"]);
     if (device.has(id)) cmd.push(["Device", "/login account " + id + (browser.has(id) ? " --device" : "")]);
     if (cloud.has(id)) cmd.push(["Cloud", "/login cloud " + id]);
     if (
@@ -265,7 +268,7 @@ const fields = {
   LOCAL: rows.filter((r) => r.local).length,
   TOOLS: rows.filter((r) => r.tool).length,
   PI: snapshot.match(/\[Pi ([\d.]+)\]/)[1],
-  OMP: snapshot.match(/\[Oh My Pi ([\d.]+)\]/)[1],
+  OMP: snapshot.match(/\[Oh My Pi ((?:after )?[\d.]+)\]/)[1],
   SOURCE: md(snapshot),
   LICENSES: escape(proto("pi-providers.LICENSE") + "\n\n" + proto("omp-providers.LICENSE")),
   ROWS: JSON.stringify(rows).replaceAll("<", "\\u003c"),

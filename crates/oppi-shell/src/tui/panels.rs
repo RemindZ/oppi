@@ -756,7 +756,11 @@ impl NativeTuiState {
         self.overlay_error.as_deref()
     }
 
-    pub(crate) fn poll_panel(&mut self, session: &ShellSession, provider: &ProviderConfig) {
+    pub(crate) fn poll_panel(&mut self, session: &mut ShellSession, provider: &ProviderConfig) {
+        if let Some((review, resume)) = session.claude_review.take() {
+            self.review_claude(review, resume);
+            return;
+        }
         let Some(TuiOverlay::Panel(panel)) = self.overlay.as_mut() else {
             return;
         };

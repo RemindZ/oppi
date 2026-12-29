@@ -43,6 +43,9 @@ const hosts = {
   "snowflake": "snowflake-account.invalid",
   "stencil": "cloud.stencil.so",
   "stepfun": "api.stepfun.ai",
+  "stepfun-cn": "api.stepfun.com",
+  "stepfun-plan": "api.stepfun.ai",
+  "stepfun-plan-cn": "api.stepfun.com",
   "subq": "api.subq.ai",
   "synthetic": "api.synthetic.new",
   "umans": "api.code.umans.ai",
@@ -71,7 +74,8 @@ export const refreshable = new Set([
   "moonshotai", "moonshotai-cn", "nanogpt", "novita", "nvidia", "ollama-cloud",
   "openai", "opencode", "opencode-go", "openrouter", "qianfan", "qwen-portal",
   "radius", "refuseless", "sakana", "sambanova", "sarvam", "scaleway",
-  "stencil", "stepfun", "subq", "synthetic", "together", "venice",
+  "stencil", "stepfun", "stepfun-cn", "stepfun-plan", "stepfun-plan-cn",
+  "subq", "synthetic", "together", "venice",
   "vercel-ai-gateway", "verda", "wafer-serverless", "xai", "yolo-auto", "zai",
   "zai-coding-cn", "zenmux", "zhipu-coding-plan",
 ]);
@@ -248,6 +252,10 @@ export function ompCatalog(checkout,aliases,pi) {
       const url = new URL(endpoint.replace("{region}","us-east-1"));
       assert.equal(url.origin,"https://"+hosts[id].replace("{region}","us-east-1"),id);
       assert.ok(!url.username && !url.password && !url.search && !url.hash);
+      // Step Plan and metered requests share a host. Never let a model update change billing.
+      if (id.startsWith("stepfun")) {
+        assert.equal(url.pathname, id.startsWith("stepfun-plan") ? "/step_plan/v1" : "/v1", id);
+      }
       // The free Cline overlays can require official product identity. Use the public pass namespace only.
       if (id==="cline-pass" && key.includes("/")) continue;
       // The published Kilo Gateway accepts both issued tokens and personal keys.

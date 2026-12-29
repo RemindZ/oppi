@@ -164,6 +164,36 @@ mod tests {
     }
 
     #[test]
+    fn claude_windows_survive_tool_steps_without_new_quota_events() {
+        let mut usage = NativeUsageState::default();
+        for (key, pct) in [
+            ("planFiveHourRemaining", "79"),
+            ("planWeekRemaining", "42"),
+            ("totalTokens", "38"),
+        ] {
+            usage.observe_provider_diagnostic(
+                "t",
+                &report(
+                    "anthropic",
+                    &[
+                        ("component", "provider"),
+                        ("billing", "subscription"),
+                        ("authSource", "bridge:work"),
+                        (key, pct),
+                        ("planWeekResetsAt", "1893456000"),
+                    ],
+                ),
+            );
+        }
+        assert_eq!(usage.session_footer_label(), "usage 5h 79% left");
+        assert_eq!(
+            usage.weekly_footer_label().as_deref(),
+            Some("week 42% left")
+        );
+        assert!(usage.panel_limits_line().contains("week 42% left reset="));
+    }
+
+    #[test]
     fn claude_receipts_use_the_selected_billing_source() {
         for (source, expected) in [
             ("bridge", "Claude.ai plan"),
@@ -208,6 +238,8 @@ mod tests {
             "zhipu-coding-plan",
             "minimax-code",
             "coralbricks-subscription",
+            "stepfun-plan",
+            "stepfun-plan-cn",
         ] {
             let mut receipt = TurnUsage::default();
             receipt.observe(&report(

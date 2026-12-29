@@ -25,7 +25,7 @@ pub(super) fn isolate(cmd: &mut Command, project: Option<&str>) -> Result<(), St
     Ok(())
 }
 
-fn allowance(v: &Value) -> Result<(u64, u64), String> {
+fn plan_body(v: &Value) -> Result<&Value, String> {
     let body = v
         .get("subscription")
         .or_else(|| v.get("usage"))
@@ -33,10 +33,15 @@ fn allowance(v: &Value) -> Result<(u64, u64), String> {
     for value in [v, body] {
         if value["isApiKey"] == true
             || value["isUsingOverage"] == true
-            || matches!(
-                value["billing"].as_str(),
-                Some("api" | "api_key" | "pay_as_you_go")
-            )
+            || value["billing"].as_str().is_some_and(|s| {
+                matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "api" | "api_key" | "pay_as_you_go" | "payasyougo"
+                )
+            })
+            || value["tier"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("api"))
             || value
                 .get("apiKeySource")
                 .is_some_and(|s| !s.is_null() && s != "none")
@@ -44,10 +49,12 @@ fn allowance(v: &Value) -> Result<(u64, u64), String> {
             return Err(PLAN.into());
         }
     }
-    if body["tier"]
-        .as_str()
-        .is_none_or(|t| t.trim().is_empty() || t.eq_ignore_ascii_case("api"))
-    {
+    Ok(body)
+}
+
+fn allowance(v: &Value) -> Result<(u64, u64), String> {
+    let body = plan_body(v)?;
+    if body["tier"].as_str().is_none_or(|t| t.trim().is_empty()) {
         return Err(PLAN.into());
     }
     let remaining = |key: &str| {
@@ -62,7 +69,7 @@ fn allowance(v: &Value) -> Result<(u64, u64), String> {
     Ok((remaining("window")?, remaining("weekly")?))
 }
 
-pub(super) fn status(run: &Run<'_>, sending: bool) -> Result<Option<String>, String> {
+pub(super) fn windows(run: &Run<'_>, sending: bool) -> Result<Option<(u64, u64)>, String> {
     let (code, raw) = run.probe(&["usage", "--json"])?;
     if code.code() == Some(1) {
         return Ok(None);
@@ -77,9 +84,7 @@ pub(super) fn status(run: &Run<'_>, sending: bool) -> Result<Option<String>, Str
             "Muse Code plan limit reached. Check /usage and wait for the next reset.".into(),
         );
     }
-    Ok(Some(format!(
-        "Muse Code · 5h {window}% left · week {weekly}% left"
-    )))
+    Ok(Some((window, weekly)))
 }
 
 pub(super) fn models(run: &Run<'_>) -> Result<Vec<(String, String)>, String> {
@@ -115,7 +120,7 @@ pub(super) fn turn(
     provider: &OpenAiCompatibleModelProvider,
     updates: Option<&mpsc::SyncSender<String>>,
 ) -> Result<Reply, RuntimeError> {
-    status(run, true)
+    windows(run, true)
         .map_err(failed)?
         .ok_or_else(|| failed(run.client.reconnect()))?;
     let text::Input {
@@ -208,7 +213,11 @@ pub(super) fn turn(
                     if let Some(u) = usage.as_mut() {
                         u.cached = model["cached_tokens"].as_i64().filter(|n| *n >= 0);
                     }
-                    left = allowance(&p["allowance"]).ok();
+                    plan_body(p)?;
+                    plan_body(model)?;
+                    if !p["allowance"].is_null() {
+                        left = Some(allowance(&p["allowance"])?);
+                    }
                 }
                 "run_terminal" if configured && p["terminal"] == "completed" => {
                     terminal = Some(p["text"].as_str().ok_or(BROKEN)?.to_owned())
@@ -232,7 +241,10 @@ pub(super) fn turn(
     if let Some((window, weekly)) = left {
         reply
             .limits
-            .insert("planRemaining".into(), window.min(weekly).to_string());
+            .insert("planFiveHourRemaining".into(), window.to_string());
+        reply
+            .limits
+            .insert("planWeekRemaining".into(), weekly.to_string());
     }
     Ok(reply)
 }

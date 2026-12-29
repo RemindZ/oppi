@@ -2,7 +2,7 @@
 
 Optional native-helper probes, benchmarks, and JS fallbacks for OPPi.
 
-This is not the Rust-first end-user launcher. The side-by-side native preview package is `@oppiai/native`, which installs `oppi-native`/`oppi-rs` and bundles `oppi-shell` plus `oppi-server` binaries.
+This is not the Rust-first end-user launcher. The end-user package is `@oppiai/native`, which installs `oppi`, `oppi-native` and `oppi-rs` and bundles `oppi-shell` plus `oppi-server` binaries.
 
 ## Stage 4 stance
 

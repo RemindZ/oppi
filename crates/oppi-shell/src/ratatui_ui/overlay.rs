@@ -71,7 +71,8 @@ pub(super) fn render_settings_overlay(
             || title.starts_with("Hoppi")
             || title.starts_with("settings ›")
             || title == "permissions");
-    let desired = if speed || (setting && !roomy) {
+    let confirmation = title.starts_with("confirm ›");
+    let desired = if speed || confirmation || (setting && !roomy) {
         // Keep both alternatives and the full comparison visible as selection changes.
         let details = view
             .overlay_items
@@ -79,7 +80,7 @@ pub(super) fn render_settings_overlay(
             .map(|item| wrap_plain(&item.detail, usize::from(width).saturating_sub(6)).len())
             .max()
             .unwrap_or(0);
-        indices.len() + 4 + details + usize::from(setting)
+        (indices.len() + 4 + details + usize::from(setting)).max(9)
     } else if roomy {
         (list_rows + 6 + usize::from(grouped || setting)).max(if setting { 15 } else { 14 })
     } else {
@@ -159,7 +160,7 @@ pub(super) fn render_settings_overlay(
     }
     let footer_rows = usize::from(rows > 1);
     let divider = usize::from(rows >= 7);
-    let detail_rows = if speed {
+    let detail_rows = if speed || confirmation {
         rows.saturating_sub(lines.len() + indices.len() + divider + footer_rows)
     } else if setting {
         let detail = selected.map_or("", |item| item.detail.as_str());
@@ -224,7 +225,9 @@ pub(super) fn render_settings_overlay(
     let detail = selected
         .map(|item| item.detail.as_str())
         .unwrap_or_default();
-    let style = if detail.starts_with("Error:") {
+    let style = if confirmation && detail.starts_with("Claude Code signature mismatch") {
+        Style::new().fg(theme.orange).bold()
+    } else if detail.starts_with("Error:") {
         Style::new().fg(theme.red).bold()
     } else {
         Style::new().fg(theme.fg)

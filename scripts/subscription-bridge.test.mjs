@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -63,6 +64,8 @@ test("OPPi subscription clients", { timeout: 180000 }, async (t) => {
     copyFileSync(local, join(root, name + suffix));
   const env = {
     PATH: root,
+    // The local stand-in has no publisher. Trust only the exact binary we just built.
+    OPPI_CLAUDE_CODE_SHA256: createHash("sha256").update(readFileSync(local)).digest("hex"),
     HOME: root,
     USERPROFILE: root,
     APPDATA: root,
@@ -269,7 +272,15 @@ test("OPPi subscription clients", { timeout: 180000 }, async (t) => {
           assert.match(output, /17 remaining/);
         }
         if (id === "meta") assert.match(output, /5h 83% left · week 54% left/);
-        if (id === "claude") assert.match(log, /replayed/);
+        if (id === "claude") {
+          assert.match(log, /replayed/);
+          assert.equal(log.match(/plan usage/g)?.length, 1);
+          assert.match(output, /5h 74% left reset=2h\d+m/);
+          assert.match(output, /week 39% left reset=4d \d+h/);
+          assert.match(output, /Opus week 19% left/);
+          assert.match(output, /Usage credits (?:on · )?\$2\.35 of \$10\.00/);
+          assert.doesNotMatch(output, /1001\.56/);
+        }
         if (id === "copilot-cli") assert.match(output, /2\.50 AI credits/);
         if (id === "vibe") assert.match(log, /checked fallback/);
       },
@@ -380,6 +391,7 @@ test("OPPi subscription clients", { timeout: 180000 }, async (t) => {
           "truncated",
           "foreign",
           "overage",
+          ...(id === "meta" ? ["change-billing", "mid-overage"] : []),
           ...(id === "kiro"
             ? [
                 "wrong-model",
@@ -528,6 +540,20 @@ test("OPPi subscription clients", { timeout: 180000 }, async (t) => {
       },
     );
   }
+  await t.test("Claude and Grok stop before replaying a tool result to another account", () => {
+    for (const [provider, model, mode] of [
+      ["claude-subscription", "sonnet", "switch-user"],
+      ["claude-subscription", "sonnet", "switch-org"],
+      ["grok-subscription", "grok-4.7", "switch-user"],
+    ]) {
+      const { output, log } = run(mode, ["--provider", provider, "--model", model, "Check my note"], "", false);
+      assert.match(output, /changed/i);
+      assert.equal(log.split("turn " + model).length, 2, log);
+      assert.doesNotMatch(log, /replayed/);
+      assert.match(output, /only-the-project-knows/);
+      assert.doesNotMatch(output, /Verified reply/);
+    }
+  });
   await t.test("Claude effort follows the signed-in model inventory across refresh, selection and retries", () => {
     const { output, log } = run("rotate", ["--mock", "--line"], [
       "/login subscription claude",
@@ -547,6 +573,48 @@ test("OPPi subscription clients", { timeout: 180000 }, async (t) => {
     assert.doesNotMatch(output, /not-an-effort/);
     assert.equal(log.split("effort xhigh").length, 3, log);
     assert.match(log, /replayed/);
+  });
+  await t.test("Muse still works when the response omits optional allowance details", () => {
+    const { output } = run("no-allowance", ["--provider", "muse-code", "--model", "muse-spark-1.3", "Check my note"]);
+    assert.match(output, /Verified reply/);
+  });
+  await t.test("Claude usage stays read-only and reports missing meters without guessing", () => {
+    const { output, log } = run("no-meters", ["--mock", "--line"],
+      "/login subscription claude\n/usage\n/exit\n");
+    assert.match(log, /plan usage/);
+    assert.doesNotMatch(log, /turn |replayed/);
+    assert.match(output, /Claude Code did not report plan limits/);
+    assert.doesNotMatch(output, /\d+% left/);
+  });
+  await t.test("Claude pins the selected executable before checking credentials", () => {
+    const inspection = run("ok", ["--mock", "--line"], "/login claude check\n/exit\n");
+    assert.match(inspection.output, /Client check passed/);
+    assert.equal(inspection.log, "");
+    const rejected = run("ok", ["--mock", "--line"], "/login claude check\n/exit\n", false, {
+      OPPI_CLAUDE_CODE_SHA256: "0".repeat(64),
+    });
+    assert.match(rejected.output, /OPPI_CLAUDE_CODE_SHA256 must match/);
+    assert.equal(rejected.log, "");
+    const args = ["--provider", "claude-subscription", "--model", "sonnet", "--json", "Check my note"];
+    const inside = join(project, "claude" + suffix);
+    copyFileSync(local, inside);
+    for (const overrides of [
+      { OPPI_CLAUDE_CODE_CLI: "claude" + suffix },
+      { OPPI_CLAUDE_CODE_CLI: join(root, "unavailable", "claude" + suffix) },
+      { OPPI_CLAUDE_CODE_CLI: inside },
+      { OPPI_CLAUDE_CODE_CLI: join(root, "agy" + suffix) },
+      { OPPI_CLAUDE_CODE_SHA256: "0".repeat(64) },
+      { OPPI_CLAUDE_CODE_SHA256: "invalid" },
+      ...(process.platform === "win32" ? [{ OPPI_CLAUDE_CODE_SHA256: undefined }] : []),
+    ]) {
+      const { log, output } = run("ok", args, "", false, overrides);
+      assert.equal(log, "");
+      assert.match(output, /OPPI_CLAUDE_CODE_|signature/);
+    }
+    const explicit = { OPPI_CLAUDE_CODE_CLI: local, PATH: project };
+    const chosen = run("ok", args, "", true, explicit);
+    assert.match(chosen.log, /turn sonnet/);
+    assert.match(chosen.output, /Verified reply/);
   });
   await t.test("Claude.ai named plans bind sign-in, discovery, replay and logout to the selected profile", () => {
     const plan = (name) => join(root, ".oppi", "claude-plan-" + name);
@@ -613,6 +681,45 @@ test("OPPi subscription clients", { timeout: 180000 }, async (t) => {
       if (mode === "expired") assert.match(bad.output, /--name work/);
     }
     writeFileSync(file, JSON.stringify({ oppi: { memory: { enabled: false } } }));
+  });
+  await t.test("Claude Code sign-out requires confirmation and only affects the active profile", () => {
+    const work = join(root, ".oppi", "claude-plan-work");
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(work, "owner.txt"), "kept");
+    const args = ["--provider", "claude-subscription", "--auth", "bridge:work", "--line"];
+    const action = "/logout subscription claude --name work --sign-out";
+    const confirm = action + " --yes";
+    const preview = run("ok", args, [
+      "/logout subscription claude --sign-out --yes",
+      "/logout subscription claude --name home --sign-out --yes",
+      "/logout subscription claude --name work --yes --sign-out",
+      action, "/exit", "",
+    ].join("\n"));
+    assert.match(preview.output, /Claude Code @work.*\r?\n.*\/logout subscription claude --name work --sign-out --yes/);
+    assert.doesNotMatch(preview.log, /logout|profile (?!claude-plan-work)/);
+    const done = run("ok", args, [confirm, "/provider status", "/exit", ""].join("\n"));
+    assert.match(done.output, /Signed out of Claude Code/);
+    assert.equal(done.log.split("logout").length, 2);
+    assert.match(done.log, /status[\s\S]+logout[\s\S]+status/);
+    assert.doesNotMatch(done.log, /profile (?!claude-plan-work)/);
+    assert.equal(readFileSync(join(work, "owner.txt"), "utf8"), "kept");
+    const defaultPlan = run("ok", ["--provider", "claude-subscription", "--line"],
+      "/logout subscription claude --sign-out --yes\n/exit\n");
+    assert.match(defaultPlan.output, /Signed out of Claude Code/);
+    assert.match(defaultPlan.log, /logout/);
+    assert.doesNotMatch(defaultPlan.log, /profile /);
+    for (const mode of ["api", "logout-error", "logout-stale"]) {
+      const failed = run(mode, args, confirm + "\n/exit\n", false);
+      assert.doesNotMatch(failed.output, /Signed out of Claude Code/);
+      assert.doesNotMatch(failed.log, /profile (?!claude-plan-work)/);
+      if (mode === "api") {
+        assert.doesNotMatch(failed.log, /logout/);
+        assert.match(failed.output, /different billing method/);
+      } else {
+        assert.match(failed.output, /Could not confirm Claude Code sign-out/);
+        assert.match(failed.output, /status --name work/);
+      }
+    }
   });
   await t.test("Shared and redirected client directories are refused before launch", () => {
     const home = mkdtempSync(join(root, "alternate-"));

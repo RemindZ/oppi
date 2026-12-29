@@ -11,10 +11,10 @@ const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const PACKAGE_NAME = "@oppiai/native";
-const FALLBACK_PACKAGE_VERSION = "1.2.0";
-const LEGACY_CLI_PACKAGE_NAME = "@oppiai/cli";
-const LEGACY_CLI_BIN = "oppi";
-const NATIVE_BINS = ["oppi-native", "oppi-rs"] as const;
+const FALLBACK_PACKAGE_VERSION = "1.3.0";
+const NATIVE_BINS = ["oppi", "oppi-native", "oppi-rs"] as const;
+// Keep the 1.x diagnostic fields for tools that inspect older installations.
+const LEGACY_CLI = { packageName: "@oppiai/cli", bin: "oppi", preserved: false } as const;
 
 type Env = Record<string, string | undefined>;
 export type NativeBinaryName = "oppi-server" | "oppi-shell";
@@ -36,11 +36,7 @@ export type NativePackageStatus = {
   platform: string;
   arch: string;
   bins: typeof NATIVE_BINS;
-  legacyCli: {
-    packageName: typeof LEGACY_CLI_PACKAGE_NAME;
-    bin: typeof LEGACY_CLI_BIN;
-    preserved: true;
-  };
+  legacyCli: typeof LEGACY_CLI;
   server: NativeBinaryResolution;
   shell: NativeBinaryResolution;
   installExamples: string[];
@@ -268,16 +264,9 @@ export function getNativePackageStatus(options: ResolveOptions = {}): NativePack
     platform,
     arch,
     bins: NATIVE_BINS,
-    legacyCli: {
-      packageName: LEGACY_CLI_PACKAGE_NAME,
-      bin: LEGACY_CLI_BIN,
-      preserved: true,
-    },
+    legacyCli: LEGACY_CLI,
     ...binaries,
-    installExamples: [
-      "npm install -g @oppiai/cli      # stable legacy Pi-backed `oppi`",
-      "npm install -g @oppiai/native   # Rust terminal `oppi-native`",
-    ],
+    installExamples: ["npm install -g @oppiai/native"],
   };
 }
 
@@ -303,7 +292,7 @@ function printDoctor(status: NativePackageStatus, json: boolean): void {
   }
   console.log("OPPi native");
   console.log(`package: ${status.packageName}@${status.packageVersion}`);
-  console.log(`bins: ${status.bins.join(", ")} (legacy ${status.legacyCli.packageName} keeps \`${status.legacyCli.bin}\`)`);
+  console.log(`bins: ${status.bins.join(", ")}`);
   console.log(`platform: ${status.platform}-${status.arch}`);
   console.log(formatBinary(status.server));
   console.log(formatBinary(status.shell));
@@ -340,7 +329,7 @@ function windowsCmdShim(command: string, args: string[]): { command: string; arg
 
 function missingBinaryMessage(status: NativePackageStatus): string {
   const missing = [status.server, status.shell].filter((binary) => !binary.available).map((binary) => binary.name).join(", ");
-  return `OPPi native package is missing required binaries (${missing}). Run \`oppi-native doctor\` for resolution details.`;
+  return `OPPi native package is missing required binaries (${missing}). Run \`oppi doctor\` for resolution details.`;
 }
 
 function parseBooleanFlag(args: string[], name: string): boolean {
@@ -379,39 +368,33 @@ export function parseNativeArgs(argv: string[]): ParsedCommand {
   return { type: "shell", args: argv };
 }
 
-function versionPayload(): { packageName: typeof PACKAGE_NAME; version: string; bins: typeof NATIVE_BINS; legacyCliBin: typeof LEGACY_CLI_BIN } {
-  return { packageName: PACKAGE_NAME, version: readPackageVersion(), bins: NATIVE_BINS, legacyCliBin: LEGACY_CLI_BIN };
-}
-
 function printHelp(): void {
-  console.log(`OPPi native — terminal coding assistant
+  console.log(`OPPi — Rust terminal coding assistant
 
 Usage:
-  oppi-native [oppi-shell options] [prompt]   # uses your configured provider
-  oppi-native shell [oppi-shell options]
-  oppi-native server [--stdio]
-  oppi-native doctor [--json]
-  oppi-native smoke --mock [--json]        # offline check\n  oppi-native smoke --live [--json]        # uses your model account
-  oppi-native resume [thread-id] [shell options] [prompt]
-  oppi-native plugin list|add|install|enable|disable|remove|materialize|doctor [--json]
-  oppi-native marketplace list|add|remove [--json]
-  oppi-native mem status|setup|dashboard|open [--json]
-  oppi-native mem install [--yes] [--json]
-  oppi-native mem model [provider] [id] [--yes] [--json]
-  oppi-native mem update [1.3.x] [--yes] [--json]
-  oppi-native mem rollback [--yes] [--json]
-  oppi-native sandbox status|setup-windows [--yes|--dry-run] [--json]
-  oppi-native runtime-worker smoke [--json]
-  oppi-native runtime-loop smoke [--json]
-  oppi-native --version
+  oppi [shell options] [prompt]     # opens the Rust terminal
+  oppi shell [shell options]
+  oppi resume [thread-id] [shell options] [prompt]
+  oppi doctor [--json]
+  oppi smoke --mock [--json]        # offline check
+  oppi smoke --live [--json]        # uses your model account
+  oppi update [--check] [--json]
+  oppi --version [--json]
 
-Side-by-side install:
-  npm install -g @oppiai/cli      # legacy Pi-backed package; owns \`oppi\`
-  npm install -g @oppiai/native   # Rust/Ratatui native UI; owns \`oppi-native\` and \`oppi-rs\`
+Management:
+  oppi plugin list|add|install|enable|disable|remove|materialize|doctor [--json]
+  oppi marketplace list|add|remove [--json]
+  oppi mem status|setup|dashboard|open [--json]
+  oppi mem install [--yes] [--json]
+  oppi mem model [provider] [id] [--yes] [--json]
+  oppi mem update [1.3.x] [--yes] [--json]
+  oppi mem rollback [--yes] [--json]
+  oppi sandbox status|setup-windows [--yes|--dry-run] [--json]
+  oppi server [--stdio]
+  oppi runtime-worker smoke [--json]
+  oppi runtime-loop smoke [--json]
 
-Management bridge:
-Management commands run the bundled OPPi CLI helpers. Pi is a separate install.
-  Set OPPI_CLI_BIN=/path/to/packages/cli/dist/main.js to override the bridge during development.
+Aliases: oppi-native, oppi-rs
 
 Binary overrides:
   OPPI_NATIVE_SHELL_BIN=/path/to/oppi-shell
@@ -480,7 +463,7 @@ async function runManagedCli(command: Extract<ParsedCommand, { type: "managed" }
   });
   return new Promise((resolveExit) => {
     child.on("error", (error: Error) => {
-      console.error(`OPPi failed to start @oppiai/cli bridge: ${error.message}`);
+      console.error(`OPPi failed to start the management command: ${error.message}`);
       resolveExit(1);
     });
     child.on("exit", (code: number | null, signal: string | null) => {
@@ -524,7 +507,7 @@ function runSmoke(command: Extract<ParsedCommand, { type: "smoke" }>, status: Na
     exitCode: result.status,
     durationMs: Date.now() - started,
     stdoutLineCount: stdout.split(/\r?\n/).filter(Boolean).length,
-    diagnostics: [ok ? `oppi-native ${smokeMode} smoke completed` : result.error?.message || stderr.trim() || failure || `oppi-shell exited ${result.status ?? "without a code"}`],
+    diagnostics: [ok ? `oppi ${smokeMode} smoke completed` : result.error?.message || stderr.trim() || failure || `oppi-shell exited ${result.status ?? "without a code"}`],
     stderr: stderr.trim() || undefined,
   };
   if (command.json) printJson(payload);
@@ -546,8 +529,8 @@ export async function run(argv = process.argv.slice(2), env: Env = process.env, 
     return 0;
   }
   if (command.type === "version") {
-    if (command.json) printJson(versionPayload());
-    else console.log(`${PACKAGE_NAME}@${readPackageVersion()} (${NATIVE_BINS.join(", ")}; legacy ${LEGACY_CLI_BIN} preserved)`);
+    if (command.json) printJson({ packageName: PACKAGE_NAME, version: readPackageVersion(), bins: NATIVE_BINS, legacyCliBin: LEGACY_CLI.bin });
+    else console.log(`OPPi ${readPackageVersion()} (Rust)`);
     return 0;
   }
   if (command.type === "managed") return runManagedCli(command, env, cwd);

@@ -14,7 +14,12 @@ pub(super) fn isolate(
     let bad = "Check your private Kiro CLI profile. OPPi requires memory, content sharing and telemetry off.";
     let home = if run.source == AuthSource::Token {
         // A stored Kiro login takes precedence over KIRO_API_KEY. Never expose it to this process.
-        let key = accounts::resolve(DirectModelProviderKind::Kiro, &run.source, None)?;
+        let key = accounts::resolve(
+            DirectModelProviderKind::Kiro,
+            &run.source,
+            None,
+            &Default::default(),
+        )?;
         let home = run.root.join("key-profile");
         process::set_home(cmd, &home);
         cmd.env("KIRO_API_KEY", key);

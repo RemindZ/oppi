@@ -78,6 +78,7 @@ pub(in super::super) fn authorize(
     key: &str,
     renew: bool,
     scope: Option<&std::sync::Weak<str>>,
+    login: &LoginPin,
 ) -> Result<ureq::Request, RuntimeError> {
     let body = json!({"feature_flags":{"DuoAgentPlatformNext":true}});
     if config.auth_source == AuthSource::Bridge {
@@ -108,7 +109,7 @@ pub(in super::super) fn authorize(
             Err(ureq::Error::Status(401, _))
                 if matches!(config.auth_source, AuthSource::Account(_)) =>
             {
-                refreshed = secret(config, Some(key))?;
+                refreshed = secret_at(config, &Value::Null, Some(key), login)?;
                 (refreshed.as_str(), get(&refreshed))
             }
             result => (key, result),

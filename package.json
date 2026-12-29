@@ -1,9 +1,9 @@
 {
   "name": "oppi-monorepo",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
-  "description": "OPPi monorepo: opinionated Pi-powered coding agent.",
+  "description": "OPPi Rust terminal coding assistant and workspace tools.",
   "license": "MIT",
   "packageManager": "pnpm@10.0.0",
   "repository": {

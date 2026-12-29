@@ -4,6 +4,30 @@ OPPi follows [Semantic Versioning](https://semver.org/) for its documented comma
 
 ## Unreleased
 
+## 1.3.0 - 2026-12-29
+
+### Launcher migration
+
+- `@oppiai/native` now installs `oppi` for the Rust terminal, alongside `oppi-native` and `oppi-rs`. If the old Pi wrapper owns `oppi`, run `npm uninstall -g @oppiai/cli` before installing the new native package. Existing settings, credentials and session files stay in place. Pi sessions and extensions are not converted.
+- The Windows release now contains the portable ZIP and a single npm package. `oppi update` targets `@oppiai/native`. The JSON diagnostics list all three Rust commands in `bins`. The old `legacyCli` entry now reports `preserved: false`. The Pi wrapper and extension stay in the repository for shared code and tests.
+
+### Added
+
+- Open browser sign-in links yourself from **/login → Add another profile** or with `/login account <provider> --no-browser`. The private field accepts the full redirect URL from a trusted browser. OpenRouter and Claude Console keep their code prompts.
+- Choose global or mainland China billing for StepFun. The new `stepfun-plan` and `stepfun-plan-cn` connections use Step Plan credits. `stepfun` and `stepfun-cn` use pay-as-you-go billing. Each has a separate key, model list and worker configuration.
+- See separate five-hour and weekly balances for Claude.ai in the footer. Open `/usage` for reset times, model-specific limits and usage credits when Claude Code reports them. Checking usage sends no model prompt.
+- Review a Claude Code sign-out with `/logout subscription claude --sign-out`. Confirm only when the intended profile is active. Normal `/logout` keeps the client signed in.
+
+### Changed
+
+- Updated the bundled models from Oh My Pi. If you saved the [retired Umans GLM 5.4 lab model](https://app.umans.ai/status), select a replacement with `/model` and check its billing before continuing.
+
+### Fixed
+
+- OPPi checks for a changed login before retrying a rejected request or returning a tool result, including after restoring a paused turn. Claude Code and Grok use the account details reported by the client.
+- Muse Code keeps rolling and weekly balances separate. OPPi stops before running a tool if the client switches to API billing or reports overage mid-turn.
+- The Rust launcher [checks Claude Code on Windows](docs/cli-reference.md#claude-and-anthropic). It recognizes a verified Any Buddy pet change and lets you review other digest mismatches in `/login claude check`. Use `/login claude forget` to revoke a file approval. Explicit Claude Code handoff now checks the same billing fields as the subscription bridge.
+
 ## 1.2.0 - 2026-12-27
 
 ### Added

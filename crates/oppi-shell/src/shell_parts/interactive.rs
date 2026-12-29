@@ -536,7 +536,9 @@ pub(super) const CREDENTIAL_NOTICE: &str =
 pub(super) fn looks_like_login_secret(text: &str) -> bool {
     let value = text.trim();
     value.split_whitespace().any(|part| {
-        if part.contains("https://openrouter.ai/auth?")
+        if (part.contains("https://")
+            && (part.contains("code_challenge=") || part.contains("id_token_hint=")))
+            || part.contains("https://openrouter.ai/auth?")
             || part.contains("https://platform.claude.com/oauth/authorize?")
             || part.contains("https://platform.claude.com/oauth/code/callback?")
             || part.split_once('#').is_some_and(|(code, state)| {
@@ -550,10 +552,15 @@ pub(super) fn looks_like_login_secret(text: &str) -> bool {
         {
             return true;
         }
-        let local = part.starts_with("http://127.0.0.1:")
-            || part.starts_with("http://localhost:")
-            || part.starts_with("http://[::1]:");
-        local && part.contains("/callback") && (part.contains("code=") || part.contains("state="))
+        let local = part.contains("http://127.0.0.1:")
+            || part.contains("http://localhost:")
+            || part.contains("http://[::1]:");
+        local
+            && (part.contains("/start/")
+                || part.contains("/callback/")
+                || (part.contains("/callback?")
+                    && (part.contains("code=") || part.contains("state=")))
+                || (part.contains("state=") && (part.contains("code=") || part.contains("error="))))
     }) || oppi_core::contains_provider_credential(value)
 }
 

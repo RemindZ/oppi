@@ -14,10 +14,19 @@ fn other_billing(source: &AuthSource) -> String {
 const OVERAGE: &str = "Claude Code reported usage credits outside plan limits. This request may have incurred a charge. Check Claude usage settings before retrying. No tools were run.";
 const PREFIX: &str = "mcp__oppi__";
 
-pub(super) fn status(
+pub fn status(
     code: Option<i32>,
     raw: &[u8],
     source: &AuthSource,
+) -> Result<Option<String>, String> {
+    status_for_login(code, raw, source, &Default::default())
+}
+
+pub(super) fn status_for_login(
+    code: Option<i32>,
+    raw: &[u8],
+    source: &AuthSource,
+    login: &accounts::LoginPin,
 ) -> Result<Option<String>, String> {
     let bad = "Could not verify Claude Code login. Check claude auth status and update the CLI.";
     let v: Value = serde_json::from_slice(raw).map_err(|_| bad)?;
@@ -33,6 +42,7 @@ pub(super) fn status(
     {
         return Err(other_billing(source));
     }
+    login.check(&json!([v["email"], v["orgId"], v["accountUuid"]]).to_string())?;
     let plan = match v["subscriptionType"].as_str() {
         Some("pro") => "Pro",
         Some("max") => "Max",
@@ -44,6 +54,28 @@ pub(super) fn status(
     Ok(Some(format!(
         "Claude.ai {plan} · signed in through Claude Code"
     )))
+}
+
+/// Only the official client may remove its login. A successful exit alone is insufficient.
+pub fn sign_out(source: &AuthSource) -> Result<(), String> {
+    let run = Run::new(Client::Claude, None, source)?;
+    if run.verified_status()?.is_none() {
+        return Ok(());
+    }
+    let failed = || {
+        let suffix = match source {
+            AuthSource::BridgeProfile(name) => format!(" --name {name}"),
+            _ => String::new(),
+        };
+        format!(
+            "Could not confirm Claude Code sign-out. Check /login subscription claude status{suffix}."
+        )
+    };
+    let (exit, _) = run.probe(&["auth", "logout"]).map_err(|_| failed())?;
+    if !exit.success() || !matches!(run.verified_status(), Ok(None)) {
+        return Err(failed());
+    }
+    Ok(())
 }
 
 fn safe_source(value: &Value) -> bool {
@@ -113,51 +145,143 @@ fn model_efforts(item: &Value, id: &str) -> Vec<&'static str> {
     }
 }
 
-pub(super) fn models(
-    run: &Run<'_>,
-    levels: &mut BTreeMap<String, Vec<&'static str>>,
-) -> Result<Vec<(String, String)>, String> {
+fn control(run: &Run<'_>, id: &str, request: Value, unavailable: &str) -> Result<Value, String> {
     let mut cmd = base(run, "default")?;
     cmd.arg("--safe-mode");
-    // Initialize is a control message, never a user prompt.
-    let item = json!({"type":"control_request","request_id":"oppi-models","request":{"subtype":"initialize"}});
-    let mut rows = Vec::new();
+    // A control request cannot fall through to a model prompt on older clients.
+    let item = json!({"type":"control_request","request_id":id,"request":request});
+    let mut reply = None;
     let code = run.run(
         cmd,
         vec![format!("{item}\n").into_bytes()],
         Duration::from_secs(20),
         |line| {
-            let v: Value = serde_json::from_slice(line).map_err(|_| BROKEN)?;
-            let r = &v["response"];
-            if v["type"] == "control_response"
-                && r["request_id"] == "oppi-models"
-                && r["subtype"] == "success"
-            {
-                for item in r["response"]["models"].as_array().into_iter().flatten() {
-                    if let Some(id) = item["value"]
-                        .as_str()
-                        .filter(|id| run.client.validate_model(id).is_ok())
-                    {
-                        levels
-                            .entry(id.to_owned())
-                            .or_insert_with(|| model_efforts(item, id));
-                        let display = item["resolvedModel"]
-                            .as_str()
-                            .filter(|v| run.client.validate_model(v).is_ok())
-                            .or_else(|| item["displayName"].as_str())
-                            .unwrap_or(id);
-                        rows.push((id.to_string(), display.to_string()));
-                    }
+            let mut v: Value = serde_json::from_slice(line).map_err(|_| unavailable)?;
+            if v["type"] == "control_response" && v["response"]["request_id"] == id {
+                let r = &mut v["response"];
+                if reply.is_some() || r["subtype"] != "success" || !r["response"].is_object() {
+                    return Err(unavailable.into());
                 }
+                reply = Some(r["response"].take());
             }
             Ok(false)
         },
     )?;
-    if !code.success() {
-        return Err("Claude Code could not list account models.".into());
+    reply
+        .filter(|_| code.success())
+        .ok_or_else(|| unavailable.into())
+}
+
+pub(super) fn models(
+    run: &Run<'_>,
+    levels: &mut BTreeMap<String, Vec<&'static str>>,
+) -> Result<Vec<(String, String)>, String> {
+    let reply = control(
+        run,
+        "oppi-models",
+        json!({"subtype":"initialize"}),
+        "Claude Code could not list account models.",
+    )?;
+    let mut rows = Vec::new();
+    for item in reply["models"].as_array().into_iter().flatten() {
+        if let Some(id) = item["value"]
+            .as_str()
+            .filter(|id| run.client.validate_model(id).is_ok())
+        {
+            levels
+                .entry(id.to_owned())
+                .or_insert_with(|| model_efforts(item, id));
+            let display = item["resolvedModel"]
+                .as_str()
+                .filter(|v| run.client.validate_model(v).is_ok())
+                .or_else(|| item["displayName"].as_str())
+                .unwrap_or(id);
+            rows.push((id.to_string(), display.to_string()));
+        }
     }
     rows.sort_by_key(|(id, _)| id != "sonnet");
     Ok(rows)
+}
+
+pub(super) fn usage(run: &Run<'_>) -> Result<Allowance, String> {
+    let report = control(
+        run,
+        "oppi-usage",
+        json!({"subtype":"get_usage","skip_behaviors":true}),
+        "Claude Code could not read plan limits. Update Claude Code or check /usage there.",
+    )?;
+    Ok(plan_limits(&report["rate_limits"]))
+}
+
+fn plan_limits(limits: &Value) -> Allowance {
+    let mut result = Allowance::default();
+    for row in limits["limits"].as_array().into_iter().flatten().take(32) {
+        let Some(used) = row["percent"]
+            .as_f64()
+            .filter(|n| (0.0..=100.0).contains(n))
+        else {
+            continue;
+        };
+        let left = 100. - used;
+        let reset = row["resets_at"]
+            .as_str()
+            .and_then(|s| {
+                time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
+            })
+            .and_then(|d| d.unix_timestamp().try_into().ok());
+        match row["kind"].as_str() {
+            Some("session") => {
+                result.five_hour_left = Some(left);
+                result.five_hour_reset = reset;
+            }
+            Some("weekly_all") => {
+                result.week_left = Some(left);
+                result.week_reset = reset;
+            }
+            Some("weekly_scoped") => {
+                let scope = &row["scope"];
+                let name = match scope["model"]["display_name"]
+                    .as_str()
+                    .or_else(|| scope["surface"]["display_name"].as_str())
+                {
+                    Some(s @ ("Opus" | "Sonnet" | "Haiku" | "Fable" | "Claude Code")) => s,
+                    _ => "Scoped",
+                };
+                result
+                    .details
+                    .push((format!("{name} week"), format!("{left:.0}% left")));
+            }
+            _ => {}
+        }
+    }
+    if result.five_hour_left.is_none() && result.week_left.is_none() && result.details.is_empty() {
+        result.details.push((
+            "Usage".into(),
+            "Claude Code did not report plan limits. Check /usage in Claude Code.".into(),
+        ));
+    }
+    // SDKUsageReport session.total_cost_usd is an API estimate, never a charge to the plan.
+    let extra = &limits["extra_usage"];
+    if let Some(enabled) = extra["is_enabled"].as_bool() {
+        let mut line = if enabled { "on" } else { "off" }.to_owned();
+        if extra["currency"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("USD"))
+            && let Some(used) = extra["used_credits"]
+                .as_f64()
+                .filter(|v| (0.0..1e15).contains(v))
+        {
+            line.push_str(&format!(" · ${:.2}", used / 100.));
+            if let Some(cap) = extra["monthly_limit"]
+                .as_f64()
+                .filter(|v| (0.0..1e15).contains(v))
+            {
+                line.push_str(&format!(" of ${:.2}", cap / 100.));
+            }
+        }
+        result.details.push(("Usage credits".into(), line));
+    }
+    result
 }
 
 fn frames(provider: &OpenAiCompatibleModelProvider) -> Result<Vec<Vec<u8>>, RuntimeError> {
@@ -247,17 +371,30 @@ impl Stream {
             if info["isUsingOverage"] == true {
                 return Err(OVERAGE.into());
             }
-            if let Some(reset) = info["resetsAt"].as_u64() {
-                self.limits.insert("planResetsAt".into(), reset.to_string());
-            }
-            if let Some(percent) = info["utilization"]
+            let prefix = match info["rateLimitType"].as_str() {
+                Some("five_hour") => "planFiveHour",
+                Some("seven_day") => "planWeek",
+                None => "plan",
+                // Per-model and overage meters are not general plan windows.
+                Some(_) => return Ok(false),
+            };
+            if let Some(fraction) = info["utilization"]
                 .as_f64()
                 .filter(|n| (0.0..=1.0).contains(n))
             {
                 self.limits.insert(
-                    "planRemaining".into(),
-                    format!("{:.0}", (1. - percent) * 100.),
+                    format!("{prefix}Remaining"),
+                    format!("{:.0}", (1. - fraction) * 100.),
                 );
+                let key = format!("{prefix}ResetsAt");
+                if let Some(reset) = info["resetsAt"]
+                    .as_u64()
+                    .filter(|n| (1..=253402300799).contains(n))
+                {
+                    self.limits.insert(key, reset.to_string());
+                } else {
+                    self.limits.remove(&key);
+                }
             }
             return Ok(false);
         }
@@ -514,6 +651,10 @@ mod tests {
         );
         for (key, value) in [
             ("authMethod", "api_key"),
+            ("authMethod", "api_key_helper"),
+            ("authMethod", "third_party"),
+            ("authMethod", "oauth_token"),
+            ("authMethod", "future"),
             ("apiKeySource", "apiKeyHelper"),
             ("apiProvider", "bedrock"),
         ] {
@@ -528,6 +669,59 @@ mod tests {
         }
         assert!(status(Some(1), v.to_string().as_bytes(), &source).is_err());
         assert!(status(Some(0), b"invalid", &source).is_err());
+        assert_eq!(
+            status(
+                Some(1),
+                br#"{"loggedIn":false,"authMethod":"none"}"#,
+                &source
+            ),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn plan_windows_ignore_scoped_meters_and_reject_invalid_values() {
+        let inv = Inventory::new(PREFIX, &BTreeMap::new());
+        let mut s = Stream::default();
+        for (kind, used) in [
+            ("five_hour", 0.21),
+            ("seven_day", 0.58),
+            ("seven_day_opus", 0.93),
+            ("seven_day", -1.0),
+            ("overage", 1.0),
+        ] {
+            let frame = json!({"type":"rate_limit_event","rate_limit_info":{
+                "rateLimitType":kind,"utilization":used,"resetsAt":1893456000}});
+            s.accept(frame, &inv, &AuthSource::Bridge, None).unwrap();
+        }
+        assert_eq!(s.limits["planFiveHourRemaining"], "79");
+        assert_eq!(s.limits["planWeekRemaining"], "42");
+        assert_eq!(s.limits["planWeekResetsAt"], "1893456000");
+        assert_eq!(s.limits.len(), 4);
+    }
+
+    #[test]
+    fn claude_usage_is_scoped_and_never_treats_estimates_as_charges() {
+        let limits = plan_limits(&json!({"limits":[
+            {"kind":"session","percent":0,"resets_at":"2030-01-01T01:00:00+01:00"},
+            {"kind":"weekly_scoped","percent":98,"scope":{"model":{"display_name":"private"}}},
+            {"kind":"weekly_all","percent":110,"resets_at":"invalid"}
+        ],"extra_usage":{"is_enabled":true,"monthly_limit":null,"used_credits":218,"currency":"usd"}}));
+        assert_eq!(limits.five_hour_left, Some(100.));
+        assert_eq!(limits.five_hour_reset, Some(1893456000));
+        assert_eq!(limits.week_left, None);
+        assert_eq!(
+            limits.details,
+            [
+                ("Scoped week".into(), "2% left".into()),
+                ("Usage credits".into(), "on · $2.18".into())
+            ]
+        );
+        let missing = plan_limits(
+            &json!({"limits":null,"extra_usage":{"is_enabled":false,"currency":"JPY","used_credits":321}}),
+        );
+        assert_eq!(missing.week_left, None);
+        assert_eq!(missing.details.last().unwrap().1, "off");
     }
 
     #[test]

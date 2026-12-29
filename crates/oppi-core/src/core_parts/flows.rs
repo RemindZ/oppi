@@ -31,7 +31,7 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
     getrandom::getrandom(&mut bytes).map_err(|_| "Cannot generate secure login state.")?;
     Ok(bytes)
 }
-fn secret_value() -> Result<String, String> {
+pub(super) fn secret_value() -> Result<String, String> {
     Ok(URL_SAFE_NO_PAD.encode(random::<32>()?))
 }
 
@@ -671,6 +671,18 @@ impl BrowserLogin {
     /// The local launcher keeps a returning account's ID-token hint out of command lines and transcripts.
     pub fn redirect_location(&self) -> &str {
         self.authorize.as_str()
+    }
+
+    /// Only the automatic local redirect may include a saved account's ID token.
+    pub fn manual_link(&self) -> String {
+        let mut link = self.authorize.clone();
+        link.set_query(None);
+        for (name, value) in self.authorize.query_pairs() {
+            if !matches!(name.as_ref(), "id_token_hint" | "login_hint") {
+                link.query_pairs_mut().append_pair(&name, &value);
+            }
+        }
+        link.to_string()
     }
 
     fn params(&self, path: &str) -> Result<BTreeMap<String, String>, String> {

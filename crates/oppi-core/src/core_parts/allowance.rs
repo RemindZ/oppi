@@ -53,6 +53,8 @@ pub(super) fn endpoint(id: &str) -> Option<String> {
 pub struct Allowance {
     pub five_hour_left: Option<f64>,
     pub week_left: Option<f64>,
+    pub five_hour_reset: Option<u64>,
+    pub week_reset: Option<u64>,
     pub details: Vec<(String, String)>,
 }
 
@@ -63,8 +65,9 @@ pub fn fetch(
 ) -> Result<Allowance, String> {
     let id = p.id();
     validate_source(DirectModelProviderKind::Catalog(p), source)?;
+    let login = LoginPin::default();
     if id == "otari" {
-        let (key, route) = catalog_connection(p, source, key_env)?;
+        let (key, route) = catalog_connection(p, source, key_env, &login)?;
         let origin =
             cloud::otari_origin(route_field(&route, "OTARI_REGION")).map_err(|e| e.message)?;
         let reply = flows::http("GET", &format!("{origin}/api/v1/key/budget"))
@@ -88,12 +91,17 @@ pub fn fetch(
             let AuthSource::Account(name) = source else {
                 return Err("Kilo balance requires an account with profile access.".into());
             };
-            return account_token(id, name, "usageAccess", rejected, None);
+            return account_token(id, name, "usageAccess", rejected, None, &login);
         }
         if rejected.is_some() {
-            return resolve(DirectModelProviderKind::Catalog(p), source, rejected);
+            return resolve(
+                DirectModelProviderKind::Catalog(p),
+                source,
+                rejected,
+                &login,
+            );
         }
-        catalog_connection(p, source, key_env).map(|(key, _)| key)
+        catalog_connection(p, source, key_env, &login).map(|(key, _)| key)
     };
     let key = credential(None)?;
     if key.is_empty() {
@@ -212,7 +220,8 @@ pub fn copilot(source: &AuthSource) -> Result<Allowance, String> {
     if !supported(kind.id(), source) {
         return Err(required.into());
     }
-    let mut key = resolve(kind, source, None)?;
+    let login = LoginPin::default();
+    let mut key = resolve(kind, source, None, &login)?;
     let get = |url: &str, key: &str| {
         flows::http("GET", url)
             .set("accept", "application/vnd.github+json")
@@ -226,7 +235,7 @@ pub fn copilot(source: &AuthSource) -> Result<Allowance, String> {
     let user = "https://api.github.com/user";
     let identity = read_usage(match get(user, &key).call() {
         Err(ureq::Error::Status(401, _)) if matches!(source, AuthSource::Account(_)) => {
-            key = resolve(kind, source, Some(&key))?;
+            key = resolve(kind, source, Some(&key), &login)?;
             if !eligible(&key) {
                 return Err(required.into());
             }

@@ -44,30 +44,24 @@ try {
     $app = Join-Path $out $name
     $npm = Join-Path $out 'npm'
     New-Item -ItemType Directory -Force -Path $app,$npm | Out-Null
-    $artifacts = @($archive)
-    $dependency = $null
-    foreach ($package in 'pi-package','cli','native') {
-        $manifest = Get-Content -LiteralPath "packages/$package/package.json" -Raw | ConvertFrom-Json
-        if ($manifest.version -cne $version) { throw "Inconsistent version in $package" }
-        pnpm --dir "packages/$package" pack --pack-destination $npm
-        if ($LASTEXITCODE -ne 0) { throw "Packaging $package failed" }
-        $artifacts += Join-Path $npm "oppiai-$package-$version.tgz"
-        $packed = tar -xOf $artifacts[-1] package/package.json | ConvertFrom-Json
-        if ($LASTEXITCODE -ne 0 -or $packed.name -cne "@oppiai/$package" -or $packed.version -cne $version) {
-            throw "Unexpected package or version in $package archive"
-        }
-        if ($package -eq 'cli' -and $packed.dependencies.$dependency -cne $version) {
-            throw "$package must depend on $dependency@$version"
-        }
-        $dependency = $packed.name
-        if ($package -eq 'native') {
-            if ($packed.dependencies -or $packed.optionalDependencies -or $packed.peerDependencies) {
-                throw 'The Rust package must install without a JavaScript dependency tree'
-            }
-            if (($packed.os -join ',') -ne 'win32' -or ($packed.cpu -join ',') -ne 'x64') {
-                throw 'Expected a Windows x64 native package'
-            }
-        }
+    $tarball = Join-Path $npm "oppiai-native-$version.tgz"
+    $artifacts = @($archive, $tarball)
+    $manifest = Get-Content -LiteralPath 'packages/native/package.json' -Raw | ConvertFrom-Json
+    if ($manifest.version -cne $version) { throw 'Inconsistent version in @oppiai/native' }
+    pnpm --dir packages/native pack --pack-destination $npm
+    if ($LASTEXITCODE -ne 0) { throw 'Packaging @oppiai/native failed' }
+    $packed = tar -xOf $tarball package/package.json | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $packed.name -cne '@oppiai/native' -or $packed.version -cne $version) {
+        throw 'Unexpected package or version in native archive'
+    }
+    foreach ($command in 'oppi', 'oppi-native', 'oppi-rs') {
+        if ($packed.bin.$command -cnotin 'dist/main.js', './dist/main.js') { throw "Missing Rust launcher for $command" }
+    }
+    if ($packed.dependencies -or $packed.optionalDependencies -or $packed.peerDependencies) {
+        throw 'The Rust package must install without a JavaScript dependency tree'
+    }
+    if (($packed.os -join ',') -ne 'win32' -or ($packed.cpu -join ',') -ne 'x64') {
+        throw 'Expected a Windows x64 native package'
     }
     pnpm --filter @oppiai/native verify:pack
     if ($LASTEXITCODE -ne 0) { throw 'Native package verification failed' }
@@ -113,7 +107,7 @@ try {
     if ($RequireSignPath) {
         $inspect = Join-Path $out 'verify-signed'
         New-Item -ItemType Directory -Force -Path $inspect | Out-Null
-        tar -xf $artifacts[-1] -C $inspect package/bin/win32-x64/oppi-shell.exe package/bin/win32-x64/oppi-server.exe
+        tar -xf $tarball -C $inspect package/bin/win32-x64/oppi-shell.exe package/bin/win32-x64/oppi-server.exe
         if ($LASTEXITCODE -ne 0) { throw 'Could not verify the native npm archive' }
         Expand-Archive -LiteralPath $archive -DestinationPath $inspect -Force
         foreach ($name in 'oppi.exe', 'oppi-server.exe') {

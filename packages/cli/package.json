@@ -1,8 +1,9 @@
 {
   "name": "@oppiai/cli",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "type": "module",
-  "description": "OPPi CLI wrapper around Pi with OPPi defaults, diagnostics, and memory helpers.",
+  "private": true,
+  "description": "Internal management commands and compatibility tests for OPPi.",
   "license": "MIT",
   "keywords": [
     "oppi",
@@ -33,12 +34,6 @@
     "!dist/*.test.d.ts.map",
     "README.md"
   ],
-  "publishConfig": {
-    "access": "public"
-  },
-  "bin": {
-    "oppi": "./dist/main.js"
-  },
   "scripts": {
     "check": "tsc --noEmit",
     "build": "tsc && node -e \"try{require('fs').chmodSync('dist/main.js',0o755)}catch{}\"",
@@ -48,7 +43,7 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.11.0",
-    "@oppiai/pi-package": "workspace:1.2.0"
+    "@oppiai/pi-package": "workspace:1.3.0"
   },
   "optionalDependencies": {
     "@oppiai/natives": "workspace:^0.2.9"

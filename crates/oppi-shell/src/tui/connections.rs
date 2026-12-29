@@ -421,6 +421,23 @@ pub(super) fn claude(provider: &ProviderConfig) -> Vec<SettingsPanelItem> {
     let active = |source: &AuthSource| matches!(provider,ProviderConfig::OpenAiCompatible(c) if c.flavor.id()=="anthropic" && &c.auth_source==source);
     let mut items = subscription(provider, BridgeClient::Claude);
     items.extend(claude_plans(provider));
+    if provider.bridge() == Some(BridgeClient::Claude) {
+        let (profile, suffix) = match provider.auth_source() {
+            AuthSource::BridgeProfile(name) => (format!("@{name}"), format!(" --name {name}")),
+            _ => ("default".into(), String::new()),
+        };
+        items.push(settings_confirm_item(
+            &format!("Sign out {profile}"),
+            &format!("Sign out of Claude Code in all sessions using {profile}. To disconnect only here, use /logout."),
+            &format!("/logout subscription claude{suffix} --sign-out --yes"),
+        ));
+    }
+    if cfg!(windows) {
+        items.push(settings_command_item(
+            "Check Claude file", "Local check", "Check the publisher, recognize an Any Buddy pet or review a changed file. This does not start Claude Code.",
+            false, "/login claude check",
+        ));
+    }
     items.push(settings_command_item(
         "Organization sign-in", "Claude SSO", "Use your organization’s sign-in for the default Claude.ai profile. For a separate profile, use /login subscription claude login --sso --name work.",
         false, "/login subscription claude login --sso",
@@ -714,7 +731,31 @@ pub(super) fn named_accounts() -> Vec<SettingsPanelItem> {
     let mut providers = std::collections::BTreeSet::from(["anthropic"]);
     providers.extend(accounts::BROWSER_ACCOUNTS);
     providers.extend(accounts::DEVICE_ACCOUNTS);
-    providers.into_iter().map(|id|named(pretty_provider(id),id,if id=="anthropic"{"Enter the existing Console profile name. Uses API billing."}else{"Choose a local name such as work. Existing names reuse that connection. Never enter a token."},&format!("account {id}"))).collect()
+    let mut rows = Vec::new();
+    for id in providers {
+        let detail = if id == "anthropic" {
+            "Enter the existing Console profile name. Uses API billing."
+        } else {
+            "Choose a local name such as work. Existing names reuse that connection. Never enter a token."
+        };
+        rows.push(named(
+            pretty_provider(id),
+            id,
+            detail,
+            &format!("account {id}"),
+        ));
+        if accounts::BROWSER_ACCOUNTS.contains(&id) {
+            let response = if id == "openrouter" {
+                "one-time code"
+            } else {
+                "full redirect URL"
+            };
+            rows.push(named(format!("{} · manual",pretty_provider(id)), "Other device",
+                &format!("Name the profile. Open the link yourself and paste the {response} into the private field."),
+                &format!("account {id} --no-browser")));
+        }
+    }
+    rows
 }
 
 pub(super) fn cloud() -> Vec<SettingsPanelItem> {

@@ -1,11 +1,13 @@
 //! Subscription transports. The official client owns login and renewal. Only the OPPi
 //! runtime can execute a project tool or commit a result to the transcript.
 use super::*;
+use accounts::allowance::Allowance;
 use process::Run;
 
 mod acp;
 pub(crate) mod agent;
 mod claude;
+mod claude_binary;
 mod google;
 mod grok;
 mod kimi;
@@ -14,8 +16,12 @@ mod mcp;
 mod muse;
 mod process;
 mod text;
+pub use claude::{sign_out as sign_out_claude, status as claude_plan_status};
+pub use claude_binary::{
+    ClaudeCodeCheck, ClaudeCodeReview, check_claude_code, forget_claude_code_approval,
+};
 pub use mcp::serve_tools;
-pub use process::claude_plan_profiles;
+pub use process::{Executable, claude_plan_profiles};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Client {
@@ -525,14 +531,21 @@ impl Client {
         Ok(ClientModels { models, efforts })
     }
 
-    pub fn usage(self, source: &AuthSource) -> Result<Vec<String>, String> {
+    pub fn usage(self, source: &AuthSource) -> Result<Allowance, String> {
         let run = Run::new(self, None, source)?;
-        let label = run.require_login()?;
-        let mut lines = vec![label];
+        let mut result = Allowance::default();
+        let label = if self == Self::Muse {
+            let (rolling, week) =
+                muse::windows(&run, false)?.ok_or_else(|| self.sign_in_hint(source))?;
+            result.five_hour_left = Some(rolling as f64);
+            result.week_left = Some(week as f64);
+            "Muse Code".into()
+        } else {
+            run.require_login()?
+        };
+        let mut lines = Vec::new();
         match self {
-            Self::Claude => {
-                lines.push("Check plan limits and usage credits in Claude Code with /usage.".into())
-            }
+            Self::Claude => result = claude::usage(&run)?,
             Self::Google => lines.extend(google::usage(&run)?),
             Self::Muse => lines.push("Contributor mode off for OPPi requests.".into()),
             Self::Kimi | Self::KimiChina => lines.push(
@@ -551,15 +564,21 @@ impl Client {
                 lines.push("Check remaining credits and paid overages in your Kiro account.".into())
             }
         }
-        Ok(lines)
+        result.details.insert(0, ("Account".into(), label));
+        result
+            .details
+            .extend(lines.into_iter().map(|value| ("Usage".into(), value)));
+        Ok(result)
     }
 }
 
 impl Run<'_> {
-    fn status(&self) -> Result<Option<String>, String> {
+    fn status(&self, login: &accounts::LoginPin) -> Result<Option<String>, String> {
         match self.client {
-            Client::Muse => muse::status(self, false),
-            Client::Grok => grok::status(self),
+            Client::Muse => Ok(muse::windows(self, false)?.map(|(rolling, week)| {
+                format!("Muse Code · 5h {rolling}% left · week {week}% left")
+            })),
+            Client::Grok => grok::status(self, login),
             Client::Kiro => kiro::status(self),
             Client::GitLab => {
                 if !self.gitlab_keyring()? {
@@ -594,7 +613,7 @@ impl Run<'_> {
                     return Ok(None);
                 }
                 let (code, raw) = self.probe(&["auth", "status", "--json"])?;
-                let status = claude::status(code.code(), &raw, &self.source)?;
+                let status = claude::status_for_login(code.code(), &raw, &self.source, login)?;
                 Ok(status.map(|label| match &self.source {
                     AuthSource::BridgeProfile(name) => format!("@{name} · {label}"),
                     _ => label,
@@ -632,7 +651,7 @@ impl Run<'_> {
     }
 
     fn verified_status(&self) -> Result<Option<String>, String> {
-        let status = self.status()?;
+        let status = self.status(&Default::default())?;
         if self.client == Client::Google && status.is_some() {
             google::usage(self)?;
         }
@@ -640,7 +659,7 @@ impl Run<'_> {
     }
 
     fn require_login(&self) -> Result<String, String> {
-        self.status()?
+        self.status(&Default::default())?
             .ok_or_else(|| self.client.sign_in_hint(&self.source))
     }
 }
@@ -747,8 +766,10 @@ pub(super) fn turn(
             &provider.config.auth_source,
         )
         .map_err(failed)?;
-        if matches!(client, Client::Claude | Client::Grok) {
-            run.require_login().map_err(failed)?;
+        if matches!(client, Client::Claude | Client::Grok)
+            && run.status(&provider.login).map_err(failed)?.is_none()
+        {
+            return Err(failed(client.sign_in_hint(&run.source)));
         }
         match client {
             Client::Claude => claude::turn(&run, provider, updates)?,

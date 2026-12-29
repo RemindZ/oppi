@@ -3,7 +3,6 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $noBuild = $false
 $release = $false
-$usePiUi = $false
 $mock = $false
 $runSmoke = $false
 $runDogfood = $false
@@ -26,8 +25,7 @@ foreach ($arg in $args) {
     '^(--|-)?smoke$' { $runSmoke = $true; continue }
     '^(--|-)?dogfood$' { $runDogfood = $true; continue }
     '^(--|-)?strict-background$' { $runDogfood = $true; $strictBackgroundLifecycle = $true; continue }
-    '^(--|-)?pi-ui$' { $usePiUi = $true; continue }
-    '^(--|-)?stable-ui$' { $usePiUi = $true; continue }
+    '^(--|-)?(pi-ui|stable-ui)$' { throw "The Pi launcher has retired. Run rust-dev-startup.ps1 without this flag." }
     '^(--|-)?real-ui$' { continue }
     '^(--|-)?proper-ui$' { continue }
     '^(--|-)?native-ui$' { continue }
@@ -45,17 +43,16 @@ Usage:
   powershell -ExecutionPolicy Bypass -File scripts/rust-dev-startup.ps1 [options] [oppi-shell options]
 
 Default:
-  Builds oppi-server, oppi-shell and @oppiai/cli, then opens OPPi with your configured provider.
+  Builds oppi-server, oppi-shell and @oppiai/native, then opens OPPi with your configured provider.
 
 Options:
   --live                 Use the real provider path. This is the default.
   --mock                 Force local scripted test mode.
   --no-build             Reuse existing target/dist outputs.
   --release              Build/use release Rust binaries.
-  --smoke                Run live `oppi tui smoke --json` style startup smoke.
-  --dogfood              Run `oppi tui dogfood --mock --json` style dogfood smoke.
+  --smoke                Check startup with your provider. Add --mock for an offline check.
+  --dogfood              Run the extended Rust terminal checks.
   --strict-background    Run dogfood with --require-background-lifecycle.
-  --pi-ui, --stable-ui   Launch the stable Pi-powered OPPi UI fallback.
   --no-tui, --line       Forwarded to oppi-shell for plain line mode.
 
 Examples:
@@ -82,7 +79,7 @@ try {
     $cargoArgs = @("build", "--locked", "-p", "oppi-server", "-p", "oppi-shell")
     if ($release) { $cargoArgs = @("build", "--locked", "--release", "-p", "oppi-server", "-p", "oppi-shell") }
     Invoke-Step "Build Rust runtime" { cargo @cargoArgs }
-    Invoke-Step "Build @oppiai/cli wrapper" { pnpm --filter "@oppiai/cli" build }
+    Invoke-Step "Build Rust launcher" { pnpm --filter "@oppiai/native" build }
   }
 
   $profileDir = if ($release) { "release" } else { "debug" }
@@ -94,7 +91,7 @@ try {
   if (Test-Path $builtShell) { $env:OPPI_SHELL_BIN = $builtShell }
   if (Test-Path $builtServer) { $env:OPPI_SERVER_BIN = $builtServer }
 
-  $cli = Join-Path $repoRoot "packages/cli/dist/main.js"
+  $cli = Join-Path $repoRoot "packages/native/dist/main.js"
   if (-not (Test-Path $cli)) {
     throw "Missing $cli. Run without --no-build first."
   }
@@ -102,25 +99,22 @@ try {
     $env:OPPI_RUNTIME_LOOP_MODE = "default-with-fallback"
   }
 
-  if ($mock -and -not $usePiUi) {
+  if ($mock) {
     $cliArgs = @("--mock") + $cliArgs
   }
 
-  if ($usePiUi) {
-    Write-Host "==> Start OPPi with the stable Pi-powered UI fallback" -ForegroundColor Cyan
-    node $cli @cliArgs
-  } elseif ($runSmoke) {
+  if ($runSmoke) {
     Write-Host "==> Run Rust TUI smoke" -ForegroundColor Cyan
-    node $cli tui smoke @cliArgs
+    node $cli smoke @cliArgs
   } elseif ($runDogfood) {
     if ($strictBackgroundLifecycle -and -not ($cliArgs -contains "--require-background-lifecycle")) {
       $cliArgs += "--require-background-lifecycle"
     }
     Write-Host "==> Run Rust TUI dogfood smoke" -ForegroundColor Cyan
-    node $cli tui dogfood @cliArgs
+    node (Join-Path $repoRoot "packages/native/dist/management.js") tui dogfood @cliArgs
   } else {
     Write-Host "==> Start OPPi with the Rust Ratatui UI" -ForegroundColor Cyan
-    node $cli tui @cliArgs
+    node $cli shell @cliArgs
   }
   exit $LASTEXITCODE
 } finally {

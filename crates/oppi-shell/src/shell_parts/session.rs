@@ -296,7 +296,7 @@ pub(super) struct NativeUsageState {
     pub(super) last_refresh: Option<Instant>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct NativeLiveUsage {
     pub(super) source: String,
     pub(super) plan_type: Option<String>,
@@ -551,6 +551,35 @@ impl NativeUsageState {
             };
         }
         let meta = &diagnostic.metadata;
+        if meta.get("billing").is_some_and(|s| s == "subscription")
+            && let Some(provider) = meta.get("provider")
+        {
+            for (key, label) in [("planFiveHour", "5h"), ("planWeek", "week")] {
+                let Some(left) =
+                    diagnostic_u64(diagnostic, &format!("{key}Remaining")).filter(|p| *p <= 100)
+                else {
+                    continue;
+                };
+                let live = self.live_limits.get_or_insert_with(|| NativeLiveUsage {
+                    source: provider.clone(),
+                    ..Default::default()
+                });
+                if live.source != *provider {
+                    continue;
+                }
+                let target = if label == "5h" {
+                    &mut live.five_hour
+                } else {
+                    &mut live.weekly
+                };
+                *target = Some(NativeUsageWindow {
+                    label: label.into(),
+                    used_percent: Some(100. - left as f64),
+                    resets_at: diagnostic_u64(diagnostic, &format!("{key}ResetsAt")),
+                });
+                live.fetched_at_ms = current_time_ms().unwrap_or_default();
+            }
+        }
         if let (Some(provider), Some(model)) = (meta.get("provider"), meta.get("model")) {
             let source = meta.get("authSource").cloned().unwrap_or_else(|| {
                 match provider.as_str() {
@@ -1557,7 +1586,7 @@ pub(super) fn subscription_advice(id: &str) -> Option<&'static str> {
 
 enum SignInEvent {
     Bridge(BridgeClient, AuthSource, Option<String>, bool),
-    Callback(String, Option<String>),
+    Callback(String, Option<native_login::SignInLink>),
     Account(oppi_core::accounts::Grant),
     Prompt(String),
     Codex(Value),
@@ -1625,6 +1654,7 @@ pub(super) struct ShellSession {
     pub(super) memory_settings: MemorySettings,
     pub(super) hindsight_job: Option<workspace::hindsight_service::Job>,
     pub(super) external_agent: Option<ExternalAgent>,
+    pub(super) claude_review: Option<(oppi_core::bridge::ClaudeCodeReview, Option<String>)>,
     pub(super) memory_failure: Option<Instant>,
     pub(super) hoppi_dashboard_process: Option<HoppiDashboardProcess>,
     pub(super) next_hoppi_background_sync_at: Option<Instant>,
@@ -2228,6 +2258,7 @@ impl ShellSession {
             memory_settings,
             hindsight_job: None,
             external_agent: None,
+            claude_review: None,
             memory_failure: None,
             hoppi_dashboard_process: None,
             next_hoppi_background_sync_at,
@@ -3079,6 +3110,29 @@ impl ShellSession {
         Ok(true)
     }
 
+    fn check_claude_client(&mut self, resume: Option<String>, json: bool) -> Result<bool, String> {
+        use oppi_core::bridge::ClaudeCodeCheck;
+        let message = match oppi_core::bridge::check_claude_code()? {
+            ClaudeCodeCheck::Review(review) => {
+                if !self.terminal_ui_active || json {
+                    return Err("Claude Code signature mismatch (HashMismatch). Run /login claude check in the interactive terminal to review this file.".into());
+                }
+                self.claude_review = Some((review, resume));
+                return Ok(false);
+            }
+            ClaudeCodeCheck::AnyBuddy => {
+                "Claude Code · Any Buddy detected. Only the pet setting differs from the signed release."
+            }
+            ClaudeCodeCheck::Approved => {
+                "Claude Code · This exact modified file is approved. Use /login claude forget to revoke approval."
+            }
+            ClaudeCodeCheck::Ready if resume.is_some() => return Ok(true),
+            ClaudeCodeCheck::Ready => "Claude Code · Client check passed. No sign-in was started.",
+        };
+        self.print_text(message, json)?;
+        Ok(true)
+    }
+
     fn connect_subscription(
         &mut self,
         provider: &mut ProviderConfig,
@@ -3087,6 +3141,12 @@ impl ShellSession {
         json: bool,
     ) -> Result<(), String> {
         self.pending_login_picker = None;
+        if client == BridgeClient::Claude && self.terminal_ui_active && !json {
+            let resume = format!("/login subscription claude {}", flags.join(" "));
+            if !self.check_claude_client(Some(resume), false)? {
+                return Ok(());
+            }
+        }
         let (flags, source) = match flags {
             [rest @ .., "--name", name] | ["--name", name, rest @ ..]
                 if client == BridgeClient::Claude =>
@@ -3219,6 +3279,11 @@ impl ShellSession {
                 self.pending_login_picker = Some(LoginPicker::Claude);
                 self.print_text(&login_claude_picker_panel(), json_output)
             }
+            ["claude", "check"] => self.check_claude_client(None, json_output).map(|_| ()),
+            ["claude", "forget"] => {
+                oppi_core::bridge::forget_claude_code_approval()?;
+                self.print_text("Claude Code file approval removed. Your login is unchanged.",json_output)
+            }
             ["anthropic" | "claude", action @ ("status"|"login"|"auth"|"open")] => self.connect_subscription(provider,BridgeClient::Claude,&[action],json_output),
             ["subscription","meridian","status"] | ["meridian","status"] => {
                 self.print_text(&meridian_status_panel(), json_output)
@@ -3271,10 +3336,14 @@ impl ShellSession {
         }
     }
 
-    fn disconnect_provider(&mut self, provider: &mut ProviderConfig) -> Result<(), String> {
+    pub(super) fn disconnect_provider(
+        &mut self,
+        provider: &mut ProviderConfig,
+    ) -> Result<(), String> {
         self.pending_login_picker = None;
         self.model_explicit = false;
         self.effort_explicit = false;
+        self.restored_turn_model = None;
         *provider = ProviderConfig::Disconnected;
         self.prepare_provider(provider, false)
     }
@@ -3285,6 +3354,38 @@ impl ShellSession {
         args: Vec<&str>,
         json_output: bool,
     ) -> Result<(), String> {
+        if args.contains(&"--sign-out") {
+            let client = BridgeClient::Claude;
+            let source = provider.auth_source();
+            let (target, confirmed) = match args.as_slice() {
+                [target @ .., "--sign-out", "--yes"] => (target, true),
+                [target @ .., "--sign-out"] => (target, false),
+                _ => return self.print_text(
+                    "Review sign-out with /logout subscription claude [--name work] --sign-out.",
+                    json_output,
+                ),
+            };
+            let matches_profile = match (target, source) {
+                (["subscription", "claude"], AuthSource::Bridge) => true,
+                (["subscription", "claude", "--name", name], AuthSource::BridgeProfile(active)) => {
+                    active == name
+                }
+                _ => false,
+            };
+            if provider.bridge() != Some(client) || !matches_profile {
+                return self.print_text(
+                    "Sign-out must name the active Claude.ai profile exactly. Check /usage first.",
+                    json_output,
+                );
+            }
+            if !confirmed {
+                let label = client.account_label(source);
+                let command = args.join(" ");
+                return self.print_text(&format!("{label} · This also signs out other sessions using this login.\nConfirm with /logout {command} --yes"), json_output);
+            }
+            let agent = ExternalAgent::ClaudeLogout(source.clone());
+            return self.request_agent(provider, agent, json_output);
+        }
         self.cancel_sign_in();
         let named = matches!(args.as_slice(),["subscription"|"bridge",id,"--name",name] if BridgeClient::parse(id)==Some(BridgeClient::Claude) && matches!(provider.auth_source(),AuthSource::BridgeProfile(active) if active == name));
         let active = named
@@ -3579,8 +3680,8 @@ impl ShellSession {
                     }
                 }
             }
-            let (verifier, state, url) = create_codex_oauth_flow(&client)?;
             let listener = CodexOAuthListener::bind()?;
+            let (verifier, state, url) = create_codex_oauth_flow(&client, &listener.redirect)?;
             let prompt = match open_browser(&url) {
                 Ok(()) => "Finish signing in to ChatGPT in your browser.".to_string(),
                 Err(error) => format!("{error} Open this link to continue:\n{url}"),
@@ -3589,13 +3690,8 @@ impl ShellSession {
                 .send(Ok(SignInEvent::Prompt(prompt)))
                 .map_err(|_| "Sign-in cancelled")?;
             let code = listener.wait_for_code(&state, Duration::from_secs(300), cancelled)?;
-            oppi_core::accounts::codex_exchange(
-                &client,
-                &code,
-                &verifier,
-                OPENAI_CODEX_REDIRECT_URI,
-            )
-            .map(SignInEvent::Codex)
+            oppi_core::accounts::codex_exchange(&client, &code, &verifier, &listener.redirect)
+                .map(SignInEvent::Codex)
         })
     }
 
