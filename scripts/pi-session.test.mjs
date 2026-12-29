@@ -193,8 +193,8 @@ test("Hindsight model previews are account-free and show the separate credential
   const guide=memoryCli(t, ["model"], local);
   assert.match(guide.message,/oppi mem model chatgpt gpt-6-luna/);
   const nativeGuide=memoryCli(t,["model"],local,true);
-  assert.match(nativeGuide.message,/oppi-native mem model chatgpt gpt-6-luna/);
-  assert.doesNotMatch(nativeGuide.message,/\boppi mem\b/);
+  assert.equal(nativeGuide.message, guide.message);
+  assert.doesNotMatch(nativeGuide.message, /\boppi-native mem\b/);
   const plan=memoryCli(t,["model","copilot","claude-haiku-5.5"],local);
   assert.equal(plan.confirmed,false);
   assert.match(plan.message,/OPPI_HINDSIGHT_COPILOT_TOKEN/);
