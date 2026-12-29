@@ -785,6 +785,89 @@ test("OPPi subscription clients", { timeout: 180000 }, async (t) => {
       assert.equal(run("key-job", args, "/exit\n", false, envKey).log, "");
     },
   );
+  async function withBridgeServer(kind, mode, check) {
+    writeFileSync(state, mode);
+    writeFileSync(calls, "");
+    const child = spawn(server, ["--stdio"], {
+      windowsHide: true,
+      cwd: project,
+      env,
+    });
+    const closed = once(child, "close");
+    let error = "",
+      seq = 0;
+    child.stderr.on("data", (v) => (error += v));
+    const reader = createInterface({ input: child.stdout })[
+      Symbol.asyncIterator
+    ]();
+    const rpc = async (method, params) => {
+      const id = ++seq;
+      child.stdin.write(
+        JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n",
+      );
+      for (;;) {
+        const { value, done } = await reader.next();
+        assert.equal(done, false, error);
+        assert.doesNotMatch(
+          value,
+          /NOT-FOR-CHAT|fixture-secret|OPPI_CALLS/,
+        );
+        const msg = JSON.parse(value);
+        if (msg.id !== id) continue;
+        if (msg.error) throw new Error(JSON.stringify(msg.error));
+        return msg.result;
+      }
+    };
+    const deadline = setTimeout(() => child.kill(), 16000);
+    try {
+      const { thread } = await rpc("thread/start", {
+        project: { id: mode + "-" + kind, cwd: project },
+      });
+      const threadId = thread.id;
+      await check(rpc, threadId);
+    } finally {
+      child.stdin.end();
+      await closed;
+      clearTimeout(deadline);
+      assert.doesNotMatch(error, /NOT-FOR-CHAT|fixture-secret|OPPI_CALLS/);
+    }
+  }
+
+  for (const [kind, model] of [
+    ["anthropic", "sonnet"],
+    ["github-copilot", "gpt-5.3-codex"],
+    ["kimi-code-global", "k3"],
+    ["mistral", "mistral-large-4-0"],
+    ["kiro", "claude-sonnet-5.5"],
+  ]) {
+    await t.test(kind + " forwards the image separately and keeps only the thumbnail in events", async () => {
+      const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      const preview = { name: "card.png", width: 1, height: 1, thumbWidth: 1, thumbHeight: 1, rgb: "AAAA" };
+      const turn = (rpc, threadId) => rpc("turn/run-agentic", {
+        threadId,
+        input: "Check my note",
+        images: [{ data, mimeType: "image/png", preview }],
+        modelProvider: { kind, authSource: "bridge", model, stream: true },
+      });
+      await withBridgeServer(kind, "images", async (rpc, threadId) => {
+        const result = await turn(rpc, threadId);
+        const log = readFileSync(calls, "utf8");
+        assert.match(log, /image received/);
+        assert.doesNotMatch(log, /fixture failure/);
+        const stored = JSON.stringify(await rpc("events/list", { threadId, after: 0 }));
+        assert.match(stored, /Verified reply/);
+        assert.equal(stored.split("card.png").length, 2);
+        assert(!stored.includes(data) && !JSON.stringify(result).includes(data));
+      });
+      if (kind === "github-copilot") {
+        await withBridgeServer(kind, "no-images", async (rpc, threadId) => {
+          await assert.rejects(turn(rpc, threadId), /did not advertise image support/);
+          assert.doesNotMatch(readFileSync(calls, "utf8"), /turn |image received|fixture failure/);
+        });
+      }
+    });
+  }
+
   for (const [kind, model] of [
     ["anthropic", "sonnet"],
     ["google", "gemini-3.8-flash-medium"],
@@ -793,85 +876,41 @@ test("OPPi subscription clients", { timeout: 180000 }, async (t) => {
     await t.test(
       kind +
         " cancellation stops the waiting client and removes the working copy",
-      async () => {
-        writeFileSync(state, "stalled");
-        writeFileSync(calls, "");
-        const child = spawn(server, ["--stdio"], {
-          windowsHide: true,
-          cwd: project,
-          env,
+      () => withBridgeServer(kind, "stalled", async (rpc, threadId) => {
+        const { turn } = await rpc("turn/run-agentic", {
+          threadId,
+          input: "Local cancellation fixture",
+          executionMode: "background",
+          modelProvider: { kind, authSource: "bridge", model, stream: true },
         });
-        const closed = once(child, "close");
-        let error = "",
-          seq = 0;
-        child.stderr.on("data", (v) => (error += v));
-        const reader = createInterface({ input: child.stdout })[
-          Symbol.asyncIterator
-        ]();
-        const rpc = async (method, params) => {
-          const id = ++seq;
-          child.stdin.write(
-            JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n",
-          );
-          for (;;) {
-            const { value, done } = await reader.next();
-            assert.equal(done, false, error);
-            assert.doesNotMatch(
-              value,
-              /NOT-FOR-CHAT|fixture-secret|OPPI_CALLS/,
-            );
-            const msg = JSON.parse(value);
-            if (msg.id !== id) continue;
-            assert.equal(msg.error, undefined, JSON.stringify(msg.error));
-            return msg.result;
-          }
-        };
-        const deadline = setTimeout(() => child.kill(), 16000);
-        try {
-          const { thread } = await rpc("thread/start", {
-            project: { id: "cancel-" + kind, cwd: project },
-          });
-          const threadId = thread.id;
-          const { turn } = await rpc("turn/run-agentic", {
-            threadId,
-            input: "Local cancellation fixture",
-            executionMode: "background",
-            modelProvider: { kind, authSource: "bridge", model, stream: true },
-          });
-          const start = Date.now();
-          let delta = false;
-          while (Date.now() - start < 5500 && !delta) {
-            const { events } = await rpc("events/list", { threadId, after: 0 });
-            delta = events.some((e) => e.kind.delta === "Partial reply");
-            if (!delta) await sleep(35);
-          }
-          const log = readFileSync(calls, "utf8");
-          assert.ok(delta, "No live delta from client: " + log);
-          const pid = Number(log.match(/stalled (\d+)/)?.[1]);
-          assert.ok(pid > 0);
-          const { events } = await rpc("turn/interrupt", {
-            threadId,
-            turnId: turn.id,
-            reason: "cancel stalled client",
-          });
-          assert.ok(events.some((e) => e.kind.type === "turnInterrupted"));
-          const working = () =>
-            readdirSync(root).some((n) => n.startsWith("oppi-bridge-"));
-          for (let i = 0; i < 80 && working(); i++) await sleep(40);
-          assert.equal(
-            working(),
-            false,
-            "client working copy survived interruption",
-          );
-          if (process.platform === "win32")
-            assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-        } finally {
-          child.stdin.end();
-          await closed;
-          clearTimeout(deadline);
-          assert.doesNotMatch(error, /NOT-FOR-CHAT|fixture-secret|OPPI_CALLS/);
+        const start = Date.now();
+        let delta = false;
+        while (Date.now() - start < 5500 && !delta) {
+          const { events } = await rpc("events/list", { threadId, after: 0 });
+          delta = events.some((e) => e.kind.delta === "Partial reply");
+          if (!delta) await sleep(35);
         }
-      },
+        const log = readFileSync(calls, "utf8");
+        assert.ok(delta, "No live delta from client: " + log);
+        const pid = Number(log.match(/stalled (\d+)/)?.[1]);
+        assert.ok(pid > 0);
+        const { events } = await rpc("turn/interrupt", {
+          threadId,
+          turnId: turn.id,
+          reason: "cancel stalled client",
+        });
+        assert.ok(events.some((e) => e.kind.type === "turnInterrupted"));
+        const working = () =>
+          readdirSync(root).some((n) => n.startsWith("oppi-bridge-"));
+        for (let i = 0; i < 80 && working(); i++) await sleep(40);
+        assert.equal(
+          working(),
+          false,
+          "client working copy survived interruption",
+        );
+        if (process.platform === "win32")
+          assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      }),
     );
   }
   assert.ok(!existsSync(join(agent, "auth.json")));

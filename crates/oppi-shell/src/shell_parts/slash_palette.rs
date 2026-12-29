@@ -506,6 +506,18 @@ const SLASH_COMMAND_SPECS: &[SlashCommandSpec] = &[
         aliases: &["/statusline"],
     },
     SlashCommandSpec {
+        command: "/attach",
+        usage: "/attach [image file]",
+        description: "Attach a local image or paste a screenshot with Alt+V",
+        aliases: &[],
+    },
+    SlashCommandSpec {
+        command: "/detach",
+        usage: "/detach [number|all]",
+        description: "Remove the last image, a numbered image or all images",
+        aliases: &[],
+    },
+    SlashCommandSpec {
         command: "/images",
         usage: "/images [status|capabilities|show|width|auto-resize|block|protocol]",
         description: "Set image handling and previews",
@@ -772,6 +784,7 @@ fn native_bare_picker_command(command: &str) -> bool {
             | "/login"
             | "/meridian"
             | "/memory"
+            | "/images"
             | "/model"
             | "/roles"
             | "/resume"
@@ -930,6 +943,8 @@ fn slash_command_visible_in_palette(command: &str) -> bool {
             | "/usage"
             | "/footer"
             | "/images"
+            | "/attach"
+            | "/detach"
             | "/autocomplete"
             | "/cursor"
             | "/terminal"
@@ -2682,8 +2697,16 @@ pub(super) fn slash_arg_suggestions(command: &str, args: &str) -> Vec<SlashPalet
                 "/images protocol off",
                 "Disable inline image protocol detection",
             ),
-            arg_item("show on", "/images show on", "Render inline image previews"),
-            arg_item("show off", "/images show off", "Hide inline image previews"),
+            arg_item(
+                "show on",
+                "/images show on",
+                "Show previews in the prompt and history",
+            ),
+            arg_item(
+                "show off",
+                "/images show off",
+                "Hide previews without blocking uploads",
+            ),
             arg_item("width 60", "/images width 60", "Use 60-cell image previews"),
             arg_item("width 80", "/images width 80", "Use 80-cell image previews"),
             arg_item(

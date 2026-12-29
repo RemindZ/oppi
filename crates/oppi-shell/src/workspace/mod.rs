@@ -44,7 +44,7 @@ pub(crate) fn split(line: &str) -> (&str, &str) {
 
 /// Quoting is optional because the rest of the line is already one path.
 /// Do not interpret shell escapes or expand variables in user input.
-fn path_argument(value: &str) -> &str {
+pub(crate) fn path_argument(value: &str) -> &str {
     for ch in ['"', '\''] {
         if let Some(text) = value.strip_prefix(ch).and_then(|v| v.strip_suffix(ch)) {
             return text;

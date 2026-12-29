@@ -65,6 +65,14 @@ fn example(label: &str) -> Option<(&'static str, &'static str)> {
             "/help shortcuts",
             "F1 opens this guide. Alt+K toggles the shortcut strip below the prompt.",
         ),
+        "/attach" => (
+            "/attach screenshot.png",
+            "Attach up to four images. Alt+V pastes a screenshot on Windows. Backspace in an empty prompt removes the last one.",
+        ),
+        "/images" => (
+            "/settings images",
+            "Previews appear in the prompt and chat history by default. Hide them or block sending separately.",
+        ),
         "/permissions" => (
             "/permissions read-only",
             "Use read-only to explore a project. Default asks before ordinary writes.",

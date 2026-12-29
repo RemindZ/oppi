@@ -501,6 +501,7 @@ mod tests {
         let provider =
             OpenAiResponsesModelProvider::new(config("opencode-go", "gpt-6-luna", "off"), vec![]);
         let body = provider.request_body(&ModelRequest {
+            images: Default::default(),
             thread_id: "thread-1".into(),
             turn_id: "turn-1".into(),
             history: vec![],

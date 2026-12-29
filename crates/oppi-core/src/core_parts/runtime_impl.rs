@@ -718,6 +718,7 @@ impl Runtime {
             &turn.thread_id,
             &turn.id,
             ItemKind::UserMessage {
+                images: Vec::new(),
                 text: params.input.clone(),
             },
         );
@@ -863,6 +864,7 @@ impl Runtime {
         plan_action: Option<&str>,
     ) -> Result<AgenticTurnResult, RuntimeError> {
         self.thread(&params.thread_id)?;
+        providers::validate_input_images(&params.images, params.model_provider.as_ref())?;
         let input = params.input;
         let follow_up = params.follow_up;
         let sandbox_policy = params.sandbox_policy;
@@ -885,10 +887,11 @@ impl Runtime {
         if let Some(action) = plan_action {
             emitted.push(self.plan_marker(&turn.thread_id, &turn.id, action));
         }
-        let user_item = self.item(
+        let mut user_item = self.item(
             &turn.thread_id,
             &turn.id,
             ItemKind::UserMessage {
+                images: Vec::new(),
                 text: input.clone(),
             },
         );
@@ -899,6 +902,10 @@ impl Runtime {
                 item: user_item.clone(),
             },
         ));
+        // Store each thumbnail only once, on the completed message.
+        if let ItemKind::UserMessage { images, .. } = &mut user_item.kind {
+            images.extend(params.images.iter().map(|image| image.preview.clone()));
+        }
         emitted.push(self.event(
             &turn.thread_id,
             Some(&turn.id),
@@ -1038,6 +1045,7 @@ impl Runtime {
             turn,
             state,
             input,
+            params.images.into(),
             provider,
             &tool_registry,
             approved,
@@ -1249,6 +1257,7 @@ impl Runtime {
             turn,
             state,
             "resume approved agentic turn".to_string(),
+            Arc::default(),
             provider,
             &tool_registry,
             approved,
@@ -1340,7 +1349,14 @@ impl Runtime {
         self.thread(thread_id)?;
         let turn = self.turn_in_thread(thread_id, turn_id)?.clone();
         ensure_turn_mutable(&turn)?;
-        let item = self.item(thread_id, &turn.id, ItemKind::UserMessage { text: input });
+        let item = self.item(
+            thread_id,
+            &turn.id,
+            ItemKind::UserMessage {
+                text: input,
+                images: Vec::new(),
+            },
+        );
         let event = self.event(thread_id, Some(&turn.id), EventKind::ItemCompleted { item });
         Ok(EventsListResult {
             events: vec![event],
@@ -7103,6 +7119,7 @@ impl Runtime {
         let side_thread_id = side.thread.id.clone();
         let turn_result = self.run_agentic_turn_with_parent(
             AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: side_thread_id.clone(),
                 input: side_question_turn_input(&question),
                 execution_mode: params.execution_mode,
@@ -7748,6 +7765,7 @@ impl Runtime {
         mut turn: Turn,
         mut state: AgenticLoopState,
         input: String,
+        images: Arc<[InputImage]>,
         mut provider: Box<dyn ModelProvider>,
         tool_registry: &ToolRegistry,
         approved_tool_call_ids: BTreeSet<ToolCallId>,
@@ -7818,6 +7836,7 @@ impl Runtime {
 
                 self.transition_agentic_phase(&mut state, &mut turn, TurnPhase::Api, &mut emitted)?;
                 let request = ModelRequest {
+                    images: images.clone(),
                     thread_id: session.clone(),
                     turn_id: turn.id.clone(),
                     input: input.clone(),
@@ -8642,7 +8661,7 @@ impl Runtime {
                     summaries.push(summary);
                 }
                 EventKind::ItemCompleted { item } => match item.kind {
-                    ItemKind::UserMessage { text } if !text.trim().is_empty() => {
+                    ItemKind::UserMessage { text, .. } if !text.trim().is_empty() => {
                         messages.push(ProviderHistoryMessage {
                             role: ProviderMessageRole::User,
                             content: if item.turn_id == current_turn_id {
@@ -9691,6 +9710,7 @@ impl Runtime {
             ));
         }
         let child_params = AgenticTurnParams {
+            images: Vec::new(),
             thread_id: child_thread_id.clone(),
             input: format!(
                 "Subagent {} delegated task from {} via {}:\n{}",
@@ -10488,6 +10508,7 @@ impl Runtime {
         for continuation in 0..GUARDIAN_REVIEWER_MAX_CONTINUATIONS {
             remaining()?;
             let request = ModelRequest {
+                images: Default::default(),
                 thread_id: session.clone(),
                 turn_id: turn.id.clone(),
                 input: input.clone(),

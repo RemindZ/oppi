@@ -85,7 +85,7 @@ pub(super) fn command(
         "revise" => (Start::Draft, tail),
         _ => (Start::Draft, args),
     };
-    session.start_intent(prompt, provider, json, Some("executor"), None, intent)?;
+    session.start_intent(prompt, provider, json, Some("executor"), None, intent, &[])?;
     if !session.terminal_ui_active {
         session.poll_until_turn_boundary(json)?;
     }

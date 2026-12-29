@@ -222,8 +222,27 @@ enum Request<'a> {
     Prompt {
         model: &'a str,
         effort: Option<&'a str>,
-        message: String,
+        blocks: Vec<Value>,
     },
+}
+
+pub(super) fn prompt_blocks(text: String, messages: &[Value]) -> Vec<Value> {
+    let mut blocks = vec![json!({"type":"text","text":text})];
+    for message in messages {
+        if message["role"] == "user"
+            && let Some(parts) = message["content"].as_array()
+        {
+            blocks.extend(parts.iter().filter(|part| part["type"] == "image").cloned());
+        }
+    }
+    blocks
+}
+
+pub(super) fn check_images(init: &Value, blocks: &[Value]) -> Result<(), String> {
+    if blocks.len() > 1 && init["agentCapabilities"]["promptCapabilities"]["image"] != true {
+        return Err("This client did not advertise image support. No prompt was sent. Choose an image-capable connection or send text only.".into());
+    }
+    Ok(())
 }
 
 fn exchange(
@@ -359,6 +378,9 @@ fn exchange(
             1 | 2 => {
                 if next == 1 {
                     identify(run.client, r)?;
+                    if let Request::Prompt { blocks, .. } = &request {
+                        check_images(r,blocks)?;
+                    }
                     if kimi {
                         next = 2;
                         return send(pipe, next, "authenticate", json!({"methodId":"login"}));
@@ -395,7 +417,7 @@ fn exchange(
                 )
             }
             4 | 5 => {
-                let Request::Prompt { model, effort, message } = &request else {
+                let Request::Prompt { model, effort, blocks } = &request else {
                     return Err(BROKEN.into());
                 };
                 safe_mode(run.client, r)?;
@@ -426,7 +448,7 @@ fn exchange(
                     pipe,
                     next,
                     "session/prompt",
-                    json!({"sessionId":out.session,"prompt":[{"type":"text","text":message}]}),
+                    json!({"sessionId":out.session,"prompt":blocks}),
                 )
             }
             _ => Err(BROKEN.into()),
@@ -473,7 +495,10 @@ pub(super) fn turn(
     let request = Request::Prompt {
         model: &model,
         effort: config.reasoning_effort.as_deref(),
-        message: format!("OPPi instructions\n{instructions}\n\n{conversation}"),
+        blocks: prompt_blocks(
+            format!("OPPi instructions\n{instructions}\n\n{conversation}"),
+            &provider.messages,
+        ),
     };
     let out = exchange(run, request, updates)
         .map_err(failed)?

@@ -4,6 +4,14 @@ OPPi follows [Semantic Versioning](https://semver.org/) for its documented comma
 
 ## Unreleased
 
+## 1.4.0 - 2026-12-29
+
+### Added
+
+- The Rust terminal previews attached images in the prompt and saved conversation. Use Alt+V on Windows or `/attach <file>`, then Alt+Delete or `/detach` to remove one.
+- **Image previews** in `/settings images` defaults to on. Hiding thumbnails leaves filenames visible. **Block images** controls uploads.
+- Native model requests carry image blocks on compatible connections. Saved messages retain small thumbnails, filenames and dimensions. Reopening a chat never reloads the source file.
+
 ## 1.3.0 - 2026-12-29
 
 ### Launcher migration

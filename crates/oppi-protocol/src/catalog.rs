@@ -112,6 +112,19 @@ impl AuthSource {
         self.uses_client(id) && id != "gitlab-duo"
     }
 
+    pub fn supports_image_input(&self, id: &str) -> bool {
+        !self.delegates_model(id)
+            || matches!(
+                id,
+                "anthropic"
+                    | "kiro"
+                    | "github-copilot"
+                    | "kimi-code-global"
+                    | "kimi-coding"
+                    | "mistral"
+            )
+    }
+
     pub fn is_cloud(&self) -> bool {
         matches!(self, Self::Cloud | Self::CloudProfile(_))
     }

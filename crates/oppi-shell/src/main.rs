@@ -15,6 +15,7 @@ use oppi_protocol::{
 };
 #[path = "shell_parts/external_agent.rs"]
 mod external_agent;
+mod images;
 use external_agent::ExternalAgent;
 #[path = "shell_parts/auth_settings.rs"]
 mod auth_settings;

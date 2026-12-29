@@ -413,7 +413,7 @@ impl Runtime {
                 let EventKind::ItemCompleted { item } = &event.kind else {
                     continue;
                 };
-                let ItemKind::UserMessage { text } = &item.kind else {
+                let ItemKind::UserMessage { text, .. } = &item.kind else {
                     continue;
                 };
                 if !self.turns.get(&item.turn_id).is_some_and(|t| {

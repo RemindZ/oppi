@@ -21,7 +21,7 @@ pub(super) fn input(provider: &OpenAiCompatibleModelProvider) -> Result<Input, R
                 instructions.push('\n');
             }
         } else {
-            messages.push(msg);
+            messages.push(input_images::replay_message(msg));
         }
     }
     instructions.push_str("\nYou are the model in OPPi. The input is the conversation as JSON. Answer the last user request using the supplied history. Only OPPi executes tools. Never use CLI tools, background tasks or slash commands. Return normal text for an answer.");

@@ -148,6 +148,20 @@ function runMcp(command, argv) {
     assert.ok(result.content[0].text.includes("only-the-project-knows"));
   log("mcp result");
 }
+const imageSupport = mode === "images" ? { image: true } : {};
+function checkImage(blocks, claude = false) {
+  if (mode !== "images") return;
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0].type, "text");
+  assert.doesNotMatch(blocks[0].text, /iVBORw0KGgo|card\.png/);
+  const image = blocks[1];
+  assert.equal(image.type, "image");
+  const source = claude ? image.source : image;
+  if (claude) assert.equal(source.type, "base64");
+  assert.equal(claude ? source.media_type : source.mimeType, "image/png");
+  assert.match(source.data, /^iVBORw0KGgo/);
+  log("image received");
+}
 function checkHistory(messages) {
   assert.equal(messages.at(-1).role, "user");
   if (mode === "history" && messages.at(-1).content.includes("Check again")) {
@@ -257,7 +271,7 @@ if (glab) {
       ok({
         protocolVersion: 1,
         agentInfo: { name: "Kiro CLI Agent", version: "3.14.0" },
-        agentCapabilities: { sessionCapabilities: { close: {}, delete: {} } },
+        agentCapabilities: { sessionCapabilities: { close: {}, delete: {} }, promptCapabilities: imageSupport },
       });
     } else if (method === "session/new") {
       assert.equal(params._meta.kiro.modeId, "oppi");
@@ -300,6 +314,7 @@ if (glab) {
     } else if (method === "session/prompt") {
       log("turn " + selected);
       assert.equal(params.sessionId, sessionId);
+      checkImage(params.prompt);
       checkHistory(JSON.parse(params.prompt[0].text));
       if (mode === "truncated") process.exit(0);
       if (mode === "stalled") {
@@ -400,6 +415,7 @@ if (glab) {
       log("status");
       ok({
         protocolVersion: 1,
+        agentCapabilities: { promptCapabilities: imageSupport },
         agentInfo: {
           name: vibe ? "@mistralai/mistral-vibe" : "Copilot",
           version: mode === "old-client" ? "1.0.100" : "1.0.129",
@@ -459,6 +475,7 @@ if (glab) {
         fail(429, "usage-NOT-FOR-CHAT");
         break;
       }
+      checkImage(params.prompt);
       const text = answer(params.prompt[0].text);
       for (const value of [text.slice(0, 5), text.slice(5)])
         update("agent_message_chunk", {
@@ -549,7 +566,7 @@ if (glab) {
       ][id],
     );
     if (id === 1)
-      ok({ protocolVersion: 1, agentInfo: { name: "Kimi Code CLI" } });
+      ok({ protocolVersion: 1, agentInfo: { name: "Kimi Code CLI" }, agentCapabilities: { promptCapabilities: imageSupport } });
     if (id === 2) {
       assert.equal(params.methodId, "login");
       if (mode === "invalid-refresh") {
@@ -594,6 +611,7 @@ if (glab) {
         });
         break;
       }
+      checkImage(params.prompt);
       const text = answer(params.prompt[0].text);
       const dir = join(
         process.env.KIMI_CODE_HOME,
@@ -898,6 +916,7 @@ if (!glab && !kiro && !muse && !kimi && !grok && !vibe && !copilot) {
         permissionMode: "dontAsk",
         apiKeySource: "none",
       });
+      if (frame.message.content[0]?.type === "text") checkImage(frame.message.content, true);
       if (frame.shouldQuery === false) {
         log("replayed");
         emit({ type: "result", num_turns: 0, is_error: false });

@@ -1,6 +1,6 @@
 # Connect a model in Rust OPPi
 
-This guide covers OPPi 1.3.0. Open `providers.html` in the Windows ZIP to search the catalog offline. The portable app needs only `oppi.exe` and `oppi-server.exe` together. The npm package installs `oppi`, `oppi-rs` and `oppi-native` for the same Rust client.
+This guide covers OPPi 1.4.0. Open `providers.html` in the Windows ZIP to search the catalog offline. The portable app needs only `oppi.exe` and `oppi-server.exe` together. The npm package installs `oppi`, `oppi-rs` and `oppi-native` for the same Rust client.
 
 [Compare Pi, Oh My Pi and Rust OPPi](provider-parity.md) · [Subscription clients](#subscription-clients) · [Claude](#claude) · [Account requirements](#account-requirements) · [Workers](#workers) · [Privacy](privacy.md)
 

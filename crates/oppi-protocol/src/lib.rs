@@ -12,6 +12,47 @@ pub use catalog::*;
 mod plan;
 pub use plan::*;
 
+pub const MAX_INPUT_IMAGES: usize = 4;
+pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+pub const THUMBNAIL_EDGE: u32 = 80;
+
+/// Only this bounded, metadata-free thumbnail goes into the event log.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImagePreview {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub thumb_width: u32,
+    pub thumb_height: u32,
+    /// Base64 RGB pixels in row-major order.
+    pub rgb: String,
+}
+
+impl std::fmt::Debug for ImagePreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImagePreview")
+            .field("name", &self.name)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputImage {
+    pub preview: ImagePreview,
+    pub mime_type: String,
+    pub data: String,
+}
+
+impl std::fmt::Debug for InputImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.preview.fmt(f)
+    }
+}
+
 pub const OPPI_PROTOCOL_VERSION: &str = "0.1.0";
 pub const OPPI_MIN_PROTOCOL_VERSION: &str = "0.1.0";
 
@@ -148,9 +189,17 @@ pub struct Item {
     rename_all_fields = "camelCase"
 )]
 pub enum ItemKind {
-    UserMessage { text: String },
-    AssistantMessage { text: String },
-    Reasoning { text: String },
+    UserMessage {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ImagePreview>,
+    },
+    AssistantMessage {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+    },
     ToolCall(ToolCall),
     ToolResult(ToolResult),
     ApprovalRequest(ApprovalRequest),
@@ -158,7 +207,9 @@ pub enum ItemKind {
     QuestionRequest(QuestionRequest),
     QuestionResponse(QuestionResponse),
     Diagnostic(Diagnostic),
-    HandoffSummary { summary: String },
+    HandoffSummary {
+        summary: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2649,6 +2700,8 @@ impl ExecutionMode {
 #[serde(rename_all = "camelCase")]
 pub struct AgenticTurnParams {
     pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<InputImage>,
     pub input: String,
     #[serde(default, skip_serializing_if = "ExecutionMode::is_blocking")]
     pub execution_mode: ExecutionMode,
@@ -5459,6 +5512,7 @@ mod tests {
                     thread_id: "thread-1".to_string(),
                     turn_id: "turn-1".to_string(),
                     kind: ItemKind::UserMessage {
+                        images: Vec::new(),
                         text: "hello".to_string(),
                     },
                 },
@@ -5665,6 +5719,7 @@ mod tests {
     #[test]
     fn serializes_direct_model_provider_config() {
         let params = AgenticTurnParams {
+            images: Vec::new(),
             thread_id: "thread-1".to_string(),
             input: "hello".to_string(),
             execution_mode: ExecutionMode::Blocking,

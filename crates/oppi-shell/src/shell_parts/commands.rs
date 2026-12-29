@@ -831,7 +831,7 @@ fn compact_tree_preview(raw: &str) -> String {
 
 pub(super) fn tree_item_preview(kind: &ItemKind) -> String {
     match kind {
-        ItemKind::UserMessage { text }
+        ItemKind::UserMessage { text, .. }
         | ItemKind::AssistantMessage { text }
         | ItemKind::Reasoning { text } => compact_tree_preview(text),
         ItemKind::ToolCall(call) => compact_tree_preview(&call.arguments.to_string()),

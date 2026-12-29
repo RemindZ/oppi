@@ -157,7 +157,7 @@ fn mcp_ready(value: &Value, expected: &BTreeMap<String, String>) -> Result<bool,
 
 struct Prompt<'a> {
     model: &'a str,
-    history: String,
+    blocks: Vec<Value>,
     names: BTreeMap<String, String>,
     events: &'a mpsc::SyncSender<Event>,
 }
@@ -294,6 +294,7 @@ fn exchange(
                         r["agentCapabilities"]["sessionCapabilities"]["delete"].is_object();
                     let mut options = json!({"modeId":"oppi"});
                     if let Some(req) = &prompt {
+                        acp::check_images(r, &req.blocks)?;
                         options["modelId"] = json!(req.model);
                     }
                     next = 2;
@@ -357,7 +358,7 @@ fn exchange(
                 pipe,
                 next,
                 "session/prompt",
-                json!({"sessionId":session,"prompt":[{"type":"text","text":req.history}]}),
+                json!({"sessionId":session,"prompt":req.blocks}),
             );
         }
         Ok(())
@@ -386,7 +387,16 @@ pub(super) fn run_agent(
     run.require_login()?;
     let prompt = Prompt {
         model: &cfg.model,
-        history: json!(messages).to_string(),
+        blocks: acp::prompt_blocks(
+            json!(
+                messages
+                    .iter()
+                    .map(input_images::replay_message)
+                    .collect::<Vec<_>>()
+            )
+            .to_string(),
+            &messages,
+        ),
         names: inventory.names,
         events: tx,
     };

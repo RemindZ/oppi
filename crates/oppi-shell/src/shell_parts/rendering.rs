@@ -658,7 +658,13 @@ pub(super) fn render_event_line_with_tokens(
         )),
         EventKind::TurnPhaseChanged { .. } => None,
         EventKind::ItemCompleted { item } => match &item.kind {
-            oppi_protocol::ItemKind::UserMessage { text } => Some(format!("user: {text}")),
+            oppi_protocol::ItemKind::UserMessage { text, images } => {
+                let mut line = format!("user: {text}");
+                for image in images.iter().take(oppi_protocol::MAX_INPUT_IMAGES) {
+                    line.push_str(&format!(" [image: {}]", workspace::clean_text(&image.name)));
+                }
+                Some(line)
+            }
             oppi_protocol::ItemKind::AssistantMessage { text } => Some(format!(
                 "assistant:\n{}",
                 render_markdown_with_tokens(text, tokens)

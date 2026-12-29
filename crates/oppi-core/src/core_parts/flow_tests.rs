@@ -285,6 +285,7 @@ fn plan_catalog_uses_the_selected_profile_and_keeps_tools_inside_oppi() {
     )
     .unwrap();
     let request = ModelRequest {
+        images: Default::default(),
         thread_id: "thread".into(),
         turn_id: "turn".into(),
         history: vec![],

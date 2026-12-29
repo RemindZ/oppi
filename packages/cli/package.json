@@ -1,6 +1,6 @@
 {
   "name": "@oppiai/cli",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "type": "module",
   "private": true,
   "description": "Internal management commands and compatibility tests for OPPi.",
@@ -43,7 +43,7 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.11.0",
-    "@oppiai/pi-package": "workspace:1.3.0"
+    "@oppiai/pi-package": "workspace:1.4.0"
   },
   "optionalDependencies": {
     "@oppiai/natives": "workspace:^0.2.9"

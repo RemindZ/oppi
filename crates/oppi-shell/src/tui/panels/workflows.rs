@@ -680,6 +680,7 @@ fn submit(
                 Some("executor"),
                 None,
                 ws::Start::Draft,
+                &[],
             )?;
             state.close_overlays();
         }

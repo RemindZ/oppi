@@ -77,7 +77,7 @@ try {
         'LICENSE' = 'LICENSE'
         'THIRD-PARTY-NOTICES.txt' = "$bin/THIRD-PARTY-NOTICES.txt"
     }
-    foreach ($image in 'oppi-account-setup','oppi-claude','oppi-accounts','oppi-usage','oppi-subscription','oppi-claude-plan','oppi-copilot') {
+    foreach ($image in 'oppi-account-setup','oppi-claude','oppi-accounts','oppi-usage','oppi-subscription','oppi-claude-plan','oppi-copilot','oppi-image-chat','oppi-image-settings','oppi-image-labels') {
         $sources["images/$image.png"] = "docs/images/$image.png"
     }
     New-Item -ItemType Directory -Force -Path "$app/images" | Out-Null

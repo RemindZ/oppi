@@ -88,6 +88,7 @@ pub(super) fn retained_tui_interactive_loop(
         let (width, height) = terminal::size().unwrap_or((100, 30));
         state.spinner_index = state.spinner_index.wrapping_add(1);
         session.sync_ui_docks();
+        state.poll_images(session);
         state.poll_panel(session, provider);
         let frame =
             render_native_tui_frame(session, provider, &state, width as usize, height as usize);
@@ -159,6 +160,7 @@ pub(super) fn retained_tui_interactive_loop(
 
 #[derive(Debug)]
 pub(super) struct NativeTuiState {
+    pub(super) draft: images::Draft,
     pub(super) editor: LineEditor,
     overlay: Option<TuiOverlay>,
     parents: Vec<TuiOverlay>,
@@ -175,6 +177,7 @@ impl Default for NativeTuiState {
     fn default() -> Self {
         Self {
             editor: LineEditor::default(),
+            draft: images::Draft::default(),
             overlay: None,
             parents: Vec::new(),
             overlay_error: None,
@@ -233,6 +236,12 @@ impl NativeTuiState {
         }
         .overlay_view(session, provider)
         .expect("settings overlay")
+    }
+
+    pub(super) fn poll_images(&mut self, session: &mut ShellSession) {
+        if let Err(message) = self.draft.poll(&session.thread_id) {
+            session.ui.push_transcript(format!("Image · {message}"));
+        }
     }
 
     pub(super) fn paste(&mut self, text: String) {
@@ -1199,6 +1208,33 @@ fn try_handle_tui_key(
     if let Some(keep_running) = handle_tui_slash_palette_input(session, provider, state, &input)? {
         return Ok(keep_running);
     }
+    if !state.draft.is_empty() {
+        let empty = state.editor.buffer_preview().is_empty();
+        match input {
+            EditorInput::Backspace if empty => {
+                state.draft.remove("")?;
+                return Ok(true);
+            }
+            EditorInput::Escape if !session.is_turn_running() && empty => {
+                state.draft.remove("all")?;
+                return Ok(true);
+            }
+            EditorInput::AltEnter | EditorInput::CtrlEnter | EditorInput::AltUp => {
+                return Err(
+                    "Images stay in this draft. Use Enter to send after the current turn.".into(),
+                );
+            }
+            EditorInput::Enter if state.editor.buffer_preview().trim().is_empty() => {
+                return handle_tui_editor_action(
+                    session,
+                    provider,
+                    state,
+                    EditorAction::Submit("[Image]".into()),
+                );
+            }
+            _ => {}
+        }
+    }
     let action = state.editor.handle(input.clone());
     if matches!(
         input,
@@ -1313,6 +1349,25 @@ fn handle_tui_app_key(
 ) -> Result<bool, String> {
     let modifiers = key.modifiers;
     match key.code {
+        KeyCode::Delete if modifiers == KeyModifiers::ALT && !state.draft.is_empty() => {
+            if key.kind == KeyEventKind::Press {
+                state.draft.remove("")?;
+            }
+            Ok(true)
+        }
+        KeyCode::Char('v' | 'V')
+            if modifiers == KeyModifiers::ALT || modifiers == KeyModifiers::CONTROL =>
+        {
+            if key.kind == KeyEventKind::Press {
+                state.draft.attach(
+                    &session.thread_id,
+                    &session.cwd,
+                    "",
+                    &session.image_settings,
+                )?;
+            }
+            Ok(true)
+        }
         KeyCode::Char('l') if modifiers.contains(KeyModifiers::CONTROL) => {
             open_models_overlay(session, provider, state)?;
             Ok(true)
@@ -2281,6 +2336,7 @@ fn handle_tui_editor_action(
             Ok(true)
         }
         EditorAction::Cleared => {
+            state.draft = images::Draft::default();
             session.print_text("editor cleared", false)?;
             Ok(true)
         }
@@ -2329,6 +2385,31 @@ fn handle_tui_editor_action(
                     session.deny_pending_approval(false)?;
                     return Ok(true);
                 }
+            }
+            let (command, args) = workspace::split(prompt);
+            match command {
+                "/attach" => {
+                    state.draft.attach(
+                        &session.thread_id,
+                        &session.cwd,
+                        args,
+                        &session.image_settings,
+                    )?;
+                    return Ok(true);
+                }
+                "/detach" => {
+                    state.draft.remove(args)?;
+                    return Ok(true);
+                }
+                "/images" | "/image" | "/image-settings" if args.is_empty() => {
+                    open_settings_subpanel(session, provider, state, SettingsSubpanel::Images);
+                    return Ok(true);
+                }
+                "/settings" if args == "images" => {
+                    open_settings_subpanel(session, provider, state, SettingsSubpanel::Images);
+                    return Ok(true);
+                }
+                _ => {}
             }
             if panels::open(session, provider, state, prompt)? {
                 return Ok(true);
@@ -2495,6 +2576,36 @@ fn handle_tui_editor_action(
                 return Ok(running);
             }
             if session.handle_login_picker_input(prompt, provider, false)? {
+                return Ok(true);
+            }
+            if !state.draft.is_empty() {
+                let intent = if session.plan.active() {
+                    workspace::Start::Draft
+                } else {
+                    workspace::Start::Normal
+                };
+                let result = if state.draft.loading() {
+                    Err("Preparing your image. Press Enter when it appears.".into())
+                } else if state.draft.thread != session.thread_id {
+                    Err("The conversation changed. Attach your image again.".into())
+                } else {
+                    session.start_intent(
+                        prompt,
+                        provider,
+                        false,
+                        Some("executor"),
+                        None,
+                        intent,
+                        &state.draft.images,
+                    )
+                };
+                if let Err(message) = result {
+                    if prompt != "[Image]" {
+                        state.editor.replace_buffer(prompt.into());
+                    }
+                    return Err(message);
+                }
+                state.draft = images::Draft::default();
                 return Ok(true);
             }
             match retained_normal_submit_route(
@@ -2850,9 +2961,9 @@ fn footer_settings_panel_items_for_settings(settings: &FooterSettings) -> Vec<Se
 fn image_settings_panel_items_for_settings(settings: &ImageSettings) -> Vec<SettingsPanelItem> {
     vec![
         settings_update_item(
-            "Show images",
+            "Image previews",
             image_visibility_label(settings.show_images),
-            "Render supported images inline in capable terminals",
+            "Show thumbnails in the prompt and chat history. Hiding them still sends attachments.",
             settings.show_images,
             format!(
                 "/images show {}",
@@ -2862,14 +2973,14 @@ fn image_settings_panel_items_for_settings(settings: &ImageSettings) -> Vec<Sett
         cycle_item(
             "Image width",
             settings.image_width_cells.to_string(),
-            "Preview width in terminal cells.",
+            "Maximum width in cells. Chat previews also fit the available height.",
             "/images width",
             next_choice(settings.image_width_cells, &VALID_IMAGE_WIDTH_CELLS),
         ),
         settings_update_item(
             "Auto-resize images",
             enabled_label(settings.auto_resize_images),
-            "Resize large images before sending them to model providers",
+            "Fit large attachments within 2,000 pixels before sending.",
             settings.auto_resize_images,
             format!(
                 "/images auto-resize {}",
@@ -2889,7 +3000,7 @@ fn image_settings_panel_items_for_settings(settings: &ImageSettings) -> Vec<Sett
         cycle_item(
             "Preview protocol",
             settings.preview_protocol.as_str(),
-            "Auto detects terminal support.",
+            "For generated image files. Chat thumbnails use terminal colors.",
             "/images protocol",
             next_choice(
                 settings.preview_protocol.as_str(),
@@ -2899,7 +3010,7 @@ fn image_settings_panel_items_for_settings(settings: &ImageSettings) -> Vec<Sett
         settings_command_item(
             "Preview capability",
             "detect",
-            "Show terminal image preview support",
+            "Check terminal graphics support for generated image files.",
             false,
             "/images capabilities",
         ),
@@ -4152,7 +4263,7 @@ fn tree_entry_picker_effect(
 
 fn tree_entry_text_input_initial_value(entry: &ThreadItemEntry) -> Option<&str> {
     match &entry.item.kind {
-        ItemKind::UserMessage { text } => Some(text),
+        ItemKind::UserMessage { text, .. } => Some(text),
         _ => None,
     }
 }
@@ -4964,6 +5075,16 @@ fn settings_root_items(session: &ShellSession, provider: &ProviderConfig) -> Vec
     );
     for row in &mut items {
         match row.action {
+            SettingsRootAction::OpenPanel(SettingsSubpanel::Images) => {
+                row.value = if session.image_settings.block_images {
+                    "Blocked".into()
+                } else {
+                    format!(
+                        "Previews {}",
+                        image_visibility_label(session.image_settings.show_images)
+                    )
+                };
+            }
             SettingsRootAction::OpenPanel(SettingsSubpanel::Memory)
                 if workspace::hindsight::selected() =>
             {
@@ -5155,7 +5276,7 @@ fn settings_root_items_for_values(
             section: "Display",
             label: "Images",
             value: "preview".to_string(),
-            detail: "Terminal image preview and provider image handling",
+            detail: "Show previews in the prompt and chat history. Manage resizing and uploads.",
             action: SettingsRootAction::OpenPanel(SettingsSubpanel::Images),
         },
         SettingsRootItem {
@@ -5517,13 +5638,26 @@ fn render_native_tui_frame(
         rows.push(tui_rule(width, tokens));
         rows
     } else {
-        render_tui_editor(
+        let mut rows = render_tui_editor(
             &state.editor,
             width,
             session.editor_padding_x,
-            session.is_turn_running(),
+            session.is_turn_running() && state.draft.is_empty(),
             tokens,
-        )
+        );
+        if !state.draft.is_empty() {
+            let mut previews = ratatui_ui::thumbnails::fallback(
+                session,
+                &state.draft.thumbnails,
+                width.saturating_sub(2),
+                (height / 4).min(10),
+            );
+            if state.draft.loading() {
+                previews.push("Preparing image…".into());
+            }
+            rows.splice(1..1, previews);
+        }
+        rows
     };
     let slash_palette_lines = state
         .current_slash_palette(session, provider)
@@ -5608,13 +5742,12 @@ fn render_tui_transcript(
     let inner = width.saturating_sub(4).max(10);
     let mut collected = Vec::new();
     let partial = redact_render_text(&session.ui.streaming_text);
-    for entry in session
+    let history = session
         .ui
-        .scrollback
+        .typed_scrollback
         .iter()
-        .chain(std::iter::once(&partial))
-        .rev()
-    {
+        .map(|e| (&e.body, e.images.as_slice()));
+    for (entry, images) in history.chain(std::iter::once((&partial, &[][..]))).rev() {
         for line in entry.lines().rev() {
             collected.push(format!(
                 "│ {} │",
@@ -5622,6 +5755,17 @@ fn render_tui_transcript(
             ));
             if collected.len() >= max_lines {
                 break;
+            }
+        }
+        if !images.is_empty() && collected.len() < max_lines {
+            let previews = ratatui_ui::thumbnails::fallback(
+                session,
+                images,
+                inner,
+                (max_lines - collected.len()).min(10),
+            );
+            for row in previews.into_iter().rev() {
+                collected.push(format!("│ {} │", tui_pad_line(&row, inner)));
             }
         }
         if collected.len() >= max_lines {
@@ -7634,6 +7778,7 @@ mod tests {
                     thread_id: "thread-1".to_string(),
                     turn_id: "turn-1".to_string(),
                     kind: ItemKind::UserMessage {
+                        images: Vec::new(),
                         text: "Hello native tree".to_string(),
                     },
                 },
@@ -7735,6 +7880,7 @@ mod tests {
                 thread_id: "thread-1".to_string(),
                 turn_id: "turn-1".to_string(),
                 kind: ItemKind::UserMessage {
+                    images: Vec::new(),
                     text: "Original request".to_string(),
                 },
             },
@@ -7786,6 +7932,7 @@ mod tests {
                 thread_id: "thread-1".to_string(),
                 turn_id: "turn-1".to_string(),
                 kind: ItemKind::UserMessage {
+                    images: Vec::new(),
                     text: "Label this entry".to_string(),
                 },
             },
@@ -7837,6 +7984,7 @@ mod tests {
                     thread_id: "thread-1".to_string(),
                     turn_id: "turn-1".to_string(),
                     kind: ItemKind::UserMessage {
+                        images: Vec::new(),
                         text: "First window".to_string(),
                     },
                 },
@@ -7934,6 +8082,7 @@ mod tests {
                 thread_id: "thread-current".to_string(),
                 turn_id: "turn-1".to_string(),
                 kind: ItemKind::UserMessage {
+                    images: Vec::new(),
                     text: "Current branch entry".to_string(),
                 },
             },
@@ -8239,7 +8388,7 @@ mod tests {
             preview_protocol: ImagePreviewProtocolOverride::Sixel,
         });
         assert!(image_items.iter().any(|item| {
-            item.label == "Show images"
+            item.label == "Image previews"
                 && item.value == "hidden"
                 && matches!(
                     item.action,
@@ -9301,7 +9450,7 @@ mod tests {
                 section: "Pi",
                 label: "Images",
                 value: "preview".to_string(),
-                detail: "Terminal image preview and provider image handling",
+                detail: "Show previews in the prompt and chat history. Manage resizing and uploads.",
                 action: SettingsRootAction::OpenPanel(SettingsSubpanel::Images),
             },
             SettingsRootItem {

@@ -1,6 +1,6 @@
 {
   "name": "@oppiai/native",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "type": "module",
   "description": "The oppi command for the Rust terminal and bundled local server.",
   "license": "MIT",

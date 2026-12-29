@@ -872,7 +872,7 @@ impl LineEditor {
             return EditorAction::Credential;
         }
         // Never queue a login as model input or retain its arguments in editor history.
-        if login {
+        if login || matches!(command, Some("/attach" | "/detach")) {
             return EditorAction::Submit(submitted);
         }
         self.push_history(&submitted);

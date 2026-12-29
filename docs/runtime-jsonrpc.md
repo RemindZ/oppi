@@ -2,7 +2,7 @@
 
 This experimental contract describes the line-delimited JSON-RPC interface of `oppi-server --stdio`. The protocol version is negotiated separately from the OPPi release version.
 
-## Client behavior in 1.3.0
+## Client behavior in 1.4.0
 
 - Use standard input and output for requests and replies. Fetch ordered events with `events/list` and advance the cursor as you process each page. An acknowledgment for a background turn means the server accepted it. Wait for a terminal event or a pending approval or question.
 - A streamed assistant item can produce `itemDelta` events while the HTTP response is open. An interrupted or failed turn can have partial text. Use `turnCompleted` to confirm success.
@@ -196,6 +196,8 @@ Turn methods:
 - `turn/start` — start a turn and emit the current 11-phase skeleton events.
 - `thread/list` — returns persisted/replayed threads for native clients. `oppi-shell` uses it for `/tree`, together with existing `thread/start`, `thread/resume`, `thread/fork`, `thread/item-fork`, `thread/item-edit-fork`, and `thread/items`.
 - `turn/run-agentic` — experimental Rust-owned 11-phase loop driver using scripted, adapter-backed, or direct-provider model steps, streaming assistant deltas, per-turn tool definitions, registered/sandboxed tool execution, adapter-provided tool results, bounded continuations, cancellation seams, hook diagnostics, and approval pauses.
+  - `turn/run-agentic` and `turn/plan` accept an optional `images` array with up to four entries. Each entry contains `mimeType` (`image/png` or `image/jpeg`), `data` (standard base64, up to 4 MiB decoded, no URL prefix) and `preview`. The caller prepares the image and supplies the matching preview. No file or URL lookup occurs.
+  - The preview contains `name` (basename only, up to 128 characters), `width` and `height` of the prepared image, `thumbWidth` and `thumbHeight` from 1 to 80, and `rgb` (base64 of exactly three RGB bytes per thumbnail pixel in row order). The completed `userMessage` stores these previews in `images` and omits the field on text-only turns. The provider receives the prepared image data without the preview metadata.
 - `turn/resume-agentic` — resume an approval-paused or user-input-paused Rust-owned agentic turn with approved tool-call ids or `askUserResponse`, optional per-turn tool definitions, cancellation settings, continuation model steps, and optional `executionMode`. With `executionMode: "background"`, the state-aware server route returns after the first resume event is mirrored so native clients can keep polling instead of blocking inside a long provider continuation.
 - `turn/steer` — append steering input to a mutable turn.
 - `turn/interrupt` — abort/interruption event for a mutable turn, including approval-paused agentic turns and running background turns. When a background turn owns the runtime lock, the server records a shared interrupt request and waits briefly for the running loop to emit `turnInterrupted`; clients can keep polling `events/list` if the interrupt is still pending at a long provider/tool checkpoint.

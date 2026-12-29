@@ -969,6 +969,7 @@ fn glab_uses_the_os_login_and_only_short_lived_grants_reach_duo() {
     );
 
     let request = ModelRequest {
+        images: Default::default(),
         thread_id: "thread-a".into(),
         turn_id: "turn".into(),
         input: "Try a tool".into(),
@@ -1190,6 +1191,7 @@ fn every_provider_and_api_streams_calls_resumes_and_counts_usage() {
         let mut provider =
             model_provider(Some(config.clone()), vec![], tools.clone(), None).unwrap();
         let request = ModelRequest {
+            images: Default::default(),
             thread_id: "thread-a".into(),
             turn_id: "turn".into(),
             input: "Try a tool".into(),
@@ -1825,6 +1827,7 @@ fn cloud_logins_pin_billing_refresh_once_on_401_and_use_native_protocols() {
         )
         .unwrap();
         let request = ModelRequest {
+            images: Default::default(),
             thread_id: "thread".into(),
             turn_id: "turn".into(),
             input: "Try".into(),
@@ -1977,6 +1980,7 @@ fn first_step(cfg: DirectModelProviderConfig) -> Result<ModelProviderStep, Runti
     )?;
     provider.next_step(
         &ModelRequest {
+            images: Default::default(),
             thread_id: "thread".into(),
             turn_id: "turn".into(),
             input: "Try".into(),

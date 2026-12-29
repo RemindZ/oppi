@@ -870,6 +870,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "use a tool".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -937,6 +938,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "secret-lifecycle-input should never be logged".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -1019,6 +1021,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let error = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "secret-provider-error-input should never be logged".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -1095,6 +1098,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "prove the full workflow".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -1630,6 +1634,7 @@ mod tests {
             .thread;
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "use file tools".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -1719,6 +1724,7 @@ mod tests {
         });
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "try protected paths".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -1843,6 +1849,7 @@ mod tests {
             .thread;
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "use review helper tools".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -1929,6 +1936,7 @@ mod tests {
             .thread;
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "try approved write in read-only mode".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -2006,6 +2014,7 @@ mod tests {
             .thread;
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "file feedback".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -2086,6 +2095,7 @@ mod tests {
         };
         let started = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "start background shell".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -2162,6 +2172,7 @@ mod tests {
         }
         let read = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "read background shell".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -2236,6 +2247,7 @@ mod tests {
             .thread;
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "render a diagram".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -2290,6 +2302,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "offer a likely reply".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -2371,6 +2384,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let paused = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "ask before proceeding".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -2481,6 +2495,7 @@ mod tests {
 
         let paused = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "ask with timeout".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -2531,6 +2546,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "track work".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -2622,6 +2638,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "update todos".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -2684,6 +2701,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "think harder".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -2734,6 +2752,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "current follow-up".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -2840,6 +2859,7 @@ mod tests {
             .thread;
         let paused = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "write with approval".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -2956,6 +2976,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let paused = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "ask before continuing".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -3040,6 +3061,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let error = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "hello direct provider".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -3173,6 +3195,7 @@ mod tests {
             Vec::new(),
         );
         let body = provider.request_body(&ModelRequest {
+            images: Default::default(),
             thread_id: "thread-1".to_string(),
             turn_id: "turn-1".to_string(),
             input: "reply ok".to_string(),
@@ -3195,6 +3218,7 @@ mod tests {
         .unwrap();
         let provider = OpenAiResponsesModelProvider::new(config.clone(), vec![]);
         let request = ModelRequest {
+            images: Default::default(),
             thread_id: "thread".into(),
             turn_id: "turn".into(),
             input: "work".into(),
@@ -3312,6 +3336,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let error = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "hello direct provider".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -3426,6 +3451,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "adapter provided a tool result".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -3524,6 +3550,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "generate an image".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -3604,6 +3631,7 @@ mod tests {
         });
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "generate an image".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -4130,6 +4158,7 @@ mod tests {
     ) -> AgenticTurnResult {
         runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id,
                 input: "generate an image".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -4175,6 +4204,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "generate an image".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -4351,6 +4381,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let error = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "bad adapter result".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -4418,6 +4449,7 @@ mod tests {
         });
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "run shell".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -4469,6 +4501,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "cancel tool".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -4518,6 +4551,7 @@ mod tests {
         call.arguments = json!({ "output": "approved output", "requireApproval": true });
         let paused = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "needs approval".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -4607,6 +4641,7 @@ mod tests {
 
         let paused = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "run risky custom tool".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -4749,6 +4784,7 @@ mod tests {
     ) -> AgenticTurnResult {
         runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id,
                 input: format!("write {path}"),
                 execution_mode: ExecutionMode::Blocking,
@@ -5867,6 +5903,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "loop once only".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -5910,6 +5947,7 @@ mod tests {
         call.arguments = json!({ "output": "cancel", "requireApproval": true });
         let paused = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "cancel me".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -6094,6 +6132,7 @@ mod tests {
 
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "finish within budget".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -6432,6 +6471,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let approval_paused = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "pause for approval".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -6462,6 +6502,7 @@ mod tests {
 
         let ask_paused = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "pause for user".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -10328,6 +10369,7 @@ mod tests {
             .thread;
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "Inspect enabled plugin resources for native OPPi".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -10482,6 +10524,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "Generate an image of a cheerful robot".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -10594,6 +10637,7 @@ mod tests {
         let thread = thread(&mut runtime);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "delegate this".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -10716,6 +10760,7 @@ mod tests {
             .unwrap();
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "delegate write".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -10793,6 +10838,7 @@ mod tests {
         let thread = thread_with_cwd(&mut runtime, &parent);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "delegate child-root write".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -10861,6 +10907,7 @@ mod tests {
         let thread = thread_with_cwd(&mut runtime, &parent);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "delegate parent-root write".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -10934,6 +10981,7 @@ mod tests {
         let thread = thread_with_cwd(&mut runtime, &parent);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "delegate slow background verification".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -10999,6 +11047,7 @@ mod tests {
         let thread = thread_with_cwd(&mut runtime, &parent);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "delegate background verification".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -11076,6 +11125,7 @@ mod tests {
         let thread = thread_with_cwd(&mut runtime, &parent);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "delegate background approval".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -11183,6 +11233,7 @@ mod tests {
         let thread = thread_with_cwd(&mut runtime, &parent);
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id.clone(),
                 input: "delegate background question".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -14466,6 +14517,7 @@ mod tests {
 
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "Use the subscribed docs".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -14705,6 +14757,7 @@ mod tests {
 
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "read README through MCP".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -14984,6 +15037,7 @@ mod tests {
         policy.network = NetworkPolicy::Enabled;
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "read README through HTTP MCP".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -15136,6 +15190,7 @@ mod tests {
 
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "read README through HTTP MCP".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -15222,6 +15277,7 @@ mod tests {
 
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "fetch through MCP".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -15320,6 +15376,7 @@ mod tests {
 
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "delete through MCP".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -15407,6 +15464,7 @@ mod tests {
 
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "delegate read-only child work".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -15509,6 +15567,7 @@ mod tests {
 
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "delete via MCP".to_string(),
                 execution_mode: ExecutionMode::Blocking,
@@ -15586,6 +15645,7 @@ mod tests {
 
         let result = runtime
             .run_agentic_turn(AgenticTurnParams {
+                images: Vec::new(),
                 thread_id: thread.id,
                 input: "read README through MCP".to_string(),
                 execution_mode: ExecutionMode::Blocking,

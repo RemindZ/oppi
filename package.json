@@ -1,6 +1,6 @@
 {
   "name": "oppi-monorepo",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
   "description": "OPPi Rust terminal coding assistant and workspace tools.",

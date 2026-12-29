@@ -3845,6 +3845,7 @@ export function createHoppiBackend() {
                         thread_id: "thread-1".to_string(),
                         turn_id: turn_id.to_string(),
                         kind: ItemKind::UserMessage {
+                            images: Vec::new(),
                             text: "Please wire native Hoppi turn summary writes with tests first."
                                 .to_string(),
                         },
@@ -3915,6 +3916,7 @@ export function createHoppiBackend() {
                         thread_id: "thread-1".to_string(),
                         turn_id: "turn-1".to_string(),
                         kind: ItemKind::UserMessage {
+                            images: Vec::new(),
                             text: "Please compare Rust-native OPPi memory against Plan 75."
                                 .to_string(),
                         },
@@ -3948,6 +3950,7 @@ export function createHoppiBackend() {
                         thread_id: "thread-1".to_string(),
                         turn_id: "turn-2".to_string(),
                         kind: ItemKind::UserMessage {
+                            images: Vec::new(),
                             text: "Wire memory/distill-turn into the native shell lifecycle."
                                 .to_string(),
                         },
@@ -4076,6 +4079,7 @@ export function createHoppiBackend() {
                         thread_id: "thread-1".to_string(),
                         turn_id: "turn-1".to_string(),
                         kind: ItemKind::UserMessage {
+                            images: Vec::new(),
                             text: "Please compare Rust native OPPi against the memory plan and keep the audit actionable.".to_string(),
                         },
                     },
@@ -4124,6 +4128,7 @@ export function createHoppiBackend() {
                         thread_id: "thread-1".to_string(),
                         turn_id: "turn-3".to_string(),
                         kind: ItemKind::UserMessage {
+                            images: Vec::new(),
                             text: "Now implement the native /exit recap write before sync shutdown.".to_string(),
                         },
                     },

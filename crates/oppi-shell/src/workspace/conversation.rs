@@ -37,7 +37,7 @@ pub(crate) fn messages(session: &mut ShellSession) -> Result<Vec<Message>, Strin
             let item = entry.item;
             let (role, text) = match item.kind {
                 ItemKind::AssistantMessage { text } => ("assistant", text),
-                ItemKind::UserMessage { text } => ("user", text),
+                ItemKind::UserMessage { text, .. } => ("user", text),
                 _ => continue,
             };
             if !text.trim().is_empty() {

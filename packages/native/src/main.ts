@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const PACKAGE_NAME = "@oppiai/native";
-const FALLBACK_PACKAGE_VERSION = "1.3.0";
+const FALLBACK_PACKAGE_VERSION = "1.4.0";
 const NATIVE_BINS = ["oppi", "oppi-native", "oppi-rs"] as const;
 // Keep the 1.x diagnostic fields for tools that inspect older installations.
 const LEGACY_CLI = { packageName: "@oppiai/cli", bin: "oppi", preserved: false } as const;

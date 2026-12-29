@@ -264,6 +264,7 @@ pub(super) enum TranscriptEntryKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct TranscriptEntry {
+    pub(super) images: Vec<images::Thumbnail>,
     pub(super) kind: TranscriptEntryKind,
     pub(super) label: String,
     pub(super) body: String,
@@ -362,6 +363,7 @@ impl RetainedTui {
             return;
         }
         self.push_transcript_entry(TranscriptEntry {
+            images: Vec::new(),
             kind: TranscriptEntryKind::Info,
             label: "log".to_string(),
             body: line,
@@ -828,6 +830,7 @@ pub(super) fn transcript_entry_from_event(
     calls: &BTreeMap<String, ToolCall>,
 ) -> TranscriptEntry {
     let mut entry = TranscriptEntry {
+        images: Vec::new(),
         kind: TranscriptEntryKind::Info,
         label: "info".to_string(),
         body: rendered,
@@ -842,7 +845,12 @@ pub(super) fn transcript_entry_from_event(
             entry.item_id = Some(item.id.clone());
             entry.turn_id = Some(item.turn_id.clone());
             match &item.kind {
-                ItemKind::UserMessage { text } => {
+                ItemKind::UserMessage { text, images } => {
+                    entry.images = images
+                        .iter()
+                        .take(oppi_protocol::MAX_INPUT_IMAGES)
+                        .map(images::Thumbnail::from)
+                        .collect();
                     entry.kind = TranscriptEntryKind::User;
                     entry.label = "user".to_string();
                     entry.body = text.clone();
@@ -1670,6 +1678,7 @@ pub(super) struct ShellSession {
     pub(super) steering_queue: VecDeque<String>,
     pub(super) steered_turns: BTreeSet<String>,
     pub(super) last_prompt: Option<String>,
+    last_prompt_had_images: bool,
     pub(super) prompt_variant: String,
     pub(super) theme: String,
     pub(super) loaded_theme: Option<LoadedShellTheme>,
@@ -2274,6 +2283,7 @@ impl ShellSession {
             steering_queue: VecDeque::new(),
             steered_turns: BTreeSet::new(),
             last_prompt: None,
+            last_prompt_had_images: false,
             prompt_variant,
             theme: load_native_theme(&role_profile_path),
             loaded_theme: None,
@@ -2431,7 +2441,15 @@ impl ShellSession {
         } else {
             workspace::Start::Normal
         };
-        self.start_intent(prompt, provider, json_output, role, system_append, intent)
+        self.start_intent(
+            prompt,
+            provider,
+            json_output,
+            role,
+            system_append,
+            intent,
+            &[],
+        )
     }
 
     pub(super) fn start_intent(
@@ -2442,6 +2460,7 @@ impl ShellSession {
         role: Option<&str>,
         system_append: Option<(&str, &str)>,
         intent: workspace::Start,
+        images: &[oppi_protocol::InputImage],
     ) -> Result<String, String> {
         self.require_catalog_ready()?;
         if self.signing_in() {
@@ -2458,7 +2477,6 @@ impl ShellSession {
             self.expand_skill_command_input(prompt)?
         };
         let prompt = prompt.as_str();
-        self.last_prompt = Some(prompt.to_string());
         let effective_provider = self.provider_for_role(provider, role);
         if let Some(advice) = provider_setup_advice(&effective_provider) {
             return Err(advice);
@@ -2482,6 +2500,17 @@ impl ShellSession {
                 &self.permission_sandbox_settings,
             ),
         });
+        if !images.is_empty() {
+            if self.image_settings.block_images {
+                return Err("Images are blocked. Use /detach all or change Block images in /settings images.".into());
+            }
+            if let ProviderConfig::OpenAiCompatible(config) = &effective_provider
+                && !config.auth_source.supports_image_input(config.flavor.id())
+            {
+                return Err("This subscription bridge only accepts text. Use /detach all or choose another connection.".into());
+            }
+            params["images"] = json!(images);
+        }
         let mut active_turn_model_provider = None;
         match &effective_provider {
             ProviderConfig::Disconnected => return Err(DISCONNECTED.into()),
@@ -2553,6 +2582,8 @@ impl ShellSession {
             .as_str()
             .ok_or_else(|| format!("{method} returned no turn id"))?
             .to_string();
+        self.last_prompt = Some(prompt.to_string());
+        self.last_prompt_had_images = !images.is_empty();
         self.active_turn_id = Some(turn_id.clone());
         self.active_turn_model_provider = active_turn_model_provider;
         self.restored_turn_model = None;
@@ -2969,6 +3000,9 @@ impl ShellSession {
                 Ok(true)
             }
             "/again" => {
+                if self.last_prompt_had_images {
+                    return Err("The last prompt included images. Reattach them and use ↑ to recall the text.".into());
+                }
                 let prompt = self
                     .last_prompt
                     .clone()
@@ -5128,6 +5162,7 @@ impl ShellSession {
         );
         self.ui_loop_last_snapshot = None;
         self.last_prompt = None;
+        self.last_prompt_had_images = false;
         self.suggestion = None;
         self.todo_state = TodoState::default();
         self.clear_turn_progress_watchdog();

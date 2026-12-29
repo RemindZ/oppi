@@ -2,15 +2,19 @@
 
 **A Rust coding assistant for your terminal.** Plan a change, inspect a patch and pick up the same conversation tomorrow. Connect Claude, ChatGPT, Gemini, GitHub Copilot or a [local model](docs/windows-portable.md#configuration-and-troubleshooting).
 
-[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.3.0/OPPi-1.3.0-win32-x64.zip) · [Install with npm](#install-with-npm) · [Screenshots](#a-session-in-pictures) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.3.0) · [Compare providers](docs/provider-parity.md)
+[Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.4.0/OPPi-1.4.0-win32-x64.zip) · [Install with npm](#install-with-npm) · [Screenshots](#a-session-in-pictures) · [Images in chat](#images-in-chat) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.4.0) · [Compare providers](docs/provider-parity.md)
 
-![OPPi in a Windows terminal, with project shortcuts and the GitHub Copilot status bar](docs/images/oppi-home.png)
+**New in 1.4.0** · [Attach screenshots](#images-in-chat) and see them as you type, scroll back or reopen a chat.
+
+[![OPPi showing two game backgrounds in a sent message and a third preview beside the next draft](docs/images/oppi-image-chat.png)](docs/images/oppi-image-chat.png)
+
+*Sample project with a simulated reply. On Windows, press **Alt+V** to paste an image.*
 
 ## Install the Rust app
 
-**OPPi 1.3.0 for Windows x64** includes the Rust terminal and local server. [What’s new in 1.3.0](CHANGELOG.md#130---2026-12-29)
+**OPPi 1.4.0 for Windows x64** includes the Rust terminal and local server. [What’s new in 1.4.0](CHANGELOG.md#140---2026-12-29)
 
-**OPPi 1.3.0 is unsigned.** We’re preparing for free Windows signing through SignPath Foundation. See our [Code signing policy](docs/code-signing.md) and [Privacy policy](docs/privacy.md).
+**OPPi 1.4.0 is unsigned.** We’re preparing for free Windows signing through SignPath Foundation. See our [Code signing policy](docs/code-signing.md) and [Privacy policy](docs/privacy.md).
 
 ### Install with npm
 
@@ -27,11 +31,11 @@ Check the version with `oppi --version`. Try `oppi --mock "hello"` without signi
 
 [View on npm](https://www.npmjs.com/package/@oppiai/native) · [Windows installation help](docs/cli-reference.md#if-an-npm-install-script-cannot-find-node-on-windows) · [Install from GitHub](#install-with-npm-from-github)
 
-The 1.3.0 npm package includes the Rust terminal, local server and management commands. It installs without additional npm dependencies. [Dependency and credential details](docs/cli-reference.md#npm-dependencies)
+The 1.4.0 npm package includes the Rust terminal, local server and management commands. It installs without additional npm dependencies. [Dependency and credential details](docs/cli-reference.md#npm-dependencies)
 
 ### Portable ZIP
 
-[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.3.0/OPPi-1.3.0-win32-x64.zip). Extract **all** files together. Open PowerShell in the extracted folder.
+[Download the Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.4.0/OPPi-1.4.0-win32-x64.zip). Extract **all** files together. Open PowerShell in the extracted folder.
 
 ```powershell
 $oppi = (Resolve-Path .\oppi.exe).Path
@@ -44,14 +48,14 @@ In that PowerShell window, change to your project folder and run `& $oppi`. Keep
 ### Install with npm from GitHub
 
 <details>
-<summary>Install the exact 1.3.0 Rust package without changing global commands</summary>
+<summary>Install the exact 1.4.0 Rust package without changing global commands</summary>
 
 With x64 Node.js 20.6 or newer, run this in PowerShell. It installs just the native package in your user folder.
 
 ```powershell
-$release = "https://github.com/RemindZ/oppi/releases/download/v1.3.0"
-$dir = Join-Path $env:LOCALAPPDATA "Programs\OPPi\1.3.0"
-npm.cmd install --prefix "$dir" --ignore-scripts "$release/oppiai-native-1.3.0.tgz"
+$release = "https://github.com/RemindZ/oppi/releases/download/v1.4.0"
+$dir = Join-Path $env:LOCALAPPDATA "Programs\OPPi\1.4.0"
+npm.cmd install --prefix "$dir" --ignore-scripts "$release/oppiai-native-1.4.0.tgz"
 if ($LASTEXITCODE) { throw "OPPi installation failed" }
 $oppi = Join-Path $dir "node_modules\.bin\oppi.cmd"
 & $oppi --version
@@ -61,7 +65,7 @@ $oppi = Join-Path $dir "node_modules\.bin\oppi.cmd"
 Open a project you trust and run `& $oppi`. You can start OPPi again in a new PowerShell window with the same installed launcher.
 
 ```powershell
-$oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.3.0\node_modules\.bin\oppi.cmd"
+$oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.4.0\node_modules\.bin\oppi.cmd"
 & $oppi
 ```
 
@@ -72,6 +76,22 @@ $oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.3.0\node_modules\.bin\oppi.cmd"
 1. Choose an account in setup or skip sign-in and return with `/setup`. For Copilot, enter the device code on GitHub and use `/model` to pick a model.
 2. Choose `/permissions read-only` to explore. The usual `auto-review` mode can approve actions automatically.
 3. Try **Where does this app start, and which test covers it?** Use `/plan` before editing, `/diff` to inspect changes and `/exit` to get a resume command.
+
+## Images in chat
+
+Choose a model that supports images. You can attach up to four PNG, JPEG, WebP, GIF or BMP files to a message.
+
+Copy a screenshot and press **Alt+V** on Windows, or type `/attach "Moon lake.png"` and press Enter. OPPi shows the image in the prompt while you type. Press Enter again to send it. The thumbnail stays with your message when you scroll back or reopen the chat.
+
+To remove a specific image, enter `/detach 2` for the second attachment or `/detach all` to clear the set. Your caption stays in place.
+
+**Alt+Delete** removes the last attachment without clearing your text. Open **`/settings images` → Image previews** to switch between thumbnails and filenames. Previews are on by default. **Block images** prevents uploads separately.
+
+| Image settings | Previews switched off |
+| --- | --- |
+| [![Image previews selected in the Images settings, with resize and upload controls below](docs/images/oppi-image-settings.png)](docs/images/oppi-image-settings.png) | [![The sent message and draft show filenames in place of thumbnails](docs/images/oppi-image-labels.png)](docs/images/oppi-image-labels.png) |
+
+Saved chats keep a small thumbnail and the filename even when previews are hidden. Reattach the original to have the model inspect it again. See [image formats, connection support and storage](docs/cli-reference.md#image-attachments).
 
 ## Connect a provider
 
@@ -104,6 +124,8 @@ To keep work and personal keys separate, press **Tab** on a provider in `/login 
 
 These screenshots show a sample project using local model fixtures. Select any image to enlarge it.
 
+![OPPi in a Windows terminal, with project shortcuts and the GitHub Copilot status bar](docs/images/oppi-home.png)
+
 | Choose an account with `/setup` | Search preferences with `/settings` |
 | --- | --- |
 | [![Setup with account, plan and API choices](docs/images/oppi-setup.png)](docs/images/oppi-setup.png) | [![General settings and sign-in controls](docs/images/oppi-settings.png)](docs/images/oppi-settings.png) |
@@ -122,7 +144,7 @@ These screenshots show a sample project using local model fixtures. Select any i
 
 | Distribution | Launcher | What opens |
 | --- | --- | --- |
-| [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.3.0) | `oppi.exe` | Portable Rust terminal |
+| [Windows ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.4.0) | `oppi.exe` | Portable Rust terminal |
 | `npm i -g @oppiai/native` | `oppi` | Rust terminal with package management |
 | Previous command names | `oppi-rs` or `oppi-native` | The same Rust terminal |
 
@@ -141,7 +163,7 @@ The [GitHub npm archive](#install-with-npm-from-github) puts launchers in `$dir\
 | Pick model, effort and speed | `/model`, `/effort` and `/fast` |
 | Check access before editing | `/permissions` |
 | Respond to a pending operation | `/approve` or `/deny` |
-| Queue a follow-up during a turn | Enter |
+| Queue a text follow-up during a turn | Enter |
 | Redirect a running turn | `/steer <message>` |
 | Stop a running turn | Ctrl+C or Escape |
 | Draft a read-only proposal and choose whether to implement | `/plan` |

@@ -20,15 +20,15 @@ The mock uses a local scripted response. The final command opens the terminal, w
 
 If npm reports an unsupported platform, run `node -p "process.platform + ' ' + process.arch"`. This package expects `win32 x64`. To install locally from GitHub, follow the [PowerShell instructions](../README.md#install-with-npm-from-github).
 
-- **Update** with `oppi update`. To install this exact release, use `npm i -g @oppiai/native@1.3.0`.
+- **Update** with `oppi update`. To install this exact release, use `npm i -g @oppiai/native@1.4.0`.
 - **Remove the global launcher** with `npm uninstall --global @oppiai/native`. This leaves your OPPi sessions and preferences in place.
 - **If a command is missing**, open a fresh PowerShell window. Run `npm prefix -g` and check that directory is on your PATH. If Windows PowerShell requires signed scripts, use `npm.cmd` for installation and `oppi.cmd` to launch. These are the standard npm command files. You can leave the execution policy in place.
 
 ### npm dependencies
 
-`@oppiai/native` 1.3.0 bundles its management commands and has no npm runtime dependencies. The [portable ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.3.0) needs no Node.js installation.
+`@oppiai/native` 1.4.0 bundles its management commands and has no npm runtime dependencies. The [portable ZIP](https://github.com/RemindZ/oppi/releases/tag/v1.4.0) needs no Node.js installation.
 
-The older 1.0.0 npm package includes the Pi dependency tree. An audit on 22 December 2026 flagged upstream advisories including [Pi credential storage](https://github.com/advisories/GHSA-r95r-rj6r-c39x) and [extract-zip](https://github.com/advisories/GHSA-jmr9-qjv8-65gv). [Upgrade to 1.3.0](#install-the-rust-app-with-npm) to run the Rust client without those packages.
+The older 1.0.0 npm package includes the Pi dependency tree. An audit on 22 December 2026 flagged upstream advisories including [Pi credential storage](https://github.com/advisories/GHSA-r95r-rj6r-c39x) and [extract-zip](https://github.com/advisories/GHSA-jmr9-qjv8-65gv). [Upgrade to 1.4.0](#install-the-rust-app-with-npm) to run the Rust client without those packages.
 
 Keep the OPPi agent directory private. Existing `auth.json` entries can contain readable secrets. New native accounts use `oppi-accounts.dat` protected by Windows DPAPI or owner-only file permissions on Unix. See [credential storage and revocation](providers.md#remember-renew-or-disconnect) and the [privacy policy](privacy.md).
 
@@ -55,8 +55,8 @@ Open a fresh PowerShell window and run `oppi --mock "hello"` to verify the launc
 ## Try the release without a global install
 
 ```powershell
-$install = Join-Path $env:TEMP "oppi-1.3.0"
-npm.cmd install --prefix $install --ignore-scripts @oppiai/native@1.3.0
+$install = Join-Path $env:TEMP "oppi-1.4.0"
+npm.cmd install --prefix $install --ignore-scripts @oppiai/native@1.4.0
 $bin = Join-Path $install 'node_modules\.bin'
 & "$bin\oppi.cmd" doctor --json
 & "$bin\oppi.cmd" smoke --mock --json
@@ -339,7 +339,7 @@ Get-AuthenticodeSignature -LiteralPath $client | Format-List Path, Status, Signe
 
 **For older versions through 1.2.0**, check for `Valid` and an Anthropic signing certificate manually. If you see `HashMismatch` or an unexpected signer, [check Anthropic’s signed manifest or reinstall from the official source](https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing) before signing in.
 
-**In OPPi 1.3.0**, `/login claude check` inspects the selected file without starting it. OPPi checks the Windows signature and the publisher `Anthropic, PBC` before launch using local trust information with no online revocation lookup. It accepts a [verified Any Buddy pet change](providers.md#claude) automatically. Other digest mismatches require interactive confirmation for that exact path and SHA-256. Use `/login claude forget` to revoke approval. An unexpected publisher stops the connection. OPPi does not try the next executable or an API key.
+**Since OPPi 1.3.0**, `/login claude check` inspects the selected file without starting it. OPPi checks the Windows signature and the publisher `Anthropic, PBC` before launch using local trust information with no online revocation lookup. It accepts a [verified Any Buddy pet change](providers.md#claude) automatically. Other digest mismatches require interactive confirmation for that exact path and SHA-256. Use `/login claude forget` to revoke approval. An unexpected publisher stops the connection. OPPi does not try the next executable or an API key.
 
 To select another verified copy for the current PowerShell session, set `$env:OPPI_CLAUDE_CODE_CLI` to the absolute path of `claude.exe` outside the project before starting OPPi. On Linux and macOS the filename is `claude`. Leave the variable unset to search PATH. The separate `OPPI_ANTHROPIC_CLI` setting selects the Console helper `ant`.
 
@@ -390,6 +390,24 @@ Run `/setup` to choose the defaults for your native terminal. It opens automatic
 - `/model`, `/effort` and `/fast` show the active options. A saved setup model is used when available. `--model <id>`, `--effort <level>`, `--fast` and `--no-fast` override defaults for one launch.
 - `/effort auto` follows the recommended effort for each model. Max and Persistent are distinct choices on compatible models. The native shell saves the advanced choice in `oppi.reasoningEffort` and a compatible fallback in `defaultThinkingLevel` for Pi.
 - `/fast on` saves `oppi.fastMode` and requests [priority service](https://learn.chatgpt.com/docs/agent-configuration/speed) on eligible ChatGPT models. Use `/fast off` for Standard. Persistent is a separate effort setting. Its longer runs can use more tokens. Native Persistent turns have a maximum budget of 24 hours and 256 model steps, including steps after an approval. A shorter account budget takes precedence.
+
+## Image attachments
+
+In the native interactive terminal, use `/attach path/to/screenshot.png` or `/attach "C:\Design work\Start screen.png"`. Relative paths start in the active project directory. On Windows, **Alt+V** or `/attach` with no path reads a clipboard image. Ctrl+V works when the terminal forwards the key to OPPi. Ordinary pasted text stays text.
+
+| Action | How |
+| --- | --- |
+| Add one or more images | Attach one at a time, up to four. Wait for each preview before adding the next. |
+| Remove an image | Alt+Delete removes the last image while keeping your text. Backspace in an empty prompt also removes the last image. Use `/detach 2` for the second or `/detach all` to clear the set. |
+| Send | Press Enter with or without a caption. If a turn is active, wait for it to finish. Image drafts stay in the composer during that turn. |
+| Show or hide thumbnails | Open `/images` or `/settings images` and press Space or Enter on **Image previews**. `/images show off` and `/images show on` save the same setting, `oppi.images.showImages`. The default is on. |
+| Prevent sending | Turn on **Block images** or run `/images block on`. Hiding previews only changes their appearance. |
+
+OPPi reads PNG, JPEG, GIF, WebP and BMP files up to 48 MiB, 32 megapixels and 16,384 pixels per side. It takes the first frame, applies orientation and sends a PNG or JPEG up to 4 MiB. **Auto-resize images** fits larger images within 2,000 pixels per side by default. The original file stays untouched. Truecolor terminals show small previews using colored cells. Very small layouts and plain themes show labels. The graphics protocol setting applies to generated files.
+
+Choose a model with image input. Direct API connections, ChatGPT and the Claude Code connection can carry images. Copilot CLI, Kimi Code, Mistral Vibe and Kiro require the connected client to advertise image support. The Antigravity, Muse Code and Grok CLI connections currently accept text only. OPPi keeps the selected billing method.
+
+The local chat stores filenames, dimensions and thumbnails, even with previews hidden. Later turns and sessions reopened from disk do not automatically send the original images again. Reattach a file for a fresh inspection. See [privacy](privacy.md#local-data).
 
 ## Turn usage
 

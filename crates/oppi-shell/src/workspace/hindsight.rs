@@ -606,7 +606,7 @@ pub(crate) fn capture(
     {
         if let EventKind::ItemCompleted { item } = &event.kind {
             match &item.kind {
-                ItemKind::UserMessage { text } => prompt = Some(text.trim()),
+                ItemKind::UserMessage { text, .. } => prompt = Some(text.trim()),
                 ItemKind::AssistantMessage { text } if !text.trim().is_empty() => {
                     response = Some(text.trim())
                 }

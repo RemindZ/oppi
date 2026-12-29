@@ -294,6 +294,7 @@ fn frames(provider: &OpenAiCompatibleModelProvider) -> Result<Vec<Vec<u8>>, Runt
                 json!([{"type":"tool_result","tool_use_id":entry["tool_call_id"],
                 "is_error":entry["is_error"]==true,"content":entry["content"]}]),
             ),
+            Some("user") if entry["content"].is_array() => ("user", entry["content"].clone()),
             Some("user") => ("user", json!([{"type":"text","text":entry["content"]}])),
             Some("assistant") => (
                 "assistant",

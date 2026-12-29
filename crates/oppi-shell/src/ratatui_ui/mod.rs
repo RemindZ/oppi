@@ -12,6 +12,7 @@ mod markdown;
 mod snapshots;
 #[cfg(test)]
 mod terminal;
+pub(crate) mod thumbnails;
 use unicode_segmentation::UnicodeSegmentation;
 mod theme;
 #[cfg(test)]
@@ -462,6 +463,8 @@ pub(super) struct RatatuiViewModel {
     pub scroll_offset: usize,
     pub streaming: bool,
     pub transcript_metadata: Vec<RatatuiTranscriptMetadata>,
+    pub draft_images: Vec<images::Thumbnail>,
+    pub image_settings: ImageSettings,
     pub dock_label: String,
     pub editor_placeholder: String,
     pub editor_is_placeholder: bool,
@@ -571,6 +574,7 @@ pub(super) struct RatatuiTranscriptRow {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RatatuiTranscriptMetadata {
+    pub images: Vec<images::Thumbnail>,
     pub event_id: u64,
     pub turn_id: Option<String>,
     pub item_id: Option<String>,
@@ -762,6 +766,8 @@ fn ratatui_view_model_for_editor(
         streaming,
         scroll_offset: 0,
         transcript_metadata: live_transcript_metadata(session, history_limit),
+        draft_images: Vec::new(),
+        image_settings: session.image_settings.clone(),
         transcript,
         dock_label: session.ui.docks.background.clone().unwrap_or_else(|| {
             if session.is_turn_running() {
@@ -781,7 +787,7 @@ fn ratatui_view_model_for_editor(
         editor_padding_x: session.editor_padding_x,
         footer_left,
         footer_hotkeys:
-            "F1 help  / commands  Ctrl+L model  Shift+Tab effort  Alt+Enter follow-up  Ctrl+Enter steer  Shift+Enter newline"
+            "F1 help  / commands  Alt+V image  Ctrl+L model  Shift+Tab effort  Alt+Enter follow-up  Ctrl+Enter steer  Shift+Enter newline"
                 .to_string(),
         slash_items: slash,
         slash_max_visible,
@@ -886,6 +892,7 @@ fn live_transcript_metadata(
         .take(limit)
         .rev()
         .map(|entry| RatatuiTranscriptMetadata {
+            images: entry.images.clone(),
             event_id: entry.event_id,
             turn_id: entry.turn_id.clone(),
             item_id: entry.item_id.clone(),
@@ -1230,6 +1237,7 @@ pub(super) fn ratatui_interactive_loop(
     while running {
         state.spinner_index = state.spinner_index.wrapping_add(1);
         session.sync_ui_docks();
+        state.poll_images(session);
         state.poll_panel(session, provider);
         let editor_buffer = session
             .private_prompt()
@@ -1254,7 +1262,23 @@ pub(super) fn ratatui_interactive_loop(
             state.slash_selected,
             height + scroll_offset,
         );
+        if !session.signing_in() && !state.draft.is_empty() {
+            view.draft_images = state.draft.thumbnails.clone();
+            view.dock_label = if state.draft.loading() {
+                "Preparing image…".into()
+            } else if session.image_settings.block_images {
+                "Blocked · /settings images to allow uploads · /detach all to remove".into()
+            } else if session.is_turn_running() {
+                "Image draft · Send after this turn".into()
+            } else {
+                "Alt+V add image · Alt+Del remove · Enter send".into()
+            };
+            if view.editor_is_placeholder {
+                view.editor_placeholder = "Add a message or press Enter to send…".into();
+            }
+        }
         if !session.quiet_startup
+            && state.draft.is_empty()
             && !session.signing_in()
             && !state.has_overlay()
             && view.plan.is_none()
@@ -1483,10 +1507,19 @@ fn soften_background(frame: &mut ratatui::Frame<'_>, area: Rect, t: RatatuiTheme
         area.width,
         area.height.saturating_sub(3),
     );
-    frame.buffer_mut().set_style(
-        area,
-        t.bg_style().fg(t.fg_dim).remove_modifier(Modifier::BOLD),
-    );
+    let dim = t.bg_style().fg(t.fg_dim).remove_modifier(Modifier::BOLD);
+    let buffer = frame.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buffer[(x, y)];
+            if cell.symbol() == "▀" {
+                cell.fg = intro::tint(cell.fg, t.bg, 0.68);
+                cell.bg = intro::tint(cell.bg, t.bg, 0.68);
+            } else {
+                cell.set_style(dim);
+            }
+        }
+    }
 }
 
 fn render_ratatui_frame(
@@ -1518,7 +1551,7 @@ fn render_ratatui_frame(
         RatatuiFrameMode::Suggestion => view.suggestion_items.len().min(2) as u16 + 2,
         _ => 1,
     };
-    let (editor, cursor) = editor_lines(
+    let (mut editor, mut cursor) = editor_lines(
         &view.editor_placeholder,
         area.width.saturating_sub(2) as usize,
         view.editor_padding_x,
@@ -1531,10 +1564,33 @@ fn render_ratatui_frame(
     } else {
         5
     };
-    let extra_rows = editor.len().saturating_sub(1).min(limit) as u16;
+    let mut extra_rows = editor.len().saturating_sub(1).min(limit) as u16;
     let available = area
         .height
         .saturating_sub(header_h + footer_h + dock_h + EDITOR_HEIGHT + 2);
+    if !view.draft_images.is_empty() && view.status != "signing in" {
+        let budget = (area.height / 3)
+            .min(13)
+            .min(available.saturating_sub(extra_rows));
+        let pad = 2 + view.editor_padding_x.min(4);
+        let rows = thumbnails::lines(
+            &view.draft_images,
+            (area.width as usize).saturating_sub(4 + pad),
+            budget as usize,
+            view.theme,
+            &view.image_settings,
+            true,
+        );
+        cursor.0 += rows.len();
+        extra_rows += rows.len() as u16;
+        editor.splice(
+            0..0,
+            rows.into_iter().map(|mut row| {
+                row.insert(0, Span::raw(" ".repeat(pad)));
+                Line::from(row)
+            }),
+        );
+    }
     let layout = layout::reference_frame_layout(
         area,
         header_h,
@@ -1817,10 +1873,30 @@ fn render_transcript(frame: &mut ratatui::Frame<'_>, area: Rect, view: &RatatuiV
         .enumerate()
         .flat_map(|(index, row)| {
             let bubble = row.kind == RatatuiRowKind::User && area.width >= 22 && height >= 5;
+            let images = view
+                .transcript_metadata
+                .get(view.transcript.len() - 1 - index)
+                .map_or(&[][..], |m| m.images.as_slice());
             let lines = if bubble {
-                user_bubble(&row.body, area.width as usize, view.theme)
+                user_bubble(&row.body, images, area.width as usize, height, view)
             } else {
-                row_lines(row, area.width, index == 0 && view.streaming, view.theme)
+                let mut lines =
+                    row_lines(row, area.width, index == 0 && view.streaming, view.theme);
+                if !images.is_empty() {
+                    lines.extend(
+                        thumbnails::lines(
+                            images,
+                            area.width as usize,
+                            1,
+                            view.theme,
+                            &view.image_settings,
+                            false,
+                        )
+                        .into_iter()
+                        .map(Line::from),
+                    );
+                }
+                lines
             };
             let gap = matches!(row.kind, RatatuiRowKind::Assistant | RatatuiRowKind::User)
                 && height >= 11
@@ -2014,6 +2090,9 @@ fn render_editor(
     };
     let label = match (running, view.plan.is_some(), area.width) {
         _ if private => " Connect · private ",
+        (true, _, _) if !view.draft_images.is_empty() => {
+            " Image draft · Esc stops the current turn "
+        }
         (true, true, _) => " Planning · read only · Esc stops ",
         (true, _, 0..=50) => " Working · Esc stops ",
         (true, _, 51..=74) => " turn running · Enter queues · Ctrl+Enter steers ",
@@ -3406,10 +3485,27 @@ fn overlay_clears_and_adapts(area: Rect) -> bool {
 
 // Keep the prompt aligned with the reply text on a wide terminal. Size the
 // frame from the wrapped text, so a short question stays a small bubble.
-fn user_bubble(text: &str, width: usize, t: RatatuiThemeTokens) -> Vec<Line<'static>> {
+fn user_bubble(
+    text: &str,
+    images: &[images::Thumbnail],
+    width: usize,
+    height: usize,
+    view: &RatatuiViewModel,
+) -> Vec<Line<'static>> {
+    let t = view.theme;
     let inset = (width / 10).min(TRANSCRIPT_PREFIX_WIDTH - 3);
     let room = width - inset - 2;
-    let chunks = markdown::lines(RatatuiRowKind::User, text, room - 6, t);
+    let mut chunks = thumbnails::lines(
+        images,
+        room - 6,
+        (height / 2).clamp(1, 13),
+        view.theme,
+        &view.image_settings,
+        false,
+    );
+    if text != "[Image]" || images.is_empty() {
+        chunks.extend(markdown::lines(RatatuiRowKind::User, text, room - 6, t));
+    }
     let size = (chunks
         .iter()
         .map(|s| spans_cell_width(s))
@@ -3870,6 +3966,8 @@ mod tests {
             editor_cursor: None,
             hardware_cursor: false,
             transcript_metadata: Vec::new(),
+            draft_images: Vec::new(),
+            image_settings: ImageSettings::default(),
             transcript: vec![
                 RatatuiTranscriptRow {
                     kind: RatatuiRowKind::Info,
@@ -6023,6 +6121,62 @@ mod tests {
         let frame = render_ratatui_preview(&view, 60, 14, RatatuiFrameMode::Question).unwrap();
         assert!(frame.contains("Ratatui layout"), "{frame}");
         assert!(frame.contains("probe at startup"), "{frame}");
+    }
+
+    #[test]
+    fn image_previews_stay_with_their_user_turn_while_streaming_and_toggle_together() {
+        let thumb = images::Thumbnail {
+            name: "draft.png".into(),
+            width: 24,
+            height: 12,
+            pixels: Some(std::sync::Arc::new(image::RgbImage::from_pixel(
+                24,
+                12,
+                image::Rgb([1, 75, 201]),
+            ))),
+        };
+        let mut view = sample_view();
+        view.draft_images.push(thumb.clone());
+        view.transcript[0] = RatatuiTranscriptRow {
+            kind: RatatuiRowKind::User,
+            label: "user".into(),
+            body: "Actual prompt".into(),
+        };
+        view.transcript_metadata.push(RatatuiTranscriptMetadata {
+            event_id: 9,
+            turn_id: None,
+            item_id: None,
+            artifact_id: None,
+            tool_call_id: None,
+            images: vec![images::Thumbnail {
+                name: "sent.png".into(),
+                ..thumb.clone()
+            }],
+        });
+        view.streaming = true;
+        let render = |view: &RatatuiViewModel| {
+            render_ratatui_exact_fixture(view, 96, 39, RatatuiFrameMode::Idle).unwrap()
+        };
+        let shown = render(&view);
+        assert!(shown.contains("sent.png") && shown.contains("draft.png"));
+        assert!(shown.find("sent.png") < shown.find("Actual prompt"));
+        assert!(shown.matches('▀').count() > 30);
+        view.image_settings.show_images = false;
+        let hidden = render(&view);
+        assert!(hidden.contains("sent.png") && hidden.contains("draft.png"));
+        assert!(!hidden.contains('▀'));
+        view.image_settings.show_images = true;
+        assert_eq!(shown, render(&view));
+        view.draft_images = vec![thumb; 4];
+        for (w, h) in [(100, 34), (56, 21), (32, 13), (18, 8)] {
+            let frame = render_ratatui_exact_fixture(&view, w, h, RatatuiFrameMode::Idle).unwrap();
+            assert!(!frame.contains('\x1b'));
+            assert!(
+                frame
+                    .lines()
+                    .all(|l| terminal_cell_width(l) <= usize::from(w))
+            );
+        }
     }
 
     #[test]

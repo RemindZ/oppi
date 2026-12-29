@@ -51,10 +51,10 @@ impl ThreadPlan {
             {
                 match &event.kind {
                     EventKind::ItemCompleted { item } => match &item.kind {
-                        ItemKind::UserMessage { text } if self.request.is_empty() => {
+                        ItemKind::UserMessage { text, .. } if self.request.is_empty() => {
                             self.request = text.clone()
                         }
-                        ItemKind::UserMessage { text } => self.revision = text.clone(),
+                        ItemKind::UserMessage { text, .. } => self.revision = text.clone(),
                         ItemKind::AssistantMessage { text } if !text.trim().is_empty() => {
                             self.proposal = text.clone()
                         }

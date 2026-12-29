@@ -1,4 +1,54 @@
-//! Clipboard output only. Text is never passed in command-line arguments.
+//! Text is never passed in command-line arguments. Image reads require an explicit gesture.
+#[cfg(windows)]
+pub(crate) fn image(limit: usize) -> Result<(Vec<u8>, bool), String> {
+    use windows_sys::Win32::System::{
+        DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW},
+        Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        Ole::CF_DIB,
+    };
+    // SAFETY: The clipboard owns the handles. Copy only the locked allocation and close
+    // before decoding so no other application has to wait on our image conversion.
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return Err("Clipboard busy. Try Alt+V again.".into());
+        }
+        let png = RegisterClipboardFormatW(windows_sys::w!("PNG"));
+        let mut handle = if png == 0 {
+            std::ptr::null_mut()
+        } else {
+            GetClipboardData(png)
+        };
+        let dib = handle.is_null();
+        if dib {
+            handle = GetClipboardData(CF_DIB.into());
+        }
+        let result = if handle.is_null() {
+            Err("No clipboard image. Copy a screenshot or use /attach <file>.".into())
+        } else {
+            let size = GlobalSize(handle);
+            if size == 0 || size > limit {
+                Err("Clipboard image is empty or over 48 MiB.".into())
+            } else {
+                let data = GlobalLock(handle);
+                if data.is_null() {
+                    Err("Cannot read this clipboard image. Try /attach <file>.".into())
+                } else {
+                    let bytes = std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec();
+                    GlobalUnlock(handle);
+                    Ok((bytes, dib))
+                }
+            }
+        };
+        CloseClipboard();
+        result
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn image(_: usize) -> Result<(Vec<u8>, bool), String> {
+    Err("Use /attach <file> to add an image on this platform.".into())
+}
+
 pub(crate) fn copy(text: &str) -> Result<(), String> {
     if text.is_empty() || text.contains('\0') {
         return Err("Choose nonempty text without NUL characters.".into());

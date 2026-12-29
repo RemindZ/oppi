@@ -15,11 +15,13 @@ oppi
 
 The mock runs a local test without using your model account. The last command opens the terminal, with guided setup on first launch. If PowerShell requires signed scripts, use `npm.cmd` and `oppi.cmd`. Use `/model` to select a model. With two accounts saved, start with `oppi --provider github-copilot` for Copilot.
 
-![OPPi's Rust terminal showing shortcuts for a sample project](https://raw.githubusercontent.com/RemindZ/oppi/v1.3.0/docs/images/oppi-home.png)
+![OPPi 1.4.0 showing image previews in the prompt and chat history](https://raw.githubusercontent.com/RemindZ/oppi/v1.4.0/docs/images/oppi-image-chat.png)
+
+*Sample project with a simulated reply. [How to attach screenshots](#images-in-the-terminal).*
 
 Run `oppi update --check` to check for updates. Use `oppi update` to install a newer stable release.
 
-[Download the portable Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.3.0/OPPi-1.3.0-win32-x64.zip) to run without Node.js. See [screenshots](https://github.com/RemindZ/oppi/tree/v1.3.0#a-session-in-pictures), [checksums](https://github.com/RemindZ/oppi/releases/tag/v1.3.0) and [installation help](https://github.com/RemindZ/oppi/blob/main/docs/cli-reference.md#install-the-rust-app-with-npm).
+[Download the portable Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.4.0/OPPi-1.4.0-win32-x64.zip) to run without Node.js. See [screenshots](https://github.com/RemindZ/oppi/tree/v1.4.0#a-session-in-pictures), [checksums](https://github.com/RemindZ/oppi/releases/tag/v1.4.0) and [installation help](https://github.com/RemindZ/oppi/blob/main/docs/cli-reference.md#install-the-rust-app-with-npm).
 
 ## Commands
 
@@ -38,6 +40,12 @@ oppi server --stdio  # runs the bundled server over stdio
 `oppi-rs` and `oppi-native` are aliases for `oppi`.
 
 Run `/setup` to review account, model, permissions and appearance. Use `/settings` to search preferences, `/memory` to adjust project memory, F1 to search help, and Alt+K to toggle shortcuts. The status bar shows model, effort and speed. Use `/fast` to compare plan usage and credits before switching. On Astra 6.3 or Sol 6.2, a 1% task on Standard normally uses about 2% on Fast. `/fast status` shows the [published rate](https://learn.chatgpt.com/docs/pricing#speed-multipliers) and any applicable Business offer. `--effort auto --no-fast` selects recommended effort and standard speed for one launch.
+
+## Images in the terminal
+
+Use **Alt+V** to paste a screenshot on Windows or type `/attach "Start screen.png"` and press Enter. Send the message with Enter or remove the last attachment with **Alt+Delete**. Choose **Image previews** in `/settings images` to show thumbnails or filenames in the prompt and saved chats. Previews default to on. **Block images** controls uploads separately.
+
+Saved sessions retain a thumbnail and filename, even when previews are hidden. [Check supported connections, image limits and storage](https://github.com/RemindZ/oppi/blob/v1.4.0/docs/cli-reference.md#image-attachments).
 
 ## Management commands
 

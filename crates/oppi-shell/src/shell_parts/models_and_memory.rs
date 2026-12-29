@@ -2831,7 +2831,7 @@ pub(super) fn build_hoppi_turn_summary_from_events(
     {
         match &event.kind {
             EventKind::ItemCompleted { item } if item.turn_id == turn_id => match &item.kind {
-                ItemKind::UserMessage { text } => user_text = text.clone(),
+                ItemKind::UserMessage { text, .. } => user_text = text.clone(),
                 ItemKind::AssistantMessage { text } => assistant_parts.push(text.clone()),
                 _ => {}
             },
@@ -2878,7 +2878,7 @@ fn hoppi_turn_distill_texts_from_events(
             continue;
         }
         match &item.kind {
-            ItemKind::UserMessage { text } => {
+            ItemKind::UserMessage { text, .. } => {
                 user_texts.push(text.clone());
                 if item.turn_id == turn_id {
                     saw_turn_user = true;
@@ -2995,7 +2995,7 @@ pub(super) fn build_hoppi_session_recap_from_events(
             continue;
         }
         match &item.kind {
-            ItemKind::UserMessage { text } => user_texts.push(text.clone()),
+            ItemKind::UserMessage { text, .. } => user_texts.push(text.clone()),
             ItemKind::AssistantMessage { text } => assistant_texts.push(text.clone()),
             _ => {}
         }

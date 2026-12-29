@@ -9,6 +9,9 @@ pub mod bridge;
 mod catalog_api;
 #[path = "cloud.rs"]
 mod cloud;
+#[path = "input_images.rs"]
+mod input_images;
+pub(super) use input_images::validate_input_images;
 #[path = "messages.rs"]
 mod messages;
 #[path = "structured.rs"]
@@ -58,7 +61,11 @@ impl DirectProviderResumeState {
             turn_id: turn_id.to_string(),
             login_binding: self.login.snapshot(turn_id),
             model_provider: self.config.clone(),
-            messages: self.messages.clone(),
+            messages: self
+                .messages
+                .iter()
+                .map(input_images::replay_message)
+                .collect(),
             completed_model_steps: self.completed_model_steps,
             remaining_tool_calls: self.remaining_tool_calls.clone(),
         }
@@ -154,6 +161,7 @@ pub struct CompletedDistillation {
 impl MemoryDistillation {
     pub fn run(self) -> CompletedDistillation {
         let request = ModelRequest {
+            images: Default::default(),
             thread_id: if matches!(
                 self.params.model_provider.kind,
                 DirectModelProviderKind::Catalog(_)
@@ -1189,6 +1197,7 @@ fn protocol_major_minor(version: &str) -> Option<(u64, u64)> {
 
 #[derive(Debug, Clone)]
 pub(super) struct ModelRequest {
+    pub(super) images: Arc<[InputImage]>,
     pub(super) thread_id: ThreadId,
     pub(super) turn_id: TurnId,
     pub(super) input: String,
@@ -1371,31 +1380,30 @@ impl OpenAiCompatibleModelProvider {
         if !self.messages.is_empty() {
             return;
         }
-        if let Some(system) = self
+        let wire = if self
             .config
-            .system_prompt
-            .as_ref()
-            .filter(|value| !value.is_empty())
+            .auth_source
+            .delegates_model(self.config.kind.id())
         {
+            // ACP and Pi use the same {type, mimeType, data} image blocks.
+            if self.config.kind.id() == "anthropic" {
+                ModelApi::Messages
+            } else {
+                ModelApi::Radius
+            }
+        } else if self.config.kind == DirectModelProviderKind::Google {
+            ModelApi::Vertex
+        } else {
+            self.config
+                .kind
+                .catalog_model(&self.config.model)
+                .map_or(ModelApi::Chat, |m| m.api)
+        };
+        if let Some(system) = self.config.system_prompt.as_ref().filter(|v| !v.is_empty()) {
             self.messages
                 .push(json!({ "role": "system", "content": system }));
         }
-        for message in &request.history {
-            if !message.content.trim().is_empty() {
-                self.messages.push(json!({
-                    "role": message.role.as_str(),
-                    "content": message.content,
-                }));
-            }
-        }
-        let current_user_in_history = request.history.iter().any(|message| {
-            message.role == ProviderMessageRole::User
-                && message.turn_id.as_deref() == Some(request.turn_id.as_str())
-        });
-        if !current_user_in_history {
-            self.messages
-                .push(json!({ "role": "user", "content": request.input }));
-        }
+        request.seed(&mut self.messages, wire);
     }
 
     fn request_body(&self, stream: bool) -> Value {
@@ -2019,6 +2027,15 @@ fn copilot_send(
             } else {
                 http
             };
+            let http = if messages.iter().any(|m| {
+                m["content"]
+                    .as_array()
+                    .is_some_and(|parts| parts.iter().any(|part| part.get("image_url").is_some()))
+            }) {
+                http.set("Copilot-Vision-Request", "true")
+            } else {
+                http
+            };
             http.set("content-type", "application/json")
                 .set(
                     "accept",
@@ -2398,29 +2415,8 @@ impl OpenAiResponsesModelProvider {
     }
 
     fn seed_messages(&mut self, request: &ModelRequest) {
-        if !self.messages.is_empty() {
-            return;
-        }
-        for message in &request.history {
-            if message.content.trim().is_empty() {
-                continue;
-            }
-            match &message.role {
-                ProviderMessageRole::User => {
-                    self.messages.push(codex_user_message(&message.content))
-                }
-                ProviderMessageRole::Assistant => self
-                    .messages
-                    .push(codex_assistant_message(&message.content)),
-                ProviderMessageRole::System => {}
-            }
-        }
-        let current_user_in_history = request.history.iter().any(|message| {
-            message.role == ProviderMessageRole::User
-                && message.turn_id.as_deref() == Some(request.turn_id.as_str())
-        });
-        if !current_user_in_history {
-            self.messages.push(codex_user_message(&request.input));
+        if self.messages.is_empty() {
+            request.seed(&mut self.messages, ModelApi::Responses);
         }
     }
 
