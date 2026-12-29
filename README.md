@@ -1,14 +1,10 @@
-# OPPi
+# ![OPPi](docs/images/oppi-startup.png)
 
 **A Rust coding assistant for your terminal.** Plan a change, inspect a patch and pick up the same conversation tomorrow. Connect Claude, ChatGPT, Gemini, GitHub Copilot or a [local model](docs/windows-portable.md#configuration-and-troubleshooting).
 
 [Windows x64 ZIP](https://github.com/RemindZ/oppi/releases/download/v1.4.0/OPPi-1.4.0-win32-x64.zip) · [Install with npm](#install-with-npm) · [Screenshots](#a-session-in-pictures) · [Images in chat](#images-in-chat) · [Release notes and checksums](https://github.com/RemindZ/oppi/releases/tag/v1.4.0) · [Compare providers](docs/provider-parity.md)
 
 **New in 1.4.0** · [Attach screenshots](#images-in-chat) and see them as you type, scroll back or reopen a chat.
-
-[![OPPi showing two game backgrounds in a sent message and a third preview beside the next draft](docs/images/oppi-image-chat.png)](docs/images/oppi-image-chat.png)
-
-*Sample project with a simulated reply. On Windows, press **Alt+V** to paste an image.*
 
 ## Install the Rust app
 
@@ -78,6 +74,10 @@ $oppi = "$env:LOCALAPPDATA\Programs\OPPi\1.4.0\node_modules\.bin\oppi.cmd"
 3. Try **Where does this app start, and which test covers it?** Use `/plan` before editing, `/diff` to inspect changes and `/exit` to get a resume command.
 
 ## Images in chat
+
+[![OPPi showing two game backgrounds in a sent message and a third preview beside the next draft](docs/images/oppi-image-chat.png)](docs/images/oppi-image-chat.png)
+
+*A sample project with a simulated reply. The two images above the reply are in the chat history. The image below is attached to the next draft.*
 
 Choose a model that supports images. You can attach up to four PNG, JPEG, WebP, GIF or BMP files to a message.
 

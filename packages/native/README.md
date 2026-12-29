@@ -1,3 +1,5 @@
+![OPPi startup logo](https://raw.githubusercontent.com/RemindZ/oppi/v1.4.0/docs/images/oppi-startup.png)
+
 # @oppiai/native
 
 Run `oppi` to open the Rust terminal. This package includes the terminal and local server for **Windows x64**.

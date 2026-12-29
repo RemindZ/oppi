@@ -1,3 +1,5 @@
+![OPPi startup logo](images/oppi-startup.png)
+
 # OPPi for Windows x64
 
 Extract the entire ZIP. Keep `oppi.exe` and `oppi-server.exe` together. You can move the folder anywhere. The two programs run the terminal and the local session server. The portable core needs no Node.js, Rust, npm or administrator install.
